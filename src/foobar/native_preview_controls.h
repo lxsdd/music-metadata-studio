@@ -54,8 +54,19 @@ inline bool native_set_history_source_cell(
     LVITEMW item{};
     item.iSubItem=5;
     item.pszText=label.data();
-    return SendMessageW(list,LVM_SETITEMTEXTW,static_cast<WPARAM>(row),
-                        reinterpret_cast<LPARAM>(&item))!=FALSE;
+    SendMessageW(list,LVM_SETITEMTEXTW,static_cast<WPARAM>(row),
+                 reinterpret_cast<LPARAM>(&item));
+    // The SDK-themed original host may not propagate SETITEMTEXT's BOOL.
+    // Qualify the actual rendered cell instead of accepting a setter return
+    // alone. This also refuses a veto, truncation or a wrong subitem value.
+    std::array<wchar_t,64> displayed{};
+    LVITEMW readback{};
+    readback.iSubItem=5;
+    readback.pszText=displayed.data();
+    readback.cchTextMax=static_cast<int>(displayed.size());
+    SendMessageW(list,LVM_GETITEMTEXTW,
+        static_cast<WPARAM>(row),reinterpret_cast<LPARAM>(&readback));
+    return !label.empty() && std::wstring_view(displayed.data())==label;
 }
 
  // A History filter must never preserve selection by a recycled row index.

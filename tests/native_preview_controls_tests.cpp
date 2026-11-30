@@ -1292,6 +1292,15 @@ int main() {
                  reinterpret_cast<LPARAM>(&displayed_source_item));
     check(std::wstring(displayed_source)==L"8",
           "real production History source cell displays ordinal without path or provider ID");
+    // Rewriting a previously displayed ordinal must be verified at the same
+    // real subitem, including non-numeric and unknown-source captions.
+    check(djmeta_foobar::native_set_history_source_cell(
+              history_hwnd,0,multiple_sources,8) &&
+          djmeta_foobar::native_set_history_source_cell(
+              history_hwnd,0,uncaptured_source,8) &&
+          djmeta_foobar::native_set_history_source_cell(
+              history_hwnd,0,exact_source,8),
+          "History setter reads back exact changed source labels");
     LVITEMW history_readback{};
     history_readback.mask=LVIF_PARAM;
     history_readback.iItem=0;
