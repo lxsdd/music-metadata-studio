@@ -486,15 +486,17 @@ struct CueReviewDecision {
 };
 
 CueReviewDecision current_cue_review_decision(Workspace& state) {
-    if (!state.reviewed_preview_ready)
-        return {false, false, false, L"BLOCKED: CUE preview stale or missing; review again."};
-    if (IsDlgButtonChecked(state.dialog, IDC_PRECISION_EDITION_CONFIRMED) != BST_CHECKED)
-        return {false, false, false, L"BLOCKED: confirm the reviewed edition and disc mapping."};
+    // Studio blockers take precedence even before a CUE has been reviewed.
+    // Paint and dispatch must explain the same current parent decision.
     try {
         if (!state.studio_review_check)
             return {false, false, false, L"BLOCKED: Studio selection unavailable."};
         const auto blocker = state.studio_review_check();
         if (!blocker.empty()) return {false, false, false, blocker};
+        if (!state.reviewed_preview_ready)
+            return {false, false, false, L"BLOCKED: CUE preview stale or missing; review again."};
+        if (IsDlgButtonChecked(state.dialog, IDC_PRECISION_EDITION_CONFIRMED) != BST_CHECKED)
+            return {false, false, false, L"BLOCKED: confirm the reviewed edition and disc mapping."};
         for (const auto& file : state.files) {
             if (!djmeta::precision_cue_external_detail::physical_source_unchanged(
                     file.snapshot, file.physical_absolute_path,
@@ -1552,8 +1554,9 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         capture_precision_window_layout(*state);
         return TRUE;
     }
-    if (message == WM_SHOWWINDOW && !wp && state->tooltips) {
-        SendMessageW(state->tooltips,TTM_POP,0,0);
+    if (message == WM_SHOWWINDOW) {
+        if (wp) update_reviewed_actions(*state);
+        else if (state->tooltips) SendMessageW(state->tooltips,TTM_POP,0,0);
     }
     if (message == WM_SIZE && wp != SIZE_MINIMIZED) {
         resize_precision_window_controls(*state);

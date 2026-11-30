@@ -35,6 +35,20 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
         require(IsWindowVisible(dialog) && IsWindowVisible(tabs));
         require(!IsWindowVisible(GetDlgItem(studio,IDC_METADATA_TRACK_LIST)));
         require(GetFocus()==GetDlgItem(dialog,IDC_PRECISION_APPLE_LINK));
+        // Returning to the original child must refresh parent blockers even
+        // with no reviewed CUE, without clearing the user's lookup input.
+        select_tab(1);
+        file_plan_current=false;
+        select_tab(4);
+        wchar_t shared_hint[512]{};
+        GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,shared_hint,512);
+        require(std::wstring(shared_hint)==L"BLOCKED: file plan stale; preview again.");
+        require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+        select_tab(2);
+        file_plan_current=true;
+        select_tab(4);
+        GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,shared_hint,512);
+        require(std::wstring(shared_hint)==L"BLOCKED: CUE preview stale or missing; review again.");
         const HWND next=GetNextDlgTabItem(studio,tabs,FALSE);
         require(next && IsChild(dialog,next));
         for (const int page:{0,1,2,3}) {
@@ -234,6 +248,10 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             state->reviewed_cues.pop_back();
             update_reviewed_actions(*state);
             require(current_cue_review_decision(*state).copy_ready);
+            select_tab(1);
+            select_tab(4);
+            require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            require(state->reviewed_preview_ready);
             // A nonempty altered CUE cache is not the reviewed postimage.
             // The real HWND and queued dispatch must both refuse it.
             state->reviewed_cues[0] = "tampered CUE";
@@ -268,7 +286,8 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             require(current_cue_review_decision(*state).copy_ready);
             selected_ids = {L"Different.mp3"}; // same number, different identity
             require(!current_cue_review_decision(*state).copy_ready);
-            update_reviewed_actions(*state);
+            select_tab(0);
+            select_tab(4); // visibility, not a helper-only repaint
             GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,cue_hint,256);
             require(std::wstring(cue_hint)==L"BLOCKED: physical selection changed; review again.");
             require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));

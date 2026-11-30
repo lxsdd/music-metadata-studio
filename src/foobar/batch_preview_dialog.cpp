@@ -695,9 +695,9 @@ std::vector<std::size_t> captured_cue_carriers(const PreviewState& state) {
 // projection is immutable source-index based; neither focus nor a hidden row
 // silently expands the Precision CUE scope.
 std::vector<std::size_t> marked_precision_cue_sources(
-    const PreviewState& state) {
+    const PreviewState& state, bool require_find = true) {
     if(state.stale || state.refreshing || !state.metadata_track_list ||
-       !state.show_candidate)
+       (require_find && !state.show_candidate))
         throw std::invalid_argument("Precision CUE requires a current Find selection.");
     std::vector<std::size_t> result;
     std::set<std::size_t> unique_sources;
@@ -2408,13 +2408,21 @@ void update_online_release_load_button(PreviewState& state) {
     update_online_field_preview_controls(state);
 }
 
+// Every Review refresh uses the live dispatch audit, including selection,
+// Accept/Reject/Reset and Undo; a tab-switch-only suffix goes stale.
+void set_joint_preview_hint(PreviewState& state, const std::wstring& detail) {
+    const auto decision=current_unified_preview_decision(state,state.entries.size());
+    const auto hint=detail+L" Unified review/file/CUE: "+decision.reason;
+    SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
+        native_workspace_display_hint(state.stale,hint.c_str()));
+}
+
 void update_local_review_hint(PreviewState& state) {
     if(!state.dialog || !state.show_metadata || state.show_candidate ||
        state.existing_tags_view) return;
     if(state.selected_track_index>=state.track_summaries.size()) {
-        SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
-            native_workspace_display_hint(state.stale,
-                L"No tracks match this filter. Choose All tracks to restore the full list."));
+        set_joint_preview_hint(state,
+            L"No tracks match this filter. Choose All tracks to restore the full list.");
         return;
     }
     const auto& summary=state.track_summaries[state.selected_track_index];
@@ -2455,8 +2463,7 @@ void update_local_review_hint(PreviewState& state) {
                 notice+=L" TITLE/VERSION diagnostic unavailable: source changed; refresh.";
         }
     }
-    SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
-        native_workspace_display_hint(state.stale,notice.c_str()));
+    set_joint_preview_hint(state,notice);
 }
 
 void update_metadata_table(PreviewState& state) {
@@ -2649,11 +2656,10 @@ void update_metadata_table(PreviewState& state) {
         ListView_SetItemCountEx(state.metadata_list,
             static_cast<int>(state.existing_tag_rows.size()),
             LVSICF_NOINVALIDATEALL|LVSICF_NOSCROLL);
-        SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
-            native_workspace_display_hint(state.stale,
-                L"All original physical tag fields and multivalues are displayed. "
-                L"Unchanged tags are included; the inventory is read-only. "
-                L"Virtual CUE subtracks are intentionally excluded."));
+        set_joint_preview_hint(state,
+            L"All original physical tag fields and multivalues are displayed. "
+            L"Unchanged tags are included; the inventory is read-only. "
+            L"Virtual CUE subtracks are intentionally excluded.");
         InvalidateRect(state.metadata_list,nullptr,FALSE);
         return;
     }
@@ -3143,21 +3149,6 @@ void show_preview_page(HWND dialog, PreviewState& state,
     }
     if (metadata) {
         update_metadata_table(state);
-        // Review and File plan show the same read-only joint decision.
-        // Preserve the detailed Review hint while making stale file-plan
-        // evidence visible before the user attempts Generate CUE.
-        if (!candidate) {
-            const auto decision=current_unified_preview_decision(
-                state,state.entries.size());
-            wchar_t existing[2048]{};
-            GetDlgItemTextW(dialog,IDC_BATCH_HINT,existing,2048);
-            std::wstring detail(existing);
-            const std::wstring marker=L" Unified review/file/CUE: ";
-            if(const auto at=detail.find(marker);at!=std::wstring::npos)
-                detail.resize(at);
-            detail+=marker+decision.reason;
-            SetDlgItemTextW(dialog,IDC_BATCH_HINT,detail.c_str());
-        }
     } else {
         update_workflow_audit_hint(state);
     }
@@ -4406,7 +4397,9 @@ std::wstring precision_cue_marked_identity_blocker(
     const PreviewState& state,
     const std::vector<std::size_t>& captured_ids,
     const metadb_handle_list& captured_handles) {
-    const auto current_ids=marked_precision_cue_sources(state);
+    // The existing child may be revisited from Review or File plan. Require
+    // the same marked identities, not the Find page's presentation mode.
+    const auto current_ids=marked_precision_cue_sources(state,false);
     if(current_ids!=captured_ids ||
        current_ids.size()!=captured_handles.get_count())
         return L"BLOCKED: marked physical selection changed; reopen Precision CUE.";
@@ -4618,7 +4611,7 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
         std::to_wstring(selected.size())+
         L" scoped tracks. Full-batch collision checks retained; "
         L"final FileOps/CUE not qualified. No writes.";
-    SetDlgItemTextW(dialog,IDC_BATCH_HINT,status.c_str());
+    set_joint_preview_hint(state,status);
 }
 
 void undo_last_preview_action(HWND dialog, PreviewState& state) {

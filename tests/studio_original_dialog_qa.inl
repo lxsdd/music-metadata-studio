@@ -177,6 +177,11 @@ void run_studio_original_dialog_qa(HWND dialog) {
         const std::vector<std::size_t> captured_ids{2,10};
         require(precision_cue_marked_identity_blocker(
             *state,captured_ids,captured_handles).empty());
+        state->show_candidate=false;
+        require(precision_cue_marked_identity_blocker(
+            *state,captured_ids,captured_handles).empty());
+        rejected(); // opening a NEW child still requires Find
+        state->show_candidate=true;
         project({2,3},{2,3}); accepted({2,3});
         require(ListView_GetSelectedCount(state->metadata_track_list)==2);
         const auto displayed=marked_precision_cue_sources(*state);
@@ -327,6 +332,10 @@ void run_studio_original_dialog_qa(HWND dialog) {
         TabCtrl_SetCurSel(state->tabs,1);
         show_preview_page(dialog,*state,true,false);
         assert_display(ready);
+        // Ordinary Review repaint (selection, decisions and Undo all use
+        // this path) must not erase the joint dispatch reason.
+        update_metadata_table(*state);
+        assert_display(ready);
         TabCtrl_SetCurSel(state->tabs,2);
         show_preview_page(dialog,*state,false,false);
         assert_display(ready);
@@ -338,6 +347,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
         TabCtrl_SetCurSel(state->tabs,1);
         show_preview_page(dialog,*state,true,false);
         assert_display(stale);
+        update_metadata_table(*state);
+        assert_display(stale);
         bool denied=false;
         try { require_precision_cue_entry_review(stale.reason); }
         catch(const std::invalid_argument& error) {
@@ -345,6 +356,38 @@ void run_studio_original_dialog_qa(HWND dialog) {
         }
         require(denied);
         --state->table.raw_collision_items;
+        update_metadata_table(*state);
+        assert_display(ready);
+        // Actual native Undo command restores in-memory route state and
+        // recomputes the File plan footer. No writer is available here.
+        TabCtrl_SetCurSel(state->tabs,2);
+        show_preview_page(dialog,*state,false,false);
+        PreviewUndoFrame undo;
+        undo.kind=PreviewUndoFrame::Kind::Route;
+        undo.previous_entries.emplace(0,state->entries.at(0));
+        undo.previous_choice=state->current_choice;
+        const auto original_action=state->entries.at(0).file_action;
+        state->entries.at(0).file_action=original_action==djmeta::FileAction::Copy
+            ? djmeta::FileAction::Move : djmeta::FileAction::Copy;
+        state->last_preview_undo=std::move(undo);
+        update_table(*state);
+        // A queued Undo against a stale workspace cannot consume the saved
+        // frame or restore an obsolete approval, even with an enabled HWND.
+        state->stale=true;
+        SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_UNDO,BN_CLICKED),0);
+        require(state->last_preview_undo.has_value());
+        require(state->entries.at(0).file_action!=original_action);
+        state->stale=false;
+        EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),TRUE);
+        SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"obsolete pre-Undo status");
+        SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_UNDO,BN_CLICKED),0);
+        require(!state->last_preview_undo);
+        require(state->entries.at(0).file_action==original_action);
+        assert_display(current_unified_preview_decision(*state,state->entries.size()));
+        TabCtrl_SetCurSel(state->tabs,1);
+        show_preview_page(dialog,*state,true,false);
+        update_metadata_table(*state);
+        assert_display(current_unified_preview_decision(*state,state->entries.size()));
     } catch (...) {
         state->table.raw_collision_items=saved_collisions;
         TabCtrl_SetCurSel(state->tabs,before_tab);
