@@ -2914,7 +2914,14 @@ void refresh_preview_history_list(PreviewState& state) {
         ListView_SetItemText(state.history_list,index,4,items.data());
         if(!native_set_history_source_cell(
                state.history_list,index,event,state.entries.size()))
-            throw std::runtime_error("Cannot display History physical source.");
+            throw std::runtime_error("Cannot display History physical source: row="+
+                std::to_string(index)+" count="+
+                std::to_string(ListView_GetItemCount(state.history_list))+
+                " columns="+std::to_string(Header_GetItemCount(
+                    ListView_GetHeader(state.history_list)))+
+                " ownerdata="+std::to_string((GetWindowLongPtrW(
+                    state.history_list,GWL_STYLE)&LVS_OWNERDATA)!=0)+
+                " unicode="+std::to_string(IsWindowUnicode(state.history_list)!=FALSE));
     }
     if(!native_history_rows_match(state.history_list,
                                   state.history_visible_sequences))
@@ -4674,10 +4681,10 @@ void undo_last_preview_action(HWND dialog, PreviewState& state) {
     state.online_raw_target_observation.reset();
     EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),FALSE);
     update_table(state);
-    if(review) {
-        update_master_table(state);
-        update_metadata_table(state);
-    }
+    if(review) update_master_table(state);
+    // Route Undo is also available from Review. Refresh its visible joint
+    // decision even when the rollback did not change metadata proposals.
+    if(state.show_metadata) update_metadata_table(state);
     record_preview_history(state,review?PreviewHistoryKind::UndoReview:
         PreviewHistoryKind::UndoRoute,affected.size(),affected.size(),0,
         affected.size()==1 ? *affected.begin() : static_cast<std::size_t>(-1));

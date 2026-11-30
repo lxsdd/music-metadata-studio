@@ -360,30 +360,32 @@ void run_studio_original_dialog_qa(HWND dialog) {
         assert_display(ready);
         // Actual native Undo command restores in-memory route state and
         // recomputes the File plan footer. No writer is available here.
-        TabCtrl_SetCurSel(state->tabs,2);
-        show_preview_page(dialog,*state,false,false);
-        PreviewUndoFrame undo;
-        undo.kind=PreviewUndoFrame::Kind::Route;
-        undo.previous_entries.emplace(0,state->entries.at(0));
-        undo.previous_choice=state->current_choice;
-        const auto original_action=state->entries.at(0).file_action;
-        state->entries.at(0).file_action=original_action==djmeta::FileAction::Copy
-            ? djmeta::FileAction::Move : djmeta::FileAction::Copy;
-        state->last_preview_undo=std::move(undo);
-        update_table(*state);
-        // A queued Undo against a stale workspace cannot consume the saved
-        // frame or restore an obsolete approval, even with an enabled HWND.
-        state->stale=true;
-        SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_UNDO,BN_CLICKED),0);
-        require(state->last_preview_undo.has_value());
-        require(state->entries.at(0).file_action!=original_action);
-        state->stale=false;
-        EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),TRUE);
-        SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"obsolete pre-Undo status");
-        SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_UNDO,BN_CLICKED),0);
-        require(!state->last_preview_undo);
-        require(state->entries.at(0).file_action==original_action);
-        assert_display(current_unified_preview_decision(*state,state->entries.size()));
+        for(const int undo_page:{1,2}) {
+            TabCtrl_SetCurSel(state->tabs,undo_page);
+            show_preview_page(dialog,*state,undo_page==1,false);
+            PreviewUndoFrame undo;
+            undo.kind=PreviewUndoFrame::Kind::Route;
+            undo.previous_entries.emplace(0,state->entries.at(0));
+            undo.previous_choice=state->current_choice;
+            const auto original_action=state->entries.at(0).file_action;
+            state->entries.at(0).file_action=original_action==djmeta::FileAction::Copy
+                ? djmeta::FileAction::Move : djmeta::FileAction::Copy;
+            state->last_preview_undo=std::move(undo);
+            update_table(*state);
+            // A queued Undo against a stale workspace cannot consume the saved
+            // frame or restore an obsolete approval, even with an enabled HWND.
+            state->stale=true;
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_UNDO,BN_CLICKED),0);
+            require(state->last_preview_undo.has_value());
+            require(state->entries.at(0).file_action!=original_action);
+            state->stale=false;
+            EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),TRUE);
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"obsolete pre-Undo status");
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_UNDO,BN_CLICKED),0);
+            require(!state->last_preview_undo);
+            require(state->entries.at(0).file_action==original_action);
+            assert_display(current_unified_preview_decision(*state,state->entries.size()));
+        }
         TabCtrl_SetCurSel(state->tabs,1);
         show_preview_page(dialog,*state,true,false);
         update_metadata_table(*state);
