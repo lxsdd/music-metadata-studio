@@ -212,6 +212,20 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             require(seen.cancels==2 && IsWindow(dialog) && !IsWindowVisible(dialog));
             require(TabCtrl_GetCurSel(tabs)==0);
             select_tab(4);
+            // Invalid input stays inside the existing command error boundary;
+            // it can never prevent Escape from returning to the main page.
+            for(const auto& invalid:std::array<std::wstring,2>{L"",std::wstring(513,L'x')}) {
+                SetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,invalid.c_str());
+                const auto before=seen.searches;
+                SendMessageW(query,WM_KEYDOWN,VK_RETURN,0);
+                GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,keyboard_text,2048);
+                require(seen.searches==before+1 && !state->job);
+                require(std::wstring(keyboard_text).find(L"up to 512 characters")!=std::wstring::npos);
+                SendMessageW(query,WM_KEYDOWN,VK_ESCAPE,0);
+                require(IsWindow(dialog) && !IsWindowVisible(dialog) && TabCtrl_GetCurSel(tabs)==0);
+                select_tab(4);
+            }
+            SetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,L"Synthetic album");
         }
         // A current synthetic search response must populate the real COMBOBOX.
         state->lookup_url="Synthetic album";

@@ -1625,8 +1625,16 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         if(reinterpret_cast<HWND>(lp)!=query || !IsWindowVisible(query))
             return TRUE;
         const bool pending=state->job!=nullptr;
-        const int request_id=url_entry(dialog).find(L"://")!=std::wstring::npos
-            ? IDC_PRECISION_LOOKUP : IDC_PRECISION_SEARCH;
+        int request_id=IDC_PRECISION_SEARCH;
+        if(wp==VK_RETURN && !pending) {
+            // Select a button from bounded text only. Its existing handler
+            // owns empty/long/Unicode validation and the inline error boundary.
+            // Escape must work even when the input is empty or invalid.
+            wchar_t input[513]{};
+            GetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,input,513);
+            if(std::wstring_view(input).find(L"://")!=std::wstring_view::npos)
+                request_id=IDC_PRECISION_LOOKUP;
+        }
         const int action_id=pending ? IDC_PRECISION_CANCEL_LOOKUP : request_id;
         const HWND action=GetDlgItem(dialog,action_id);
         const auto key_action=native_query_key_action(static_cast<UINT>(wp),
