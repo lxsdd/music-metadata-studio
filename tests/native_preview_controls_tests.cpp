@@ -1329,21 +1329,21 @@ int main() {
           djmeta_foobar::native_set_history_source_cell(
               history_hwnd,0,exact_source,8),
           "History setter reads back exact changed source labels");
-    HistoryCellProbe history_probe;
+    HistoryCellProbe history_cell_probe_state;
     check(SetWindowSubclass(history_hwnd,history_cell_probe,91,
-              reinterpret_cast<DWORD_PTR>(&history_probe))!=FALSE,
+              reinterpret_cast<DWORD_PTR>(&history_cell_probe_state))!=FALSE,
           "attach real History message regression probe");
     check(djmeta_foobar::native_set_history_source_cell(history_hwnd,0,exact_source,8) &&
-          history_probe.explicit_sets==1 && history_probe.legacy_sets==0,
+          history_cell_probe_state.explicit_sets==1 && history_cell_probe_state.legacy_sets==0,
           "History uses explicit text fields even when legacy SETITEMTEXT is rejected");
-    history_probe.reject_set=true;
+    history_cell_probe_state.reject_set=true;
     check(!djmeta_foobar::native_set_history_source_cell(history_hwnd,0,multiple_sources,8),
           "History refuses a native cell veto without claiming the new label");
-    history_probe.reject_set=false;
-    history_probe.corrupt_read=true;
+    history_cell_probe_state.reject_set=false;
+    history_cell_probe_state.corrupt_read=true;
     check(!djmeta_foobar::native_set_history_source_cell(history_hwnd,0,exact_source,8),
           "History refuses accepted writes whose actual text readback differs");
-    history_probe.corrupt_read=false;
+    history_cell_probe_state.corrupt_read=false;
     check(!djmeta_foobar::native_set_history_text_cell(history_hwnd,0,6,L"wrong column") &&
           !djmeta_foobar::native_set_history_text_cell(history_hwnd,-1,5,L"wrong row") &&
           djmeta_foobar::native_set_history_source_cell(history_hwnd,0,exact_source,8),
