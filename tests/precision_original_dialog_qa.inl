@@ -1,3 +1,16 @@
+// Observe real commands and forward every message to the production HWND.
+struct PrecisionKeyboardQaCommands { unsigned searches=0, lookups=0, cancels=0; };
+LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& seen=*reinterpret_cast<PrecisionKeyboardQaCommands*>(data);
+    if(message==WM_COMMAND && HIWORD(wp)==BN_CLICKED) {
+        if(LOWORD(wp)==IDC_PRECISION_SEARCH) ++seen.searches;
+        if(LOWORD(wp)==IDC_PRECISION_LOOKUP) ++seen.lookups;
+        if(LOWORD(wp)==IDCANCEL) ++seen.cancels;
+    }
+    return DefSubclassProc(window,message,wp,lp);
+}
+
 // Runs in the real foobar SDK process against precision_dialog_proc, without
 // HTTP workers, media fixtures, clipboard access or writer invocation.
 void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
@@ -80,6 +93,126 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDCANCEL)));
         require(IsWindow(dialog) && !IsWindowVisible(dialog) && TabCtrl_GetCurSel(tabs)==0);
         select_tab(4);
+        // Original EDIT -> shared subclass -> original child handler ->
+        // existing guarded command. No HTTP worker is started: valid text
+        // reaches the original bounded-pool rejection, URLs keep API fences.
+        {
+            PrecisionKeyboardQaCommands seen;
+            struct KeyboardCleanup {
+                HWND dialog;
+                BYTE saved[256]{};
+                bool captured=false;
+                bool owns_pool=false;
+                ~KeyboardCleanup() {
+                    if(captured) SetKeyboardState(saved);
+                    if(IsWindow(dialog))
+                        RemoveWindowSubclass(dialog,precision_keyboard_qa_probe,73);
+                    if(owns_pool) g_lookup_pool.jobs.clear(); // worker-free QA placeholders only
+                }
+            } cleanup{dialog};
+            require(GetKeyboardState(cleanup.saved)!=FALSE);
+            cleanup.captured=true;
+            BYTE keys[256]{};
+            require(SetKeyboardState(keys)!=FALSE);
+            require(g_lookup_pool.jobs.empty());
+            cleanup.owns_pool=true;
+            for(std::size_t i=0;i<djmeta::kPrecisionCueMaxOutstandingLookups;++i)
+                g_lookup_pool.jobs.push_back(std::make_shared<LookupJob>());
+            require(SetWindowSubclass(dialog,precision_keyboard_qa_probe,73,
+                reinterpret_cast<DWORD_PTR>(&seen))!=FALSE);
+            const HWND query=GetDlgItem(dialog,IDC_PRECISION_APPLE_LINK);
+            DWORD_PTR keyboard_state=0;
+            require(GetWindowSubclass(query,native_query_edit_keyboard_proc,1,&keyboard_state)!=FALSE);
+            require(keyboard_state==reinterpret_cast<DWORD_PTR>(&state->query_keyboard));
+            require(state->tooltips && IsWindow(state->tooltips));
+            wchar_t tooltip[512]{};
+            TOOLINFOW help{};
+            help.cbSize=sizeof(help);
+            help.hwnd=dialog;
+            help.uId=reinterpret_cast<UINT_PTR>(query);
+            help.lpszText=tooltip;
+            SendMessageW(state->tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&help));
+            require(std::wstring(tooltip).find(L"Enter searches")!=std::wstring::npos);
+            require(std::wstring(tooltip).find(L"Escape cancels")!=std::wstring::npos);
+            require(std::wstring(tooltip).find(L"IME")!=std::wstring::npos);
+            require((SendMessageW(query,WM_GETDLGCODE,VK_RETURN,0)&DLGC_WANTMESSAGE)!=0);
+            require((SendMessageW(query,WM_GETDLGCODE,VK_ESCAPE,0)&DLGC_WANTMESSAGE)!=0);
+            SendMessageW(query,WM_KEYDOWN,VK_RETURN,0);
+            SendMessageW(query,WM_CHAR,L'\r',0);
+            wchar_t keyboard_text[2048]{};
+            GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,keyboard_text,2048);
+            require(seen.searches==1 && seen.lookups==0 && !state->job);
+            require(std::wstring(keyboard_text).find(L"Four Precision CUE catalog lookups")!=std::wstring::npos);
+            require(g_lookup_pool.jobs.size()==djmeta::kPrecisionCueMaxOutstandingLookups);
+            const auto marker=[&] { show_text(dialog,L"Keyboard no-action marker"); };
+            const auto unchanged=[&] {
+                GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,keyboard_text,2048);
+                require(std::wstring(keyboard_text)==L"Keyboard no-action marker");
+                require(seen.searches==1 && seen.lookups==0 && seen.cancels==0 && !state->job);
+            };
+            marker();
+            EnableWindow(GetDlgItem(dialog,IDC_PRECISION_SEARCH),FALSE);
+            SendMessageW(query,WM_KEYDOWN,VK_RETURN,0);
+            unchanged();
+            EnableWindow(GetDlgItem(dialog,IDC_PRECISION_SEARCH),TRUE);
+            SendMessageW(query,WM_IME_STARTCOMPOSITION,0,0);
+            require(state->query_keyboard.ime_composing);
+            SendMessageW(query,WM_KEYDOWN,VK_RETURN,0);
+            SendMessageW(query,WM_KEYDOWN,VK_ESCAPE,0);
+            unchanged();
+            require(IsWindowVisible(dialog) && TabCtrl_GetCurSel(tabs)==4);
+            SendMessageW(query,WM_IME_ENDCOMPOSITION,0,0);
+            for(const auto modifier:{VK_CONTROL,VK_SHIFT,VK_MENU}) {
+                keys[modifier]=0x80;
+                require(SetKeyboardState(keys)!=FALSE);
+                SendMessageW(query,WM_KEYDOWN,VK_RETURN,0);
+                SendMessageW(query,WM_KEYDOWN,VK_ESCAPE,0);
+                unchanged();
+                keys[modifier]=0;
+            }
+            require(SetKeyboardState(keys)!=FALSE);
+            SendMessageW(dialog,kNativeQueryKeyMessage,VK_RETURN,
+                reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_PRECISION_SEARCH)));
+            unchanged();
+            select_tab(0);
+            marker();
+            SendMessageW(query,WM_KEYDOWN,VK_RETURN,0);
+            SendMessageW(query,WM_KEYDOWN,VK_ESCAPE,0);
+            unchanged();
+            require(TabCtrl_GetCurSel(tabs)==0 && !IsWindowVisible(dialog));
+            select_tab(4);
+            SetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,L"https://www.deezer.com/album/123");
+            marker();
+            EnableWindow(GetDlgItem(dialog,IDC_PRECISION_LOOKUP),FALSE);
+            SendMessageW(query,WM_KEYDOWN,VK_RETURN,0);
+            unchanged();
+            EnableWindow(GetDlgItem(dialog,IDC_PRECISION_LOOKUP),TRUE);
+            SendMessageW(query,WM_KEYDOWN,VK_RETURN,0);
+            SendMessageW(query,WM_CHAR,L'\r',0);
+            GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,keyboard_text,2048);
+            require(seen.searches==1 && seen.lookups==1 && !state->job);
+            require(std::wstring(keyboard_text).find(L"no Deezer request was sent")!=std::wstring::npos);
+            SetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,L"Synthetic album");
+            state->input_revision.begin_request();
+            state->job=std::make_shared<LookupJob>();
+            update_lookup_ui(*state,true);
+            SetFocus(query);
+            SendMessageW(query,WM_KEYDOWN,VK_RETURN,0);
+            require(state->job && seen.searches==1 && seen.lookups==1);
+            EnableWindow(GetDlgItem(dialog,IDC_PRECISION_CANCEL_LOOKUP),FALSE);
+            SendMessageW(query,WM_KEYDOWN,VK_ESCAPE,0);
+            require(state->job && seen.cancels==0 && IsWindowVisible(dialog));
+            EnableWindow(GetDlgItem(dialog,IDC_PRECISION_CANCEL_LOOKUP),TRUE);
+            SendMessageW(query,WM_KEYDOWN,VK_ESCAPE,0);
+            SendMessageW(query,WM_CHAR,L'\x1b',0);
+            require(!state->job && !state->input_revision.request_is_current());
+            require(seen.cancels==1 && IsWindowVisible(dialog) && TabCtrl_GetCurSel(tabs)==4);
+            SendMessageW(query,WM_KEYDOWN,VK_ESCAPE,0);
+            SendMessageW(query,WM_CHAR,L'\x1b',0);
+            require(seen.cancels==2 && IsWindow(dialog) && !IsWindowVisible(dialog));
+            require(TabCtrl_GetCurSel(tabs)==0);
+            select_tab(4);
+        }
         // A current synthetic search response must populate the real COMBOBOX.
         state->lookup_url="Synthetic album";
         state->input_revision.begin_request();

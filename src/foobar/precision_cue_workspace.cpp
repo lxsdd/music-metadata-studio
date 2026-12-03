@@ -9,6 +9,7 @@
 #include "guid.h"
 #include "precision_cue_workspace.h"
 #include "resource.h"
+#include "native_preview_controls.h"
 
 #include "djmeta/precision_cue.h"
 #include "djmeta/precision_cue_assemble.h"
@@ -145,6 +146,7 @@ struct Workspace {
     int min_window_height = 0;
     HWND dialog = nullptr;
     HWND tooltips = nullptr;
+    NativeQueryKeyboardState query_keyboard;
     fb2k::CCoreDarkModeHooks dark;
     std::vector<LocalFile> files;
     std::shared_ptr<LookupJob> job;
@@ -239,7 +241,7 @@ void install_precision_tooltips(Workspace& state) noexcept {
     if (!tip) return;
     SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 360);
     static constexpr std::array<std::pair<int, const wchar_t*>, 10> hints{{
-        {IDC_PRECISION_APPLE_LINK, L"Enter an exact Apple/Deezer album URL or artist and album search terms."},
+        {IDC_PRECISION_APPLE_LINK, L"Enter an exact Apple/Deezer album URL or artist and album search terms. Enter searches text or looks up a URL; Escape cancels a lookup or returns to Find. IME and modifier chords do not start requests."},
         {IDC_PRECISION_SEARCH, L"Search the official Apple album catalog; select the exact edition."},
         {IDC_PRECISION_LOOKUP, L"Read the selected release tracklist. No CUE or audio is written."},
         {IDC_PRECISION_CANCEL_LOOKUP, L"Discard pending results. In-flight HTTPS may finish in the background."},
@@ -1616,6 +1618,30 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         }
         return TRUE;
     }
+    if (message == kNativeQueryKeyMessage) {
+        const HWND query=GetDlgItem(dialog,IDC_PRECISION_APPLE_LINK);
+        // A hidden child or a forged notification from another HWND cannot
+        // start a request or navigate Studio. The EDIT owns IME handling.
+        if(reinterpret_cast<HWND>(lp)!=query || !IsWindowVisible(query))
+            return TRUE;
+        const bool pending=state->job!=nullptr;
+        const int request_id=url_entry(dialog).find(L"://")!=std::wstring::npos
+            ? IDC_PRECISION_LOOKUP : IDC_PRECISION_SEARCH;
+        const int action_id=pending ? IDC_PRECISION_CANCEL_LOOKUP : request_id;
+        const HWND action=GetDlgItem(dialog,action_id);
+        const auto key_action=native_query_key_action(static_cast<UINT>(wp),
+            (GetKeyState(VK_CONTROL)&0x8000)!=0,
+            (GetKeyState(VK_SHIFT)&0x8000)!=0,
+            (GetKeyState(VK_MENU)&0x8000)!=0,
+            true,pending,false,action && IsWindowEnabled(action)!=FALSE);
+        if(key_action==NativeQueryKeyAction::Search)
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(request_id,BN_CLICKED),
+                reinterpret_cast<LPARAM>(GetDlgItem(dialog,request_id)));
+        else if(key_action==NativeQueryKeyAction::Cancel ||
+                key_action==NativeQueryKeyAction::Close)
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDCANCEL,BN_CLICKED),0);
+        return TRUE;
+    }
     if (message == WM_COMMAND) {
         if (LOWORD(wp) == IDC_PRECISION_APPLE_LINK && HIWORD(wp) == EN_CHANGE) {
             cancel_pending_lookup(*state, false);
@@ -1737,6 +1763,12 @@ HWND create_precision_dialog(HWND studio, std::unique_ptr<Workspace> state) {
             g_pending_workspace = nullptr;
         }
         throw std::runtime_error("Failed to create Precision CUE native preview");
+    }
+    const HWND query=GetDlgItem(window,IDC_PRECISION_APPLE_LINK);
+    if(!query || !SetWindowSubclass(query,native_query_edit_keyboard_proc,1,
+            reinterpret_cast<DWORD_PTR>(&raw->query_keyboard))) {
+        DestroyWindow(window);
+        throw std::runtime_error("Failed to initialize Precision CUE keyboard input");
     }
     return window;
 }
