@@ -237,6 +237,125 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
         SendMessageW(dialog,WM_TIMER,kPollTimer,0);
         require(!state->job && state->search_hits.size()==1 &&
             SendDlgItemMessageW(dialog,IDC_PRECISION_ALBUM_RESULTS,CB_GETCOUNT,0,0)==1);
+        // A real native album combo activates only a selected, current
+        // candidate. The original Lookup handler is reached, but its bounded
+        // pool rejects before any HTTP worker can be created.
+        {
+            PrecisionKeyboardQaCommands seen;
+            const auto hits=state->search_hits;
+            struct AlbumKeyboardCleanup {
+                HWND dialog;
+                BYTE saved[256]{};
+                bool captured=false, owns_pool=false;
+                ~AlbumKeyboardCleanup() {
+                    if(captured) SetKeyboardState(saved);
+                    if(IsWindow(dialog)) RemoveWindowSubclass(dialog,precision_keyboard_qa_probe,74);
+                    if(owns_pool) g_lookup_pool.jobs.clear();
+                }
+            } cleanup{dialog};
+            require(GetKeyboardState(cleanup.saved)!=FALSE);
+            cleanup.captured=true;
+            BYTE keys[256]{};
+            require(SetKeyboardState(keys)!=FALSE);
+            require(g_lookup_pool.jobs.empty());
+            cleanup.owns_pool=true;
+            for(std::size_t i=0;i<djmeta::kPrecisionCueMaxOutstandingLookups;++i)
+                g_lookup_pool.jobs.push_back(std::make_shared<LookupJob>());
+            require(SetWindowSubclass(dialog,precision_keyboard_qa_probe,74,
+                reinterpret_cast<DWORD_PTR>(&seen))!=FALSE);
+            const HWND albums=GetDlgItem(dialog,IDC_PRECISION_ALBUM_RESULTS);
+            DWORD_PTR keyboard_state=0;
+            require(GetWindowSubclass(albums,native_query_combo_keyboard_proc,1,&keyboard_state)!=FALSE);
+            require(keyboard_state==reinterpret_cast<DWORD_PTR>(&state->album_keyboard));
+            wchar_t text[2048]{};
+            TOOLINFOW help{};
+            help.cbSize=sizeof(help); help.hwnd=dialog;
+            help.uId=reinterpret_cast<UINT_PTR>(albums); help.lpszText=text;
+            SendMessageW(state->tooltips,TTM_GETTEXTW,2048,reinterpret_cast<LPARAM>(&help));
+            require(std::wstring(text).find(L"exact album edition")!=std::wstring::npos);
+            require(std::wstring(text).find(L"open list")!=std::wstring::npos);
+            SetFocus(albums);
+            SendMessageW(albums,CB_SETCURSEL,static_cast<WPARAM>(-1),0);
+            SendMessageW(albums,WM_KEYDOWN,VK_RETURN,0);
+            require(seen.lookups==0 && !state->job);
+            GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,text,2048);
+            require(std::wstring(text).find(L"Choose one exact album candidate")!=std::wstring::npos);
+            SendMessageW(albums,CB_SETCURSEL,0,0);
+            SendMessageW(albums,WM_KEYDOWN,VK_RETURN,0);
+            SendMessageW(albums,WM_CHAR,L'\r',0);
+            GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,text,2048);
+            require(seen.lookups==1 && seen.searches==0 && !state->job);
+            require(std::wstring(text).find(L"Four Precision CUE catalog lookups")!=std::wstring::npos);
+            const auto marker=[&] { show_text(dialog,L"Album keyboard no-action marker"); };
+            const auto unchanged=[&] {
+                GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,text,2048);
+                require(std::wstring(text)==L"Album keyboard no-action marker");
+                require(seen.lookups==1 && seen.searches==0 && seen.cancels==0 && !state->job);
+            };
+            marker();
+            EnableWindow(GetDlgItem(dialog,IDC_PRECISION_LOOKUP),FALSE);
+            SendMessageW(albums,WM_KEYDOWN,VK_RETURN,0); unchanged();
+            EnableWindow(GetDlgItem(dialog,IDC_PRECISION_LOOKUP),TRUE);
+            EnableWindow(albums,FALSE);
+            SendMessageW(albums,WM_KEYDOWN,VK_RETURN,0); unchanged();
+            EnableWindow(albums,TRUE);
+            SendMessageW(albums,WM_IME_STARTCOMPOSITION,0,0);
+            SendMessageW(albums,WM_KEYDOWN,VK_RETURN,0);
+            SendMessageW(albums,WM_KEYDOWN,VK_ESCAPE,0); unchanged();
+            SendMessageW(albums,WM_IME_ENDCOMPOSITION,0,0);
+            for(const auto modifier:{VK_CONTROL,VK_SHIFT,VK_MENU}) {
+                keys[modifier]=0x80;
+                require(SetKeyboardState(keys)!=FALSE);
+                SendMessageW(albums,WM_KEYDOWN,VK_RETURN,0);
+                SendMessageW(albums,WM_KEYDOWN,VK_ESCAPE,0); unchanged();
+                keys[modifier]=0;
+            }
+            require(SetKeyboardState(keys)!=FALSE);
+            for(const auto key:{VK_RETURN,VK_ESCAPE}) {
+                SetFocus(albums);
+                SendMessageW(albums,CB_SHOWDROPDOWN,TRUE,0);
+                require(SendMessageW(albums,CB_GETDROPPEDSTATE,0,0)!=FALSE);
+                require((SendMessageW(albums,WM_GETDLGCODE,key,0)&DLGC_WANTMESSAGE)!=0);
+                SendMessageW(dialog,kNativeQueryKeyMessage,key,reinterpret_cast<LPARAM>(albums));
+                unchanged(); // even a forged parent notification cannot bypass the open list
+                SendMessageW(albums,WM_KEYDOWN,key,0);
+                SendMessageW(albums,WM_CHAR,key==VK_RETURN?L'\r':L'\x1b',0);
+                require(SendMessageW(albums,CB_GETDROPPEDSTATE,0,0)==FALSE);
+                unchanged();
+                require(IsWindowVisible(dialog) && TabCtrl_GetCurSel(tabs)==4);
+            }
+            // A stale native projection cannot authorize an arbitrary row.
+            SendMessageW(albums,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Unmapped candidate"));
+            SendMessageW(albums,WM_KEYDOWN,VK_RETURN,0);
+            require(seen.lookups==1 && !state->job);
+            SendMessageW(albums,CB_DELETESTRING,1,0);
+            SendMessageW(albums,CB_SETCURSEL,0,0);
+            select_tab(0); marker();
+            SendMessageW(albums,WM_KEYDOWN,VK_RETURN,0);
+            SendMessageW(albums,WM_KEYDOWN,VK_ESCAPE,0); unchanged();
+            require(TabCtrl_GetCurSel(tabs)==0 && !IsWindowVisible(dialog));
+            select_tab(4);
+            state->input_revision.begin_request();
+            state->job=std::make_shared<LookupJob>();
+            update_lookup_ui(*state,true);
+            SendMessageW(albums,WM_KEYDOWN,VK_RETURN,0);
+            require(state->job && seen.lookups==1);
+            SendMessageW(albums,WM_KEYDOWN,VK_ESCAPE,0);
+            SendMessageW(albums,WM_CHAR,L'\x1b',0);
+            require(!state->job && seen.cancels==1 && IsWindowVisible(dialog));
+            SendMessageW(albums,WM_KEYDOWN,VK_ESCAPE,0);
+            require(seen.cancels==2 && !IsWindowVisible(dialog) && TabCtrl_GetCurSel(tabs)==0);
+            select_tab(4);
+            // Restore the original synthetic response through production publication.
+            state->lookup_url="Synthetic album";
+            state->input_revision.begin_request();
+            state->job=std::make_shared<LookupJob>();
+            state->job->kind=PrecisionCueJobKind::AppleSearch;
+            state->job->hits=hits;
+            state->job->ready.store(true);
+            SendMessageW(dialog,WM_TIMER,kPollTimer,0);
+            require(!state->job && state->search_hits.size()==hits.size());
+        }
         // Candidate changes invalidate the original revision even with equal text.
         state->input_revision.begin_request();
         SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ALBUM_RESULTS,CBN_SELCHANGE),0);

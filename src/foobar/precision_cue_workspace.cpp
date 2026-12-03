@@ -147,6 +147,7 @@ struct Workspace {
     HWND dialog = nullptr;
     HWND tooltips = nullptr;
     NativeQueryKeyboardState query_keyboard;
+    NativeQueryKeyboardState album_keyboard;
     fb2k::CCoreDarkModeHooks dark;
     std::vector<LocalFile> files;
     std::shared_ptr<LookupJob> job;
@@ -240,8 +241,9 @@ void install_precision_tooltips(Workspace& state) noexcept {
         state.dialog, nullptr, core_api::get_my_instance(), nullptr);
     if (!tip) return;
     SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 360);
-    static constexpr std::array<std::pair<int, const wchar_t*>, 10> hints{{
+    static constexpr std::array<std::pair<int, const wchar_t*>, 11> hints{{
         {IDC_PRECISION_APPLE_LINK, L"Enter an exact Apple/Deezer album URL or artist and album search terms. Enter searches text or looks up a URL; Escape cancels a lookup or returns to Find. IME and modifier chords do not start requests."},
+        {IDC_PRECISION_ALBUM_RESULTS, L"Select one exact album edition. Enter on the closed list looks up that candidate; Enter/Escape in the open list only accepts/cancels its selection. No CUE is approved or written."},
         {IDC_PRECISION_SEARCH, L"Search the official Apple album catalog; select the exact edition."},
         {IDC_PRECISION_LOOKUP, L"Read the selected release tracklist. No CUE or audio is written."},
         {IDC_PRECISION_CANCEL_LOOKUP, L"Discard pending results. In-flight HTTPS may finish in the background."},
@@ -1620,13 +1622,18 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
     }
     if (message == kNativeQueryKeyMessage) {
         const HWND query=GetDlgItem(dialog,IDC_PRECISION_APPLE_LINK);
-        // A hidden child or a forged notification from another HWND cannot
-        // start a request or navigate Studio. The EDIT owns IME handling.
-        if(reinterpret_cast<HWND>(lp)!=query || !IsWindowVisible(query))
+        const HWND albums=GetDlgItem(dialog,IDC_PRECISION_ALBUM_RESULTS);
+        const HWND source=reinterpret_cast<HWND>(lp);
+        const bool candidate=source==albums;
+        // Both actual controls own IME handling. A hidden/disabled result
+        // list, open dropdown or unrelated HWND cannot activate an edition.
+        if((source!=query && !candidate) || !IsWindowVisible(source) ||
+           (candidate && (!IsWindowEnabled(albums) ||
+                          SendMessageW(albums,CB_GETDROPPEDSTATE,0,0))))
             return TRUE;
         const bool pending=state->job!=nullptr;
-        int request_id=IDC_PRECISION_SEARCH;
-        if(wp==VK_RETURN && !pending) {
+        int request_id=candidate ? IDC_PRECISION_LOOKUP : IDC_PRECISION_SEARCH;
+        if(!candidate && wp==VK_RETURN && !pending) {
             // Select a button from bounded text only. Its existing handler
             // owns empty/long/Unicode validation and the inline error boundary.
             // Escape must work even when the input is empty or invalid.
@@ -1642,10 +1649,20 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             (GetKeyState(VK_SHIFT)&0x8000)!=0,
             (GetKeyState(VK_MENU)&0x8000)!=0,
             true,pending,false,action && IsWindowEnabled(action)!=FALSE);
-        if(key_action==NativeQueryKeyAction::Search)
+        if(key_action==NativeQueryKeyAction::Search) {
+            if(candidate) {
+                const auto row=SendMessageW(albums,CB_GETCURSEL,0,0);
+                const auto count=SendMessageW(albums,CB_GETCOUNT,0,0);
+                if(row==CB_ERR || count<0 ||
+                   static_cast<std::size_t>(row)>=state->search_hits.size() ||
+                   static_cast<std::size_t>(count)!=state->search_hits.size()) {
+                    show_text(dialog,L"Choose one exact album candidate before lookup. No request was started.");
+                    return TRUE;
+                }
+            }
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(request_id,BN_CLICKED),
                 reinterpret_cast<LPARAM>(GetDlgItem(dialog,request_id)));
-        else if(key_action==NativeQueryKeyAction::Cancel ||
+        } else if(key_action==NativeQueryKeyAction::Cancel ||
                 key_action==NativeQueryKeyAction::Close)
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDCANCEL,BN_CLICKED),0);
         return TRUE;
@@ -1777,6 +1794,12 @@ HWND create_precision_dialog(HWND studio, std::unique_ptr<Workspace> state) {
             reinterpret_cast<DWORD_PTR>(&raw->query_keyboard))) {
         DestroyWindow(window);
         throw std::runtime_error("Failed to initialize Precision CUE keyboard input");
+    }
+    const HWND albums=GetDlgItem(window,IDC_PRECISION_ALBUM_RESULTS);
+    if(!albums || !SetWindowSubclass(albums,native_query_combo_keyboard_proc,1,
+            reinterpret_cast<DWORD_PTR>(&raw->album_keyboard))) {
+        DestroyWindow(window);
+        throw std::runtime_error("Failed to initialize Precision CUE candidate keyboard input");
     }
     return window;
 }

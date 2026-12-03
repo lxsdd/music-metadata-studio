@@ -1006,6 +1006,33 @@ inline LRESULT CALLBACK native_query_edit_keyboard_proc(
     return DefSubclassProc(edit,message,wp,lp);
 }
 
+// A closed result combo activates its selected candidate. While dropped,
+// Enter/Escape belong exclusively to the native list (commit/cancel choice),
+// never to a provider request or parent-page navigation.
+inline LRESULT CALLBACK native_query_combo_keyboard_proc(
+    HWND combo,UINT message,WPARAM wp,LPARAM lp,
+    UINT_PTR subclass_id,DWORD_PTR data) {
+    auto* state=reinterpret_cast<NativeQueryKeyboardState*>(data);
+    if(message==WM_IME_STARTCOMPOSITION && state) state->ime_composing=true;
+    if(message==WM_IME_ENDCOMPOSITION && state) state->ime_composing=false;
+    const bool special=wp==VK_RETURN || wp==VK_ESCAPE;
+    if(message==WM_GETDLGCODE && special && state)
+        return DefSubclassProc(combo,message,wp,lp)|DLGC_WANTMESSAGE;
+    if(message==WM_KEYDOWN && special && state && !state->ime_composing) {
+        if(SendMessageW(combo,CB_GETDROPPEDSTATE,0,0))
+            return DefSubclassProc(combo,message,wp,lp);
+        const HWND parent=GetParent(combo);
+        if(parent && IsWindow(parent))
+            SendMessageW(parent,kNativeQueryKeyMessage,wp,reinterpret_cast<LPARAM>(combo));
+        return 0;
+    }
+    if(message==WM_CHAR && (wp==L'\r' || wp==L'\x1b') &&
+       state && !state->ime_composing) return 0;
+    if(message==WM_NCDESTROY)
+        RemoveWindowSubclass(combo,native_query_combo_keyboard_proc,subclass_id);
+    return DefSubclassProc(combo,message,wp,lp);
+}
+
 // Native review divider keyboard contract. Ctrl+Shift+Left/Right adjusts
 // the SOURCE pane in 24 logical pixels; Ctrl+Shift+Home resets to the
 // centered, DPI-aware split. Never changes row selection or source identity.
