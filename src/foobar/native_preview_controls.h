@@ -44,29 +44,37 @@ inline bool native_setup_history_columns(HWND list) {
     }
     return true;
 }
-// The displayed source is an exact, bounded ordinal only; never a path or
-// replayable provider ID. The immutable event sequence remains in LPARAM.
-inline bool native_set_history_source_cell(
-    HWND list,int row,const PreviewHistoryEvent& event,std::size_t batch_size) {
-    if(!IsWindow(list) || row<0 || row>=ListView_GetItemCount(list))
-        return false;
-    std::wstring label=preview_history_source_label(event,batch_size);
+// Use the same explicit LVIF_TEXT / SETITEM path as native evidence rows.
+// SETITEMTEXT can leave subitems blank in the original host. Require exact
+// GETITEM readback; an accepted message alone is not visible UI evidence.
+inline bool native_set_history_text_cell(
+    HWND list,int row,int column,const std::wstring& label) {
+    if(!IsWindow(list) || row<0 || row>=ListView_GetItemCount(list) ||
+       column<1 || column>=static_cast<int>(kNativeHistoryColumns.size()) ||
+       label.empty() || label.size()>128) return false;
     LVITEMW item{};
-    item.iSubItem=5;
-    item.pszText=label.data();
-    SendMessageW(list,LVM_SETITEMTEXTW,static_cast<WPARAM>(row),
-                 reinterpret_cast<LPARAM>(&item));
-    // The SDK-themed original host may not propagate SETITEMTEXT's BOOL.
-    // Qualify the actual rendered cell instead of accepting a setter return
-    // alone. This also refuses a veto, truncation or a wrong subitem value.
-    std::array<wchar_t,64> displayed{};
+    item.mask=LVIF_TEXT;
+    item.iItem=row;
+    item.iSubItem=column;
+    item.pszText=const_cast<LPWSTR>(label.c_str());
+    if(!SendMessageW(list,LVM_SETITEMW,0,reinterpret_cast<LPARAM>(&item)))
+        return false;
+    std::array<wchar_t,129> displayed{};
     LVITEMW readback{};
-    readback.iSubItem=5;
+    readback.mask=LVIF_TEXT;
+    readback.iItem=row;
+    readback.iSubItem=column;
     readback.pszText=displayed.data();
     readback.cchTextMax=static_cast<int>(displayed.size());
-    SendMessageW(list,LVM_GETITEMTEXTW,
-        static_cast<WPARAM>(row),reinterpret_cast<LPARAM>(&readback));
-    return !label.empty() && std::wstring_view(displayed.data())==label;
+    return SendMessageW(list,LVM_GETITEMW,0,reinterpret_cast<LPARAM>(&readback)) &&
+        std::wstring_view(displayed.data())==label;
+}
+// The displayed source is an exact, bounded ordinal only; never a path or
+// replayable provider ID. LVIF_TEXT leaves the immutable sequence in LPARAM.
+inline bool native_set_history_source_cell(
+    HWND list,int row,const PreviewHistoryEvent& event,std::size_t batch_size) {
+    return native_set_history_text_cell(
+        list,row,5,preview_history_source_label(event,batch_size));
 }
 
  // A History filter must never preserve selection by a recycled row index.

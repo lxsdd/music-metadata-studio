@@ -386,6 +386,31 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(state->entries.at(0).file_action==original_action);
             assert_display(current_unified_preview_decision(*state,state->entries.size()));
         }
+        // A nonempty History must render the actual Undo rows, not just
+        // accept insertion into an otherwise blank original-host ListView.
+        TabCtrl_SetCurSel(state->tabs,3);
+        show_history_page(dialog,*state);
+        require(state->history_view_order.size()>=2);
+        require(native_history_rows_match(state->history_list,state->history_visible_sequences));
+        for(std::size_t row=0;row<state->history_view_order.size();++row) {
+            const auto& event=state->preview_history.events().at(state->history_view_order[row]);
+            const std::array<std::wstring,6> expected{
+                std::to_wstring(event.sequence),preview_history_action(event.kind),
+                preview_history_scope(event),std::to_wstring(event.sources),
+                std::to_wstring(event.items),preview_history_source_label(event,state->entries.size())};
+            for(int column=0;column<6;++column) {
+                wchar_t text[129]{};
+                LVITEMW cell{};
+                cell.mask=LVIF_TEXT;
+                cell.iItem=static_cast<int>(row);
+                cell.iSubItem=column;
+                cell.pszText=text;
+                cell.cchTextMax=129;
+                require(SendMessageW(state->history_list,LVM_GETITEMW,0,
+                    reinterpret_cast<LPARAM>(&cell))!=FALSE);
+                require(std::wstring(text)==expected[static_cast<std::size_t>(column)]);
+            }
+        }
         TabCtrl_SetCurSel(state->tabs,1);
         show_preview_page(dialog,*state,true,false);
         update_metadata_table(*state);

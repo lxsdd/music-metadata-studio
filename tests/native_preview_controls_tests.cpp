@@ -33,6 +33,34 @@ void check(bool value, const char* message) {
         std::exit(1);
     }
 }
+// Reproduce a host that rejects legacy SETITEMTEXT, then exercise actual
+// native veto and mismatched readback on the production History cell path.
+struct HistoryCellProbe {
+    bool reject_set=false;
+    bool corrupt_read=false;
+    unsigned legacy_sets=0;
+    unsigned explicit_sets=0;
+};
+LRESULT CALLBACK history_cell_probe(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& probe=*reinterpret_cast<HistoryCellProbe*>(data);
+    if(message==LVM_SETITEMTEXTW) { ++probe.legacy_sets; return FALSE; }
+    if(message==LVM_SETITEMW) {
+        const auto* item=reinterpret_cast<const LVITEMW*>(lp);
+        if(item && item->iSubItem==5) {
+            ++probe.explicit_sets;
+            if(probe.reject_set) return FALSE;
+        }
+    }
+    if(message==LVM_GETITEMW && probe.corrupt_read) {
+        auto* item=reinterpret_cast<LVITEMW*>(lp);
+        if(item && item->iSubItem==5 && (item->mask&LVIF_TEXT)) {
+            lstrcpynW(item->pszText,L"Wrong source",item->cchTextMax);
+            return TRUE;
+        }
+    }
+    return DefSubclassProc(window,message,wp,lp);
+}
 struct EvidenceSortTextProbe {
     int expected_column=0;
     std::size_t reads=0;
@@ -1301,6 +1329,26 @@ int main() {
           djmeta_foobar::native_set_history_source_cell(
               history_hwnd,0,exact_source,8),
           "History setter reads back exact changed source labels");
+    HistoryCellProbe history_probe;
+    check(SetWindowSubclass(history_hwnd,history_cell_probe,91,
+              reinterpret_cast<DWORD_PTR>(&history_probe))!=FALSE,
+          "attach real History message regression probe");
+    check(djmeta_foobar::native_set_history_source_cell(history_hwnd,0,exact_source,8) &&
+          history_probe.explicit_sets==1 && history_probe.legacy_sets==0,
+          "History uses explicit text fields even when legacy SETITEMTEXT is rejected");
+    history_probe.reject_set=true;
+    check(!djmeta_foobar::native_set_history_source_cell(history_hwnd,0,multiple_sources,8),
+          "History refuses a native cell veto without claiming the new label");
+    history_probe.reject_set=false;
+    history_probe.corrupt_read=true;
+    check(!djmeta_foobar::native_set_history_source_cell(history_hwnd,0,exact_source,8),
+          "History refuses accepted writes whose actual text readback differs");
+    history_probe.corrupt_read=false;
+    check(!djmeta_foobar::native_set_history_text_cell(history_hwnd,0,6,L"wrong column") &&
+          !djmeta_foobar::native_set_history_text_cell(history_hwnd,-1,5,L"wrong row") &&
+          djmeta_foobar::native_set_history_source_cell(history_hwnd,0,exact_source,8),
+          "History rejects invalid cell coordinates and recovers after fresh evidence");
+    RemoveWindowSubclass(history_hwnd,history_cell_probe,91);
     LVITEMW history_readback{};
     history_readback.mask=LVIF_PARAM;
     history_readback.iItem=0;

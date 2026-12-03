@@ -2906,12 +2906,13 @@ void refresh_preview_history_list(PreviewState& state) {
         if(index<0) throw std::runtime_error("Cannot display preview history.");
         std::wstring sources=std::to_wstring(event.sources);
         std::wstring items=std::to_wstring(event.items);
-        ListView_SetItemText(state.history_list,index,1,
-            const_cast<LPWSTR>(preview_history_action(event.kind)));
-        ListView_SetItemText(state.history_list,index,2,
-            const_cast<LPWSTR>(preview_history_scope(event)));
-        ListView_SetItemText(state.history_list,index,3,sources.data());
-        ListView_SetItemText(state.history_list,index,4,items.data());
+        if(!native_set_history_text_cell(state.history_list,index,1,
+                preview_history_action(event.kind)) ||
+           !native_set_history_text_cell(state.history_list,index,2,
+                preview_history_scope(event)) ||
+           !native_set_history_text_cell(state.history_list,index,3,sources) ||
+           !native_set_history_text_cell(state.history_list,index,4,items))
+            throw std::runtime_error("Cannot display verified History action cells.");
         if(!native_set_history_source_cell(
                state.history_list,index,event,state.entries.size()))
             throw std::runtime_error("Cannot display History physical source: row="+
