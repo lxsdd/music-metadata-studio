@@ -545,6 +545,27 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             initialize_disc_controls(*state);
             const HWND discs=GetDlgItem(dialog,IDC_PRECISION_DISC_PICKER);
             const HWND report=GetDlgItem(dialog,IDC_PRECISION_PREVIEW_TEXT);
+            const HWND clear_disc=GetDlgItem(dialog,IDC_PRECISION_CLEAR_DISC);
+            require(clear_disc && (GetWindowLongPtrW(clear_disc,GWL_STYLE)&WS_TABSTOP)!=0);
+            require(!IsWindowEnabled(clear_disc));
+            TOOLINFOW clear_help{}; wchar_t clear_tooltip[512]{};
+            clear_help.cbSize=sizeof(clear_help); clear_help.hwnd=dialog;
+            clear_help.uId=reinterpret_cast<UINT_PTR>(clear_disc); clear_help.lpszText=clear_tooltip;
+            SendMessageW(state->tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&clear_help));
+            require(std::wstring(clear_tooltip).find(L"selected disc-to-MP3")!=std::wstring::npos &&
+                    std::wstring(clear_tooltip).find(L"confirmation")!=std::wstring::npos);
+            RECT clear_rect{},assign_rect{},preview_rect{},clear_client{};
+            GetClientRect(dialog,&clear_client);
+            GetWindowRect(clear_disc,&clear_rect);
+            GetWindowRect(GetDlgItem(dialog,IDC_PRECISION_ASSIGN_DISC),&assign_rect);
+            GetWindowRect(GetDlgItem(dialog,IDC_PRECISION_PREVIEW_ASSIGNED),&preview_rect);
+            MapWindowPoints(HWND_DESKTOP,dialog,reinterpret_cast<POINT*>(&clear_rect),2);
+            MapWindowPoints(HWND_DESKTOP,dialog,reinterpret_cast<POINT*>(&assign_rect),2);
+            MapWindowPoints(HWND_DESKTOP,dialog,reinterpret_cast<POINT*>(&preview_rect),2);
+            require(clear_rect.left==assign_rect.left && clear_rect.right==assign_rect.right &&
+                    clear_rect.top==preview_rect.top && clear_rect.bottom==preview_rect.bottom &&
+                    clear_rect.left>preview_rect.right && clear_rect.right<=clear_client.right);
+
             const auto choose_disc=[&](int row) {
                 require(SendMessageW(discs,CB_SETCURSEL,static_cast<WPARAM>(row),0)==row);
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_DISC_PICKER,CBN_SELCHANGE),
@@ -642,6 +663,76 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_CHECKED);
             require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
             require(state->reviewed_cues==original_cues);
+            // Original Clear button: only this disc becomes unassigned. A queued
+            // invalid click must neither change a mapping nor revive CUE consent.
+            const auto before_clear_notices=preview_notices;
+            const auto before_clear_mapping=state->reviewed_mapping;
+            const auto before_clear_report=read_report();
+            const auto clear_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_CLEAR_DISC,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(clear_disc));
+            };
+            const auto require_clear_rejected=[&] {
+                clear_command();
+                require(state->reviewed_mapping==before_clear_mapping && state->reviewed_cues==original_cues &&
+                        read_report()==before_clear_report && preview_notices==before_clear_notices);
+                wchar_t clear_hint[512]{};
+                GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,clear_hint,512);
+                require(std::wstring(clear_hint).find(L"Assignment unchanged:")==0);
+            };
+            require(IsWindowEnabled(clear_disc));
+            SendMessageW(discs,CB_SETCURSEL,static_cast<WPARAM>(-1),0);
+            require_clear_rejected();
+            SendMessageW(discs,CB_SETCURSEL,1,0);
+            require(SendMessageW(discs,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Stale extra disc"))==2);
+            require_clear_rejected();
+            SendMessageW(discs,CB_DELETESTRING,2,0);
+            state->job=std::make_shared<LookupJob>();
+            require_clear_rejected(); state->job.reset();
+            state->release.reset(); require_clear_rejected(); state->release=release;
+            SendMessageW(clear_disc,BM_CLICK,0,0);
+            require(state->reviewed_mapping==std::vector<std::size_t>({1,2}) &&
+                    state->reviewed_cues.empty() && state->reviewed_exports.empty() &&
+                    state->disc_report_text.empty() && state->disc_report_positions.empty() &&
+                    state->history_preview_sequence==0 && !state->reviewed_preview_ready);
+            require(state->release->provider_release_id==release.provider_release_id && state->files.size()==2 &&
+                    SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_GETCURSEL,0,0)==CB_ERR);
+            require(!IsWindowEnabled(clear_disc) &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_PREVIEW_ASSIGNED)) &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)) &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_CUE)) &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_ALL_CUES)) &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+            require(read_report().find(L"Disc 2: (choose an MP3)")!=std::wstring::npos &&
+                    read_report().find(from_utf8(names[1]))!=std::wstring::npos);
+            const auto cleared_report=read_report();
+            clear_command(); // disabled/queued repeated click: no second state change
+            require(read_report()==cleared_report && state->reviewed_mapping==std::vector<std::size_t>({1,2}) &&
+                    preview_notices==before_clear_notices && !state->reviewed_preview_ready);
+            choose_disc(0); require(IsWindowEnabled(clear_disc));
+            SendMessageW(clear_disc,BM_CLICK,0,0);
+            require(state->reviewed_mapping==std::vector<std::size_t>({2,2}));
+            // Correct the complete mapping using the existing Assign controls,
+            // without a new provider lookup; old preview/confirmation cannot return.
+            choose_disc(1);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+            choose_disc(0);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,1,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+            require(state->reviewed_mapping==before_clear_mapping && !state->reviewed_preview_ready &&
+                    IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_PREVIEW_ASSIGNED)) &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+            preview();
+            require(state->reviewed_cues==original_cues &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            for(const auto& clear_source:state->files)
+                require(djmeta::precision_cue_external_detail::physical_source_unchanged(
+                    clear_source.snapshot,clear_source.physical_absolute_path,dir,clear_source.basename));
+            CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+            update_reviewed_actions(*state);
+            require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            choose_disc(1);
             // A replaced display must never scroll using stale character IDs
             // or retain an old confirmation for an unseen report.
             auto same_length_report=read_report();

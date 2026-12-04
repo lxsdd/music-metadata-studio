@@ -140,7 +140,7 @@ struct Workspace {
         unsigned flags = 0;
         RECT original{};
     };
-    std::array<ControlAnchor, 14> anchors{};
+    std::array<ControlAnchor, 15> anchors{};
     int initial_client_width = 0;
     int initial_client_height = 0;
     int min_window_width = 0;
@@ -183,7 +183,7 @@ void capture_precision_window_layout(Workspace& state) noexcept {
     state.initial_client_height = client.bottom - client.top;
     state.min_window_width = outer.right - outer.left;
     state.min_window_height = outer.bottom - outer.top;
-    const std::array<std::pair<int, unsigned>, 14> controls{{
+    const std::array<std::pair<int, unsigned>, 15> controls{{
         {IDC_PRECISION_APPLE_LINK, kGrowWidth},
         {IDC_PRECISION_SEARCH, kShiftX},
         {IDC_PRECISION_ALBUM_RESULTS, kGrowWidth},
@@ -192,6 +192,7 @@ void capture_precision_window_layout(Workspace& state) noexcept {
         {IDC_PRECISION_CANCEL_LOOKUP, kShiftX},
         {IDC_PRECISION_MP3_PICKER, kGrowWidth},
         {IDC_PRECISION_ASSIGN_DISC, kShiftX},
+        {IDC_PRECISION_CLEAR_DISC, kShiftX},
         {IDC_PRECISION_PREVIEW_TEXT, kGrowWidth | kGrowHeight},
         {IDC_PRECISION_EDITION_CONFIRMED, kShiftY},
         {IDC_PRECISION_COPY_CUE, kShiftX | kShiftY},
@@ -246,7 +247,7 @@ void install_precision_tooltips(Workspace& state) noexcept {
         state.dialog, nullptr, core_api::get_my_instance(), nullptr);
     if (!tip) return;
     SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 360);
-    static constexpr std::array<std::pair<int, const wchar_t*>, 12> hints{{
+    static constexpr std::array<std::pair<int, const wchar_t*>, 13> hints{{
         {IDC_PRECISION_APPLE_LINK, L"Enter an exact Apple/Deezer album URL or artist and album search terms. Enter searches text or looks up a URL; Escape cancels a lookup or returns to Find. IME and modifier chords do not start requests."},
         {IDC_PRECISION_ALBUM_RESULTS, L"Select one exact album edition. Enter on the closed list looks up that candidate; Enter/Escape in the open list only accepts/cancels its selection. No CUE is approved or written."},
         {IDC_PRECISION_SEARCH, L"Search the official Apple album catalog; select the exact edition."},
@@ -254,6 +255,7 @@ void install_precision_tooltips(Workspace& state) noexcept {
         {IDC_PRECISION_CANCEL_LOOKUP, L"Discard pending results. In-flight HTTPS may finish in the background."},
         {IDC_PRECISION_DISC_PICKER, L"Choose a disc to reveal its physical MP3 and exact section in the current read-only report. Navigation never changes assignments, confirms an edition or writes a CUE."},
         {IDC_PRECISION_PREVIEW_ASSIGNED, L"Review every physical MP3-to-disc assignment before export."},
+        {IDC_PRECISION_CLEAR_DISC, L"Remove only the selected disc-to-MP3 assignment in memory, so that MP3 can be reassigned. Discard the CUE preview and edition confirmation; other assignments and source files stay unchanged. Choose an assigned disc first."},
         {IDC_PRECISION_EDITION_CONFIRMED, L"Confirm the exact mixed edition; not permission to overwrite audio or tags."},
         {IDC_PRECISION_COPY_CUE, L"Copy reviewed CUE text to the clipboard; this never creates a file."},
         {IDCANCEL, L"Return to Find in Studio. CUE input and review remain available in the Precision CUE tab; Escape cancels a pending lookup first."},
@@ -1008,7 +1010,7 @@ void reset_disc_controls(Workspace& state) {
     SendDlgItemMessageW(state.dialog, IDC_PRECISION_DISC_PICKER, CB_RESETCONTENT, 0, 0);
     SendDlgItemMessageW(state.dialog, IDC_PRECISION_MP3_PICKER, CB_RESETCONTENT, 0, 0);
     for (int id : {IDC_PRECISION_DISC_PICKER, IDC_PRECISION_MP3_PICKER,
-                   IDC_PRECISION_ASSIGN_DISC, IDC_PRECISION_PREVIEW_ASSIGNED})
+                   IDC_PRECISION_ASSIGN_DISC, IDC_PRECISION_CLEAR_DISC, IDC_PRECISION_PREVIEW_ASSIGNED})
         EnableWindow(GetDlgItem(state.dialog, id), FALSE);
 }
 
@@ -1072,6 +1074,63 @@ void initialize_disc_controls(Workspace& state) {
                    IDC_PRECISION_ASSIGN_DISC})
         EnableWindow(GetDlgItem(state.dialog, id), TRUE);
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_PREVIEW_ASSIGNED), FALSE);
+    EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_CLEAR_DISC), FALSE);
+}
+
+// Only edit controls and in-memory assignments; never authorize export.
+void update_disc_assignment_actions(Workspace& state) noexcept {
+    const auto selected=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+    const auto count=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCOUNT,0,0);
+    const bool current=!state.job && state.release && !state.release->tracks.empty() &&
+        state.release->tracks.back().disc_number==state.reviewed_mapping.size() && !state.files.empty() &&
+        count>=0 && static_cast<std::size_t>(count)==state.reviewed_mapping.size() &&
+        state.reviewed_mapping.size()==state.files.size();
+    const bool assigned=current && selected>=0 &&
+        static_cast<std::size_t>(selected)<state.reviewed_mapping.size() &&
+        state.reviewed_mapping[static_cast<std::size_t>(selected)]<state.files.size();
+    EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_CLEAR_DISC),assigned?TRUE:FALSE);
+    const bool complete=current && std::all_of(state.reviewed_mapping.begin(),state.reviewed_mapping.end(),
+        [&state](std::size_t index) { return index<state.files.size(); });
+    EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_PREVIEW_ASSIGNED),complete?TRUE:FALSE);
+}
+
+void show_disc_assignment_summary(Workspace& state) {
+    const bool complete=std::all_of(state.reviewed_mapping.begin(),state.reviewed_mapping.end(),
+        [&state](std::size_t index) { return index<state.files.size(); });
+    std::wstring summary=L"EXPLICIT DISC ASSIGNMENTS (NO WRITES)\r\n";
+    for(std::size_t d=0;d<state.reviewed_mapping.size();++d) {
+        summary+=L"Disc "+std::to_wstring(d+1)+L": ";
+        const auto index=state.reviewed_mapping[d];
+        summary+=index<state.files.size()?from_utf8(state.files[index].basename):L"(choose an MP3)";
+        summary+=L"\r\n";
+    }
+    summary+=complete?L"All discs assigned. Preview reviewed mapping to validate durations."
+                     :L"Assign each disc before previewing the mapping. Previous CUE review and confirmation were discarded.";
+    show_text(state.dialog,summary);
+}
+
+void clear_selected_disc_assignment(Workspace& state) {
+    const auto selected=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+    const auto count=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCOUNT,0,0);
+    const auto files=SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_GETCOUNT,0,0);
+    if(state.job || !state.release || state.files.empty() || state.release->tracks.empty() ||
+       state.release->tracks.back().disc_number!=state.reviewed_mapping.size() ||
+       state.reviewed_mapping.size()!=state.files.size() || count<0 || files<0 ||
+       static_cast<std::size_t>(count)!=state.reviewed_mapping.size() ||
+       static_cast<std::size_t>(files)!=state.files.size() || selected<0 ||
+       static_cast<std::size_t>(selected)>=state.reviewed_mapping.size())
+        throw std::invalid_argument("Choose a current assigned disc after the album lookup finishes.");
+    auto& assignment=state.reviewed_mapping[static_cast<std::size_t>(selected)];
+    if(assignment>state.files.size())
+        throw std::invalid_argument("Disc assignment changed; review the album again.");
+    if(assignment==state.files.size()) { update_disc_assignment_actions(state); return; }
+    invalidate_cue_copy(state);
+    assignment=state.files.size(); // Existing unassigned sentinel; retain every other disc.
+    SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,static_cast<WPARAM>(-1),0);
+    update_disc_assignment_actions(state);
+    show_disc_assignment_summary(state);
+    SetDlgItemTextW(state.dialog,IDC_PRECISION_SOURCE_HINT,
+        L"Disc assignment cleared. Assign each disc and preview again; no files were changed.");
 }
 
 void assign_selected_disc(Workspace& state) {
@@ -1110,23 +1169,8 @@ void assign_selected_disc(Workspace& state) {
     }
     invalidate_cue_copy(state);
     state.reviewed_mapping = std::move(proposed);
-    const bool complete = std::all_of(state.reviewed_mapping.begin(),
-        state.reviewed_mapping.end(),
-        [&state](std::size_t index) { return index < state.files.size(); });
-    EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_PREVIEW_ASSIGNED),
-                 complete ? TRUE : FALSE);
-    std::wstring summary = L"EXPLICIT DISC ASSIGNMENTS (NO WRITES)\r\n";
-    for (std::size_t d = 0; d < state.reviewed_mapping.size(); ++d) {
-        summary += L"Disc " + std::to_wstring(d + 1) + L": ";
-        const auto index = state.reviewed_mapping[d];
-        summary += index < state.files.size() ? from_utf8(state.files[index].basename)
-                                               : L"(choose an MP3)";
-        summary += L"\r\n";
-    }
-    summary += complete
-        ? L"All discs assigned. Preview reviewed mapping to validate durations."
-        : L"Assign each disc before previewing the mapping.";
-    show_text(state.dialog, summary);
+    update_disc_assignment_actions(state);
+    show_disc_assignment_summary(state);
 }
 
 void copy_reviewed_disc_cue(Workspace& state) {
@@ -1795,7 +1839,16 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
                 selected < state->files.size() ? static_cast<WPARAM>(selected)
                                                : static_cast<WPARAM>(-1), 0);
             if(disc>=0) navigate_precision_disc_report(*state,static_cast<std::size_t>(disc));
+            update_disc_assignment_actions(*state);
             update_reviewed_actions(*state);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDC_PRECISION_CLEAR_DISC && HIWORD(wp) == BN_CLICKED) {
+            try { clear_selected_disc_assignment(*state); }
+            catch (const std::exception& error) {
+                const auto hint=L"Assignment unchanged: "+from_utf8(error.what());
+                SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
+            }
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_ASSIGN_DISC && HIWORD(wp) == BN_CLICKED) {
