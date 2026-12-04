@@ -494,6 +494,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 choose_disc(disc);
                 DWORD start=0,end=0;
                 SendMessageW(report,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
+                require(state->disc_report_positions.size()==2);
                 require(start==state->disc_report_positions[static_cast<std::size_t>(disc)] && end==start);
                 require(GetFocus()==discs && read_report()==rendered);
                 require(state->reviewed_mapping==std::vector<std::size_t>({1,0}));
@@ -512,15 +513,39 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             preview();
             CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
             update_reviewed_actions(*state);
+            // The default unqualified embedded-container state must keep
+            // Copy blocked, even after explicit edition confirmation.
+            require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            for(auto& file:state->files) {
+                const auto raw=djmeta::inspect_precision_cue_embedded_file(
+                    file.physical_absolute_path,djmeta::PrecisionCueEmbeddedCarrier::Mp3);
+                file.embedded_crosscheck=djmeta::crosscheck_precision_cue_embedded(
+                    file.embedded_text,raw);
+                require(file.embedded_crosscheck.state==
+                    djmeta::PrecisionCueEmbeddedCrosscheckState::NoCueObserved);
+            }
+            preview();
+            require(state->reviewed_cues==original_cues);
+            CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+            update_reviewed_actions(*state);
             require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
             // A replaced display must never scroll using stale character IDs
             // or retain an old confirmation for an unseen report.
-            SetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,L"Unrelated display");
-            SendMessageW(report,EM_SETSEL,0,0);
-            choose_disc(1);
-            require(read_report()==L"Unrelated display");
-            require(state->disc_report_positions.empty() && !state->reviewed_preview_ready);
-            require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            auto same_length_report=read_report();
+            same_length_report[0]=L'X';
+            for(const auto& changed:std::array<std::wstring,2>{same_length_report,L"Unrelated display"}) {
+                SetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,changed.c_str());
+                SendMessageW(report,EM_SETSEL,0,0);
+                choose_disc(1);
+                require(read_report()==changed);
+                require(state->disc_report_positions.empty() && !state->reviewed_preview_ready);
+                require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+                require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                preview();
+                CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+                update_reviewed_actions(*state);
+                require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            }
             preview();
             state->disc_report_positions[1]=(std::numeric_limits<std::size_t>::max)();
             SendMessageW(report,EM_SETSEL,0,0);
