@@ -17,6 +17,7 @@
 #include "native_preview_controls.h"
 #include "native_route_postimage.h"
 #include "field_evidence_receipt.h"
+#include "normalization_review_receipt.h"
 #include "session_preview_history.h"
 #include "review_grid_controls.h"
 #include "metadata_adapter.h"
@@ -5761,7 +5762,7 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_METADATA_GENERATE_CUE,L"Mark 1-8 visible qualified physical MP3s in the Find source grid (Ctrl/Shift selection). Sort/filter preserves source identities; hidden and unmarked sources are excluded. Read-only preview; creation locked."},
         {IDC_METADATA_INSPECT_CUE,L"Inspect original CUE FILE sources and sidecar actions. Double-click/Enter a linked FILE routing row to jump to its exact physical source, or the carrier row to stage its sidecar action in File locations. No file changes."},
         {IDC_METADATA_IMPORT_CANDIDATE,L"Import structured clipboard evidence for Beatport/Crates, MusicBrainz, Discogs, Deezer or Spotify. Manual @provider claims are unverified, even if an ID is supplied. No authentication claim, tag change or file write."},
-        {IDC_METADATA_LIST,L"Select a candidate or proposed change to inspect its source and status."},
+        {IDC_METADATA_LIST,L"Normalization Review: select proposal values, then Ctrl+C or right-click to copy originals, rule proposals, current preview values and decisions. Group headings are not proposals. Copy never accepts or writes metadata."},
         {IDC_METADATA_MB_DETAILS,L"Read-only field evidence: click a header to sort without changing source identities. Right-click or Ctrl+C copies provenance and ordered values."},
         {IDC_ONLINE_DATE_TARGET_LABEL,L"Do not infer an edition date from your current physical DATE."},
         {IDC_ONLINE_DATE_TARGET,L"Choose a tag for each verified release date. DATE keeps only the four-digit year (YYYY); RELEASEDATE and DATE_RAW keep the full ISO date. PAIR stages Master -> ORIGINALDATE (or year-only DATE) plus Edition -> RELEASEDATE. Memory-only preview, no file write."},
@@ -7571,6 +7572,88 @@ void change_online_field_preview(PreviewState& state,int action) {
     SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,notice.c_str());
 }
 
+// Capture the original proposal coordinates behind the virtual Review rows.
+// Header captions, displayed values and sorted row numbers are never IDs.
+std::wstring capture_normalization_review_receipt(const PreviewState& state) {
+    const auto source=state.selected_track_index;
+    if(!state.tabs || TabCtrl_GetCurSel(state.tabs)!=1 || !state.show_metadata ||
+       state.show_candidate || state.existing_tags_view || state.stale || state.refreshing ||
+       state.checking_snapshot || state.musicbrainz_request || state.discogs_request ||
+       state.beatport_public_request || source>=state.entries.size() ||
+       source>=state.analyses.size() || source>=state.review_decisions.size() ||
+       state.focused_track_index!=source || !state.metadata_list ||
+       state.metadata_view_order.size()!=state.metadata_view_group.size() ||
+       ListView_GetItemCount(state.metadata_list)!=static_cast<int>(state.metadata_view_order.size()))
+        throw std::invalid_argument("Select current normalizer proposals in Review first.");
+    const auto& entry=state.entries[source];
+    const auto& analysis=state.analyses[source];
+    if(!entry.handle || !entry.input.physical_source_qualified ||
+       entry.handle->get_subsong_index()!=0 || is_external_cue_locator(entry.input.source_path) ||
+       entry.observed_physical_key.empty() || entry.observed_source_guard.empty() ||
+       analysis.input_fingerprint!=entry.input_fingerprint ||
+       state.review_decisions[source].size()!=analysis.proposals.size())
+        throw std::invalid_argument("Review source or proposal snapshot is stale or unqualified.");
+    const int count=ListView_GetSelectedCount(state.metadata_list);
+    if(count<1 || count>128) throw std::invalid_argument("Select 1-128 proposal values; group headers are not proposals.");
+    std::vector<NativeReviewReceiptRow> rows;
+    std::set<std::size_t> seen;
+    int selected=-1;
+    while((selected=ListView_GetNextItem(state.metadata_list,selected,LVNI_SELECTED))>=0) {
+        const auto visible=static_cast<std::size_t>(selected);
+        if(visible>=state.metadata_view_order.size() || state.metadata_view_group[visible]!=-1 ||
+           state.metadata_view_order[visible]>=state.focused_metadata_rows.size())
+            throw std::invalid_argument("Selected Review row is a group or has changed; select proposal values only.");
+        const auto& cached=state.focused_metadata_rows[state.metadata_view_order[visible]];
+        if(cached.source_index!=source || cached.proposal_index>=analysis.proposals.size() ||
+           !seen.insert(cached.proposal_index).second)
+            throw std::invalid_argument("Review proposal identity changed.");
+        const auto& proposal=analysis.proposals[cached.proposal_index];
+        if(cached.field_index!=proposal.field_index || cached.value_index!=proposal.value_index ||
+           cached.field!=proposal.field || cached.original!=proposal.original_value ||
+           cached.proposed!=proposal.proposed_value || cached.safety!=proposal.safety)
+            throw std::invalid_argument("Review proposal differs from its captured analysis.");
+        const auto& decision=state.review_decisions[source][cached.proposal_index];
+        NativeReviewReceiptRow row;
+        row.proposal=cached.proposal_index; row.field_index=proposal.field_index; row.value_index=proposal.value_index;
+        row.field=from_utf8(proposal.field); row.original=from_utf8(proposal.original_value);
+        row.proposed=from_utf8(proposal.proposed_value); row.safety=proposal.safety; row.decision=decision.action;
+        row.effective=from_utf8(djmeta::review_visible_value(proposal.original_value,proposal.proposed_value,&decision));
+        for(const auto& rule:proposal.rule_ids) row.rules.push_back(from_utf8(rule));
+        for(const auto& reason:proposal.rationales) row.reasons.push_back(from_utf8(reason));
+        rows.push_back(std::move(row));
+    }
+    if(rows.size()!=static_cast<std::size_t>(count)) throw std::invalid_argument("Review selection changed.");
+    const auto receipt=native_render_normalization_receipt(source,from_utf8(analysis.ruleset_revision),rows);
+    if(!receipt) throw std::invalid_argument("Review receipt is invalid or too large.");
+    return *receipt;
+}
+
+HMENU create_normalization_review_copy_menu(bool allowed) {
+    const HMENU menu=CreatePopupMenu();
+    if(menu && !AppendMenuW(menu,MF_STRING|(allowed?MF_ENABLED:MF_GRAYED),kNativeReviewReceiptCommand,
+                            L"Copy selected normalization review (Ctrl+C, read-only)")) {
+        DestroyMenu(menu); return nullptr;
+    }
+    return menu;
+}
+
+void copy_normalization_review_receipt(HWND dialog,PreviewState& state) {
+    const auto source=state.selected_track_index;
+    const auto generation=state.workspace_generation;
+    const auto before=capture_normalization_review_receipt(state);
+    const auto handle=state.entries[source].handle;
+    SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Checking the selected normalization review before copying...");
+    UpdateWindow(dialog);
+    revalidate_workspace(state);
+    if(state.workspace_generation!=generation || state.selected_track_index!=source ||
+       source>=state.entries.size() || state.entries[source].handle!=handle ||
+       before!=capture_normalization_review_receipt(state))
+        throw std::invalid_argument("Review source, selection or decisions changed during recheck.");
+    native_copy_audit_text_to_clipboard(dialog,before);
+    SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+        L"Selected normalization review copied: original, rule proposal, current preview value and decision. Read-only; no writes authorized.");
+}
+
 // Read-only History receipt; a selected row maps to its original filtered
 // event identity, never to a mutable ListView caption or a write approval.
 void copy_session_preview_history(HWND dialog,PreviewState& state,
@@ -8125,6 +8208,16 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             else show_preview_page(dialog, *state,
                 selected_tab != 2, selected_tab == 0);
             return TRUE;
+        }
+        if(header && header->idFrom==IDC_METADATA_LIST && header->code==LVN_KEYDOWN &&
+           state->tabs && TabCtrl_GetCurSel(state->tabs)==1) {
+            const auto* key=reinterpret_cast<const NMLVKEYDOWN*>(lp);
+            if(key && native_evidence_copy_hotkey(key->wVKey,
+                (GetKeyState(VK_CONTROL)&0x8000)!=0,(GetKeyState(VK_MENU)&0x8000)!=0,
+                (GetKeyState(VK_SHIFT)&0x8000)!=0)) {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeReviewReceiptCommand,0),0);
+                return TRUE;
+            }
         }
         if(header && header->idFrom==IDC_BATCH_HISTORY_LIST &&
            header->code==LVN_KEYDOWN) {
@@ -9002,6 +9095,23 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         // Fallback for dialog-forwarded header notifications; the subclass
         // handles native keyboard and right-click delivery directly.
         const HWND requested = reinterpret_cast<HWND>(wp);
+        if(requested==state->metadata_list && state->tabs && TabCtrl_GetCurSel(state->tabs)==1 &&
+           !state->show_candidate && !state->existing_tags_view) {
+            bool allowed=false;
+            try { (void)capture_normalization_review_receipt(*state); allowed=true; } catch(...) {}
+            const HMENU menu=create_normalization_review_copy_menu(allowed);
+            if(!menu) return TRUE;
+            POINT point{};
+            if(lp==static_cast<LPARAM>(-1)) {
+                RECT rect{}; GetWindowRect(state->metadata_list,&rect); point={rect.left+16,rect.top+16};
+            } else point={static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))};
+            const auto command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY,
+                point.x,point.y,0,dialog,nullptr);
+            DestroyMenu(menu);
+            if(command==kNativeReviewReceiptCommand)
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
+            return TRUE;
+        }
         if(requested==state->history_list &&
            state->tabs && TabCtrl_GetCurSel(state->tabs)==3) {
             const HMENU menu=CreatePopupMenu();
@@ -10361,6 +10471,14 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 ? djmeta::ReviewAction::Pending
                 : djmeta::ReviewAction::ManualValue;
             apply_review_action(dialog, *state, action);
+            return TRUE;
+        }
+        if(id==kNativeReviewReceiptCommand) {
+            try { copy_normalization_review_receipt(dialog,*state); }
+            catch(const std::exception& error) {
+                const auto hint=L"Review copy blocked: "+from_utf8(error.what());
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+            }
             return TRUE;
         }
         if(id==41540u || id==41541u) {

@@ -601,6 +601,137 @@ void run_studio_original_dialog_qa(HWND dialog) {
             TabCtrl_SetCurSel(state->tabs,3); show_history_page(dialog,*state);
             require(!IsWindowVisible(rename));
         }
+        // Original Review HWND -> current proposal IDs -> real Unicode
+        // clipboard. The isolated host source stays unchanged; only synthetic
+        // in-memory analysis/decision fixtures are substituted and restored.
+        {
+            struct RestoreReviewCopy {
+                PreviewState* model;
+                std::vector<djmeta::AnalysisResult> analyses;
+                std::vector<std::vector<djmeta::ReviewDecision>> decisions;
+                std::vector<djmeta::MetadataDiffRow> rows;
+                djmeta::TrackDiffIndex index;
+                djmeta::ReviewGridLayout<5> layout;
+                djmeta::MetadataFocus focus;
+                std::array<bool,3> expanded;
+                std::size_t source;
+                bool inventory;
+                BYTE keys[256]{};
+                ~RestoreReviewCopy() {
+                    SetKeyboardState(keys);
+                    model->analyses=std::move(analyses); model->review_decisions=std::move(decisions);
+                    model->metadata_rows=std::move(rows); model->metadata_row_index=std::move(index);
+                    model->detail_grid=layout; model->metadata_focus=focus; model->review_group_expanded=expanded;
+                    model->selected_track_index=source; model->existing_tags_view=inventory;
+                    SendDlgItemMessageW(model->dialog,IDC_METADATA_FILTER,CB_SETCURSEL,
+                        inventory?3:static_cast<WPARAM>(focus),0);
+                    model->focused_track_index=static_cast<std::size_t>(-1);
+                    update_metadata_table(*model);
+                }
+            } restore_review_copy{state,state->analyses,state->review_decisions,state->metadata_rows,
+                state->metadata_row_index,state->detail_grid,state->metadata_focus,state->review_group_expanded,
+                state->selected_track_index,state->existing_tags_view};
+            require(GetKeyboardState(restore_review_copy.keys)!=FALSE);
+            const auto copy_original_doc=metadata_from_file_info(state->entries.at(0).handle->get_info_ref()->info());
+            std::vector<djmeta::Rule> copy_rules;
+            for(const auto& copy_field:copy_original_doc.fields) {
+                if(copy_field.values.empty() || (copy_field.name!="TITLE" && copy_field.name!="ARTIST" &&
+                    copy_field.name!="ALBUM" && copy_field.name!="GENRE")) continue;
+                djmeta::Rule copy_rule;
+                copy_rule.id="qa.review-receipt."+std::to_string(copy_rules.size());
+                copy_rule.fields={copy_field.name}; copy_rule.transform=djmeta::TransformKind::ReplaceWith;
+                copy_rule.replacement="Synthetic proposal "+std::to_string(copy_rules.size());
+                copy_rule.safety=djmeta::SafetyClass::Review; copy_rule.rationale="Synthetic original-dialog evidence";
+                copy_rules.push_back(copy_rule);
+                if(copy_rules.size()==2) break;
+            }
+            require(copy_rules.size()==2);
+            state->analyses[0]=djmeta::Engine{}.analyze(copy_original_doc,copy_rules,"qa-review-receipt");
+            require(state->analyses[0].proposals.size()>=2);
+            state->review_decisions[0].assign(state->analyses[0].proposals.size(),{});
+            state->review_decisions[0][0]={djmeta::ReviewAction::ManualValue,"Manual Ω value"};
+            state->review_decisions[0][1]={djmeta::ReviewAction::Reject,{}};
+            state->metadata_rows=djmeta::describe_metadata_diffs(state->analyses);
+            state->metadata_row_index=djmeta::index_track_diffs(state->metadata_rows,state->entries.size());
+            state->selected_track_index=0; state->focused_track_index=static_cast<std::size_t>(-1);
+            state->existing_tags_view=false; state->metadata_focus=djmeta::MetadataFocus::All;
+            state->review_group_expanded={true,true,true};
+            TabCtrl_SetCurSel(state->tabs,1); show_preview_page(dialog,*state,true,false);
+            SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_SETCURSEL,2,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_FILTER,CBN_SELCHANGE),0);
+            const auto select_copy_proposals=[&] {
+                ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                int copy_selected=0;
+                for(std::size_t copy_row=0;copy_row<state->metadata_view_order.size();++copy_row) {
+                    if(state->metadata_view_group[copy_row]!=-1) continue;
+                    const auto copy_index=state->metadata_view_order[copy_row];
+                    if(state->focused_metadata_rows[copy_index].proposal_index>=2) continue;
+                    ListView_SetItemState(state->metadata_list,static_cast<int>(copy_row),LVIS_SELECTED,LVIS_SELECTED);
+                    ++copy_selected;
+                }
+                require(copy_selected==2);
+            };
+            select_copy_proposals();
+            const auto copy_expected=capture_normalization_review_receipt(*state);
+            const auto copy_proposals_before=state->analyses[0].proposals;
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeReviewReceiptCommand,0),0);
+            require(from_utf8(read_manual_clipboard_text(dialog))==copy_expected);
+            require(copy_expected.find(L"Manual Ω value")!=std::wstring::npos &&
+                    copy_expected.find(L"Reject / keep original")!=std::wstring::npos &&
+                    copy_expected.find(L"qa.review-receipt.")!=std::wstring::npos);
+            state->detail_grid.sort_descending=!state->detail_grid.sort_descending;
+            update_metadata_table(*state); select_copy_proposals();
+            const auto copy_sorted=capture_normalization_review_receipt(*state);
+            BYTE copy_keys[256]{}; copy_keys[VK_CONTROL]=0x80;
+            require(SetKeyboardState(copy_keys)!=FALSE);
+            NMLVKEYDOWN copy_key{};
+            copy_key.hdr={state->metadata_list,IDC_METADATA_LIST,LVN_KEYDOWN}; copy_key.wVKey='C';
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
+            require(from_utf8(read_manual_clipboard_text(dialog))==copy_sorted);
+            const auto copy_blocked=[&] {
+                native_copy_audit_text_to_clipboard(dialog,L"Synthetic clipboard marker");
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeReviewReceiptCommand,0),0);
+                require(read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
+                require(read_control(dialog,IDC_BATCH_HINT).find(L"Review copy blocked")!=std::wstring::npos);
+            };
+            state->stale=true; copy_blocked(); state->stale=false;
+            state->existing_tags_view=true; copy_blocked(); state->existing_tags_view=false;
+            state->focused_track_index=state->entries.size(); copy_blocked(); state->focused_track_index=0;
+            const auto copy_first_selected=ListView_GetNextItem(state->metadata_list,-1,LVNI_SELECTED);
+            require(copy_first_selected>=0);
+            const auto copy_old_index=state->metadata_view_order[static_cast<std::size_t>(copy_first_selected)];
+            state->metadata_view_order[static_cast<std::size_t>(copy_first_selected)]=state->focused_metadata_rows.size();
+            copy_blocked(); state->metadata_view_order[static_cast<std::size_t>(copy_first_selected)]=copy_old_index;
+            ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+            copy_blocked();
+            for(std::size_t copy_group_row=0;copy_group_row<state->metadata_view_group.size();++copy_group_row)
+                if(state->metadata_view_group[copy_group_row]>=0) {
+                    ListView_SetItemState(state->metadata_list,static_cast<int>(copy_group_row),LVIS_SELECTED,LVIS_SELECTED);
+                    break;
+                }
+            copy_blocked(); select_copy_proposals();
+            native_copy_audit_text_to_clipboard(dialog,L"Synthetic clipboard marker");
+            copy_keys[VK_SHIFT]=0x80; require(SetKeyboardState(copy_keys)!=FALSE);
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
+            require(read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
+            const HMENU copy_probe_menu=create_normalization_review_copy_menu(true);
+            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==1 &&
+                    GetMenuItemID(copy_probe_menu,0)==kNativeReviewReceiptCommand);
+            DestroyMenu(copy_probe_menu);
+            const HMENU copy_disabled_menu=create_normalization_review_copy_menu(false);
+            require(copy_disabled_menu && (GetMenuState(copy_disabled_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0);
+            DestroyMenu(copy_disabled_menu);
+            TOOLINFOW copy_help{}; wchar_t copy_tooltip[512]{};
+            copy_help.cbSize=sizeof(copy_help); copy_help.hwnd=dialog;
+            copy_help.uId=reinterpret_cast<UINT_PTR>(state->metadata_list); copy_help.lpszText=copy_tooltip;
+            SendMessageW(state->help_tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&copy_help));
+            require(std::wstring(copy_tooltip).find(L"Ctrl+C")!=std::wstring::npos &&
+                    std::wstring(copy_tooltip).find(L"never accepts")!=std::wstring::npos);
+            require(state->analyses[0].proposals==copy_proposals_before &&
+                    state->review_decisions[0][0].action==djmeta::ReviewAction::ManualValue &&
+                    state->review_decisions[0][0].manual_value=="Manual Ω value" &&
+                    metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
+        }
         TabCtrl_SetCurSel(state->tabs,1);
         show_preview_page(dialog,*state,true,false);
         update_metadata_table(*state);

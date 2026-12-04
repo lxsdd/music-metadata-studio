@@ -3,6 +3,7 @@
 #include "djmeta/batch_preview.h"
 #include "djmeta/cue_inspection_queue.h"
 #include "../src/foobar/field_evidence_receipt.h"
+#include "../src/foobar/normalization_review_receipt.h"
 #include "../include/djmeta/title_version_review.h"
 #include "../src/foobar/session_preview_history.h"
 #include "../src/foobar/readonly_network_request.h"
@@ -833,6 +834,34 @@ int main() {
           "history filtering preserves stable source event indexes");
     // Successful live exact-edition/public-track comparisons become
     // separate read-only History actions with exact source ordinal guards.
+    NativeReviewReceiptRow normalization_receipt_row;
+    normalization_receipt_row.proposal=2; normalization_receipt_row.field_index=4;
+    normalization_receipt_row.value_index=1; normalization_receipt_row.field=L"ARTIST";
+    normalization_receipt_row.original=L"A|B\r\nC";
+    normalization_receipt_row.proposed=L"Rule proposal";
+    normalization_receipt_row.effective=L"Manual Ω";
+    normalization_receipt_row.decision=djmeta::ReviewAction::ManualValue;
+    normalization_receipt_row.rules={L"qa.review"}; normalization_receipt_row.reasons={L"reason\u202e"};
+    const auto normalization_receipt=native_render_normalization_receipt(7,L"qa-v1",{normalization_receipt_row});
+    check(normalization_receipt && normalization_receipt->find(L"Physical source #: 8")!=std::wstring::npos &&
+          normalization_receipt->find(L"original field #5; ordered value #2")!=std::wstring::npos &&
+          normalization_receipt->find(L"Original: A|B[CR][LF]C")!=std::wstring::npos &&
+          normalization_receipt->find(L"Rule proposal: Rule proposal")!=std::wstring::npos &&
+          normalization_receipt->find(L"Current preview value: Manual Ω")!=std::wstring::npos &&
+          normalization_receipt->find(L"reason[RLO]")!=std::wstring::npos,
+          "normalizer receipt separates raw/rule/current values and preserves exact occurrence coordinates");
+    check(!native_render_normalization_receipt(0,L"",{normalization_receipt_row}) &&
+          !native_render_normalization_receipt(0,L"qa",{}) &&
+          !native_render_normalization_receipt(0,L"qa",std::vector<NativeReviewReceiptRow>(129,normalization_receipt_row)),
+          "empty or oversized normalization selections fail closed");
+    auto invalid_receipt_row=normalization_receipt_row;
+    invalid_receipt_row.safety=static_cast<djmeta::SafetyClass>(99);
+    check(!native_render_normalization_receipt(0,L"qa",{invalid_receipt_row}),"unknown safety cannot be copied");
+    invalid_receipt_row=normalization_receipt_row;
+    invalid_receipt_row.decision=static_cast<djmeta::ReviewAction>(99);
+    check(!native_render_normalization_receipt(0,L"qa",{invalid_receipt_row}),"unknown decision cannot be copied");
+    invalid_receipt_row=normalization_receipt_row; invalid_receipt_row.original=std::wstring(16385,L'x');
+    check(!native_render_normalization_receipt(0,L"qa",{invalid_receipt_row}),"receipt never truncates an oversized value");
     SessionPreviewHistory cue_history;
     check(cue_history.append(PreviewHistoryKind::PrecisionCuePreview,2,24,0) &&
           cue_history.append(PreviewHistoryKind::PrecisionCuePreview,1,8,0,2),
