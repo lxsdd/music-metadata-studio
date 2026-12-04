@@ -6,10 +6,12 @@ void run_studio_original_dialog_qa(HWND dialog) {
     // title. The host-smoke runner can identify the failing native check
     // without uploading logs, binaries, or test artifacts.
     std::size_t assertion_number=0;
-    const auto require=[&](bool ok) {
+    const auto require=[&](bool ok,
+        const std::source_location where=std::source_location::current()) {
         ++assertion_number;
         if(!ok) throw std::runtime_error(
-            "Studio QA assertion "+std::to_string(assertion_number));
+            "Studio QA assertion "+std::to_string(assertion_number)+
+            " at line "+std::to_string(where.line()));
     };
     require(state && !state->entries.empty() && !state->stale);
     const auto seed=[&] {
@@ -483,7 +485,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->selected_route_template=selected;
                     EnableWindow(GetDlgItem(dialog,IDC_BATCH_PROFILE_RENAME),selected?TRUE:FALSE);
                 }
-            } restore{dialog,state,load_named_routes(),
+            } restore_profiles{dialog,state,load_named_routes(),
                 read_control(dialog,IDC_BATCH_PROFILE_PICKER),
                 read_control(dialog,IDC_BATCH_DESTINATION),read_control(dialog,IDC_BATCH_PATTERN),
                 state->selected_route_template};
@@ -561,13 +563,13 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(hint().find(L"current batch unchanged")!=std::wstring::npos);
             require(batch_snapshot()==before_batch && !IsWindowEnabled(rename));
             click(); require(load_named_routes()==expected); // no inherited rename target
-            TOOLINFOW help{};
-            wchar_t tooltip[512]{};
-            help.cbSize=sizeof(help); help.hwnd=dialog;
-            help.uId=reinterpret_cast<UINT_PTR>(rename); help.lpszText=tooltip;
-            SendMessageW(state->help_tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&help));
-            require(std::wstring(tooltip).find(L"edit its name")!=std::wstring::npos &&
-                    std::wstring(tooltip).find(L"current batch stay unchanged")!=std::wstring::npos);
+            TOOLINFOW rename_help{};
+            wchar_t rename_tooltip[512]{};
+            rename_help.cbSize=sizeof(rename_help); rename_help.hwnd=dialog;
+            rename_help.uId=reinterpret_cast<UINT_PTR>(rename); rename_help.lpszText=rename_tooltip;
+            SendMessageW(state->help_tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&rename_help));
+            require(std::wstring(rename_tooltip).find(L"edit its name")!=std::wstring::npos &&
+                    std::wstring(rename_tooltip).find(L"current batch stay unchanged")!=std::wstring::npos);
             RECT previous{};
             require(GetWindowRect(picker,&previous)!=FALSE);
             LONG action_top=0;
