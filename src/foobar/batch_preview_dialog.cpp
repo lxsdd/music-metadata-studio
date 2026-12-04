@@ -2719,11 +2719,14 @@ void update_metadata_table(PreviewState& state) {
                     state.focused_metadata_rows[state.metadata_view_order[view_row]].proposal_index);
         }
     }
-    state.focused_metadata_rows = djmeta::selected_track_diffs(
+    auto focused_rows = djmeta::selected_track_diffs(
         state.metadata_rows, state.metadata_row_index,
         state.selected_track_index, state.metadata_focus);
     if(state.review_pending_only)
-        state.focused_metadata_rows=djmeta::pending_review_diffs(state.focused_metadata_rows,state.review_decisions);
+        focused_rows=djmeta::pending_review_diffs(focused_rows,state.review_decisions);
+    // A failed decision projection must not replace the old row identities
+    // while the HWND still displays its previous owner-data row map.
+    state.focused_metadata_rows=std::move(focused_rows);
     state.focused_track_index = state.selected_track_index;
     const int logical_sort_column = state.detail_grid.sort_column == 4
         ? 99 : state.detail_grid.sort_column + 1;

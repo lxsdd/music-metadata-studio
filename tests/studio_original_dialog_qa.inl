@@ -937,6 +937,15 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->focused_metadata_rows[0].proposal_index==0);
             select_command();
             require(ListView_GetSelectedCount(state->metadata_list)==1);
+            const auto pending_saved_action=state->review_decisions[0][1].action;
+            state->review_decisions[0][1].action=static_cast<djmeta::ReviewAction>(99);
+            bool pending_projection_rejected=false;
+            try { update_metadata_table(*state); }
+            catch(const std::invalid_argument&) { pending_projection_rejected=true; }
+            require(pending_projection_rejected && state->focused_metadata_rows.size()==1 &&
+                    state->focused_metadata_rows[0].proposal_index==0 &&
+                    ListView_GetSelectedCount(state->metadata_list)==1);
+            state->review_decisions[0][1].action=pending_saved_action;
             state->detail_grid.sort_descending=!state->detail_grid.sort_descending;
             update_metadata_table(*state);
             require(ListView_GetSelectedCount(state->metadata_list)==1 &&
