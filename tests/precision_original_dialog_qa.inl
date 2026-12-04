@@ -14,7 +14,9 @@ LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
 // Runs in the real foobar SDK process against precision_dialog_proc, without
 // HTTP workers, media fixtures, clipboard access or writer invocation.
 void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
-                                  const std::function<std::wstring(bool)>& check_plan) {
+                                  const std::function<std::wstring(bool)>& check_plan,
+                                  StudioCuePreviewNotice preview_notice,
+                                  const std::function<void(std::size_t,bool)>& history_qa) {
     std::size_t assertion=0;
     const auto require=[&](bool ok,
         const std::source_location where=std::source_location::current()) {
@@ -24,6 +26,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
     };
     auto pending=std::make_unique<Workspace>();
     auto* state=pending.get();
+    state->studio_preview_notice=std::move(preview_notice);
     bool file_plan_current = true;
     state->studio_review_check = [&]() -> std::wstring {
         return check_plan(file_plan_current);
@@ -397,6 +400,96 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             djmeta::PrecisionCueNativeOperation::CreateExternalSingle));
         require(!djmeta::precision_cue_native_operation_allowed(
             djmeta::PrecisionCueNativeOperation::CreateExternalBatch));
+        // Original child preview -> production parent History observer ->
+        // actual History mouse/Enter dispatch -> this same live HWND report.
+        // Disposable bytes exercise UI identity, not an audio decoder.
+        {
+            namespace fs=std::filesystem;
+            const auto directory=fs::canonical(fs::temp_directory_path()) /
+                (L"studio-cue-history-"+std::to_wstring(GetCurrentProcessId())+
+                 L"-"+std::to_wstring(GetTickCount64()));
+            require(fs::create_directory(directory));
+            struct HistoryFixtureCleanup {
+                Workspace* model; fs::path directory;
+                ~HistoryFixtureCleanup() {
+                    reset_disc_controls(*model); model->files.clear();
+                    std::error_code ec; fs::remove_all(directory,ec);
+                }
+            } history_cleanup{state,directory};
+            reset_disc_controls(*state);
+            LocalFile physical{};
+            physical.basename="Synthetic-history.mp3";
+            physical.duration_ms=60000;
+            physical.physical_absolute_path=directory/physical.basename;
+            { std::ofstream out(physical.physical_absolute_path,std::ios::binary);
+              out<<"synthetic history source bytes"; require(out.good()); }
+            const auto source_snapshot=djmeta::precision_cue_external_detail::physical_source_snapshot(
+                physical.physical_absolute_path,directory,physical.basename);
+            require(source_snapshot.has_value());
+            physical.snapshot=*source_snapshot;
+            physical.embedded_crosscheck=djmeta::crosscheck_precision_cue_embedded(
+                physical.embedded_text,djmeta::inspect_precision_cue_embedded_file(
+                    physical.physical_absolute_path,djmeta::PrecisionCueEmbeddedCarrier::Mp3));
+            state->files.push_back(physical);
+            djmeta::PrecisionCueRelease history_release{};
+            history_release.provider="apple";
+            history_release.provider_release_id="synthetic-history";
+            history_release.album_title="Synthetic history album";
+            history_release.album_performer="Synthetic artist";
+            history_release.tracks={{1,1,"Synthetic track","Synthetic artist",60000}};
+            state->release=history_release;
+            initialize_disc_controls(*state);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_SETCURSEL,0,0);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+            const auto preview_history_report=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_PREVIEW_ASSIGNED,BN_CLICKED),0);
+                require(state->reviewed_preview_ready && state->history_preview_sequence>0);
+                return state->history_preview_sequence;
+            };
+            const auto first_history_sequence=preview_history_report();
+            const auto history_cues=state->reviewed_cues;
+            const auto history_mapping=state->reviewed_mapping;
+            const auto history_report=state->disc_report_text;
+            history_qa(first_history_sequence,true);
+            require(GetFocus()==GetDlgItem(dialog,IDC_PRECISION_PREVIEW_TEXT) &&
+                    state->reviewed_cues==history_cues && state->reviewed_mapping==history_mapping &&
+                    state->disc_report_text==history_report);
+            require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+            require(!studio_precision_cue_history_view(nullptr,first_history_sequence));
+            CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+            update_reviewed_actions(*state);
+            require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            history_qa(first_history_sequence,true);
+            require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_CHECKED &&
+                    IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            file_plan_current=false;
+            history_qa(first_history_sequence,false);
+            require(!state->reviewed_preview_ready && state->history_preview_sequence==0 &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+            file_plan_current=true;
+            const auto second_history_sequence=preview_history_report();
+            require(second_history_sequence>first_history_sequence);
+            history_qa(first_history_sequence,false); // older event never substitutes a newer report
+            require(state->reviewed_preview_ready && state->history_preview_sequence==second_history_sequence &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+            history_qa(second_history_sequence,true);
+            const auto cue_target=directory/"Synthetic-history.cue";
+            { std::ofstream out(cue_target,std::ios::binary); out<<"synthetic existing target"; require(out.good()); }
+            CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+            history_qa(second_history_sequence,false);
+            require(!state->reviewed_preview_ready && state->history_preview_sequence==0 &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+            require(fs::remove(cue_target));
+            const auto third_history_sequence=preview_history_report();
+            { std::ofstream out(physical.physical_absolute_path,std::ios::binary|std::ios::app);
+              out<<"changed"; require(out.good()); }
+            history_qa(third_history_sequence,false);
+            require(!state->reviewed_preview_ready && state->history_preview_sequence==0);
+            history_qa(first_history_sequence,false); // no report can be recreated from History
+        }
+        select_tab(4);
+        require(IsWindowVisible(dialog)); // Return from the rejected History jump before disc navigation QA.
         // Original multi-disc mapping -> generated report -> real selector
         // notification. Disposable byte fixtures are not audio-decoder proof.
         {
@@ -419,7 +512,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             } cleanup{state,dir,std::move(state->studio_preview_notice)};
             state->studio_preview_notice=[&](std::size_t discs,std::size_t tracks) {
                 require(discs==2 && tracks==2);
-                ++preview_notices;
+                return ++preview_notices;
             };
             reset_disc_controls(*state);
             require(state->files.empty());

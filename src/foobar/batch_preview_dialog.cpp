@@ -2991,12 +2991,13 @@ void refresh_preview_history_list(PreviewState& state) {
         SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,hint.c_str());
     }
 }
-void record_preview_history(PreviewState& state,PreviewHistoryKind kind,
+std::size_t record_preview_history(PreviewState& state,PreviewHistoryKind kind,
                             std::size_t sources,std::size_t items,unsigned scope,
                             std::size_t source_index=static_cast<std::size_t>(-1)) {
-    if(state.preview_history.append(kind,sources,items,scope,source_index) &&
-       state.tabs && TabCtrl_GetCurSel(state.tabs)==3)
-        refresh_preview_history_list(state);
+    if(!state.preview_history.append(kind,sources,items,scope,source_index)) return 0;
+    const auto sequence=state.preview_history.events().back().sequence;
+    if(state.tabs && TabCtrl_GetCurSel(state.tabs)==3) refresh_preview_history_list(state);
+    return sequence;
 }
 
 // Bind the child preview to the captured Studio scope, not the current
@@ -3005,18 +3006,18 @@ StudioCuePreviewNotice make_precision_history_recorder(HWND dialog,
     std::vector<std::size_t> sources,StudioCueReviewCheck check_review) {
     const auto* owner=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
     return [dialog,owner,sources=std::move(sources),check_review=std::move(check_review)]
-           (std::size_t discs,std::size_t tracks) {
+           (std::size_t discs,std::size_t tracks) -> std::size_t {
         auto* live=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
         if(!live || live!=owner || live->stale || live->refreshing ||
            sources.empty() || sources.size()>8 || discs!=sources.size() ||
-           tracks<discs || tracks>1000000 || !check_review) return;
+           tracks<discs || tracks>1000000 || !check_review) return 0;
         for(std::size_t i=0;i<sources.size();++i)
             if(sources[i]>=live->entries.size() ||
                std::find(sources.begin(),sources.begin()+i,sources[i])!=sources.begin()+i)
-                return;
-        try { if(!check_review().empty()) return; }
-        catch (...) { return; }
-        record_preview_history(*live,PreviewHistoryKind::PrecisionCuePreview,
+                return 0;
+        try { if(!check_review().empty()) return 0; }
+        catch (...) { return 0; }
+        return record_preview_history(*live,PreviewHistoryKind::PrecisionCuePreview,
             discs,tracks,0,sources.size()==1?sources.front():static_cast<std::size_t>(-1));
     };
 }
@@ -3342,8 +3343,21 @@ void navigate_preview_history(HWND dialog,PreviewState& state,int visible_row) {
     const auto& event=state.preview_history.events()[index];
     const auto event_sequence=event.sequence;
     if(event.kind==PreviewHistoryKind::PrecisionCuePreview) {
-        SetDlgItemTextW(dialog,IDC_BATCH_HINT,
-            L"Read-only CUE preview event. Inspect the current Precision CUE tab; History never restores an edition, mapping or approval.");
+        revalidate_workspace(state,true);
+        if(state.stale || state.refreshing ||
+           !native_history_rows_match(state.history_list,state.history_visible_sequences) ||
+           ListView_GetSelectedCount(state.history_list)!=1 ||
+           ListView_GetNextItem(state.history_list,-1,LVNI_SELECTED)!=visible_row ||
+           !preview_history_row_identity_matches(state.preview_history,state.history_view_order,
+                static_cast<std::size_t>(visible_row),event_sequence))
+            throw std::invalid_argument("CUE History source or event changed; refresh.");
+        const HWND pane=studio_precision_cue_history_view(dialog,event_sequence);
+        if(!pane || !show_precision_page(state)) {
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+                L"CUE report is no longer current or open. History never restores an edition, mapping or approval; preview again in Precision CUE.");
+            return;
+        }
+        SetFocus(GetDlgItem(pane,IDC_PRECISION_PREVIEW_TEXT));
         return;
     }
     const auto source=preview_history_single_source(event,state.entries.size());
@@ -5762,7 +5776,7 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_METADATA_VISIBLE_WHITESPACE,L"Display tabs, spaces and other invisible characters visibly; original tags remain unchanged."},
         {IDC_BATCH_LIST,L"Proposed source-to-target rows. Right-click one physical source to inspect its uniquely linked, previously inspected CUE carrier. Multiple or stale CUE links are not guessed. Final foobar File Operations targets remain unqualified."},
         {IDC_BATCH_HISTORY_LIST,L"Last 256 session actions. Double-click to inspect; Ctrl+C copies the selected action, right-click copies filtered actions. Never replay or write."},
-        {IDC_BATCH_HISTORY_FILTER,L"Filter session actions, including explicit read-only Precision CUE previews. For CUE previews, Tracks counts physical mixes and Items counts catalog tracks. Counts are action touches, not executed writes; source order and event identities remain unchanged."},
+        {IDC_BATCH_HISTORY_FILTER,L"Filter session actions. Double-click/Enter on a CUE event opens only its still-current report; older previews and approvals are never restored. For CUE previews, Tracks counts physical mixes and Items counts catalog tracks. Counts are action touches, not executed writes; source order and event identities remain unchanged."},
         {IDC_BATCH_HISTORY_SOURCE,L"Optional physical source number (1-based). Only actions on that exact single source are shown and copied; multi-track summaries cannot be attributed to one track. Clear to see all."},
         {IDC_BATCH_LOCATION_FILTER,L"Display-only full-batch raw route and staged FileAction queues: BLOCKED, RAW ONLY or SKIP. Selected/visible previews use only visible original source IDs; Preview all and Audit include hidden rows. No final FileOps/CUE approval."},
         {IDC_BATCH_FILE_ACTION,L"Explicit action intent for the next selected/visible/all preview: Move, Copy, Rename or No file action. Each track retains its own intent; Rename awaits verified same-parent host destination. Nothing is executed."},
@@ -10905,6 +10919,36 @@ initquit_factory_t<workspace_shutdown> g_workspace_shutdown;
 
 #ifdef MMS_DIALOG_DISPATCH_QA
 #include "../../tests/studio_original_dialog_qa.inl"
+
+void activate_precision_history_qa(HWND dialog,std::size_t sequence,bool expected) {
+    auto& live=*reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
+    TabCtrl_SetCurSel(live.tabs,3);
+    show_history_page(dialog,live);
+    SendDlgItemMessageW(dialog,IDC_BATCH_HISTORY_FILTER,CB_SETCURSEL,
+        static_cast<WPARAM>(PreviewHistoryFilter::PrecisionCue),0);
+    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_HISTORY_FILTER,CBN_SELCHANGE),0);
+    const auto row=preview_history_visible_row_for_sequence(live.preview_history,live.history_view_order,sequence);
+    if(!row) throw std::runtime_error("Original CUE History event missing");
+    ListView_SetItemState(live.history_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+    ListView_SetItemState(live.history_list,static_cast<int>(*row),LVIS_SELECTED|LVIS_FOCUSED,
+                          LVIS_SELECTED|LVIS_FOCUSED);
+    SetFocus(live.history_list);
+    if(sequence%2==0) {
+        NMLVKEYDOWN key{};
+        key.hdr={live.history_list,IDC_BATCH_HISTORY_LIST,LVN_KEYDOWN}; key.wVKey=VK_RETURN;
+        SendMessageW(dialog,WM_NOTIFY,IDC_BATCH_HISTORY_LIST,reinterpret_cast<LPARAM>(&key));
+    } else {
+        NMITEMACTIVATE click{};
+        click.hdr={live.history_list,IDC_BATCH_HISTORY_LIST,NM_DBLCLK}; click.iItem=static_cast<int>(*row);
+        SendMessageW(dialog,WM_NOTIFY,IDC_BATCH_HISTORY_LIST,reinterpret_cast<LPARAM>(&click));
+    }
+    const HWND pane=studio_precision_cue_view(dialog);
+    if(live.stale || (expected && (TabCtrl_GetCurSel(live.tabs)!=4 || !pane ||
+        !IsWindowVisible(pane) || GetFocus()!=GetDlgItem(pane,IDC_PRECISION_PREVIEW_TEXT))) ||
+       (!expected && (TabCtrl_GetCurSel(live.tabs)!=3 ||
+        read_control(dialog,IDC_BATCH_HINT).find(L"no longer current")==std::wstring::npos)))
+        throw std::runtime_error("Original CUE History activation mismatch at event "+std::to_string(sequence));
+}
 #endif
 
 } // namespace
@@ -11009,6 +11053,12 @@ void show_batch_preview_dialog(
                 if (!plan_current) ++live.table.raw_collision_items;
                 const auto decision = current_unified_preview_decision(live,1);
                 return decision.preview_allowed ? std::wstring{} : decision.reason;
+            },make_precision_history_recorder(created,{0},[created]() -> std::wstring {
+                auto& live=*reinterpret_cast<PreviewState*>(GetWindowLongPtrW(created,GWLP_USERDATA));
+                const auto decision=current_unified_preview_decision(live,1);
+                return decision.preview_allowed?std::wstring{}:decision.reason;
+            }),[created](std::size_t sequence,bool expected) {
+                activate_precision_history_qa(created,sequence,expected);
             });
             // Exercise the actual single-instance reopen, not a manually
             // marked stale flag. Keep the original synthetic source count,

@@ -421,7 +421,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             return cue_scope_current?std::wstring{}:L"BLOCKED: synthetic scope changed";
         };
         auto notice=make_precision_history_recorder(dialog,{0},cue_check);
-        notice(1,2);
+        require(notice(1,2)==before_cue+1);
         require(state->preview_history.total_actions()==before_cue+1);
         const auto& cue_event=state->preview_history.events().back();
         require(cue_event.kind==PreviewHistoryKind::PrecisionCuePreview &&
@@ -465,7 +465,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
         help.cbSize=sizeof(help); help.hwnd=dialog;
         help.uId=reinterpret_cast<UINT_PTR>(filter); help.lpszText=tooltip;
         SendMessageW(state->help_tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&help));
-        require(std::wstring(tooltip).find(L"Precision CUE previews")!=std::wstring::npos);
+        require(std::wstring(tooltip).find(L"still-current report")!=std::wstring::npos);
         SendMessageW(filter,CB_SETCURSEL,0,0);
         SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_HISTORY_FILTER,CBN_SELCHANGE),0);
         // Original HWND name-only template editing in the disposable host

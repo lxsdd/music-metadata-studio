@@ -164,6 +164,7 @@ struct Workspace {
     std::optional<djmeta::PrecisionCueRelease> deezer_reference;
     StudioCueReviewCheck studio_review_check;
     StudioCuePreviewNotice studio_preview_notice;
+    std::size_t history_preview_sequence=0; // Current report only; never restores consent.
     bool reviewed_preview_ready = false;
     djmeta::PrecisionCueRequestRevision input_revision;
 };
@@ -323,6 +324,7 @@ std::wstring url_entry(HWND dialog) {
 void show_text(HWND dialog, std::wstring_view value) {
     const std::wstring text(value);
     if(auto* state=reinterpret_cast<Workspace*>(GetWindowLongPtrW(dialog,GWLP_USERDATA))) {
+        state->history_preview_sequence=0;
         state->disc_report_text.clear();
         state->disc_report_positions.clear();
     }
@@ -477,6 +479,7 @@ std::vector<std::int64_t> provider_disc_totals(
 }
 
 void invalidate_cue_copy(Workspace& state) {
+    state.history_preview_sequence=0;
     state.disc_report_text.clear();
     state.disc_report_positions.clear();
     state.reviewed_cues.clear();
@@ -986,7 +989,7 @@ void show_candidate(Workspace& state, const djmeta::PrecisionCueRelease& release
         try { parent_current=state.studio_review_check && state.studio_review_check().empty(); }
         catch (...) {} // Unavailable parent evidence cannot create a success event.
         if(parent_current && state.studio_preview_notice)
-            state.studio_preview_notice(plans.size(),release.tracks.size());
+            state.history_preview_sequence=state.studio_preview_notice(plans.size(),release.tracks.size());
     }
 }
 
@@ -2007,8 +2010,10 @@ void open_precision_workspace(HWND studio, metadb_handle_list_cref handles, Stud
 
 #ifdef MMS_DIALOG_DISPATCH_QA
 void run_precision_original_dialog_qa(HWND studio, void (*invalidate)(HWND),
-                                     const std::function<std::wstring(bool)>& check_plan) {
-    run_precision_dialog_qa_impl(studio,invalidate,check_plan);
+                                     const std::function<std::wstring(bool)>& check_plan,
+                                     StudioCuePreviewNotice preview_notice,
+                                     const std::function<void(std::size_t,bool)>& history_qa) {
+    run_precision_dialog_qa_impl(studio,invalidate,check_plan,std::move(preview_notice),history_qa);
 }
 #endif
 
@@ -2020,6 +2025,43 @@ void open_studio_precision_cue_generator(HWND studio, metadb_handle_list_cref ha
 HWND studio_precision_cue_view(HWND studio) {
     return studio && g_precision_workspace && IsWindow(g_precision_workspace) &&
         GetParent(g_precision_workspace) == studio ? g_precision_workspace : nullptr;
+}
+
+// Resolve only the still-live report named by this session event. History
+// is not a snapshot store and can never recreate an edition or an approval.
+HWND studio_precision_cue_history_view(HWND studio,std::size_t sequence) noexcept {
+    const HWND pane=studio_precision_cue_view(studio);
+    auto* state=pane?reinterpret_cast<Workspace*>(GetWindowLongPtrW(pane,GWLP_USERDATA)):nullptr;
+    if(!state || sequence==0 || sequence!=state->history_preview_sequence ||
+       !state->reviewed_preview_ready) return nullptr;
+    try {
+        if(!state->studio_review_check || !state->studio_review_check().empty())
+            throw std::invalid_argument("Studio review changed");
+        for(const auto& file:state->files)
+            if(!djmeta::precision_cue_external_detail::physical_source_unchanged(
+                file.snapshot,file.physical_absolute_path,
+                file.physical_absolute_path.parent_path(),file.basename))
+                throw std::invalid_argument("Physical source changed");
+        for(const auto& reviewed:state->reviewed_exports) {
+            if(!reviewed) continue; // An explicitly unqualified read-only report remains inspectable.
+            const auto& request=reviewed->request;
+            const auto proposal=djmeta::plan_precision_cue_external_export(request.plan,request.mp3_basename);
+            const auto target=request.qualified_sibling_directory /
+                djmeta::precision_cue_external_detail::utf8_path(proposal.target_cue_basename);
+            if(!proposal.eligible || !djmeta::precision_cue_target_is_absent(target) ||
+               djmeta::precision_cue_absent_target_token(target)!=request.reviewed_target_snapshot_token)
+                throw std::invalid_argument("Reviewed target changed");
+        }
+        const auto disc=SendDlgItemMessageW(pane,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+        if(disc<0 || !navigate_precision_disc_report(*state,static_cast<std::size_t>(disc)))
+            throw std::invalid_argument("Report display changed");
+        update_reviewed_actions(*state);
+        return pane;
+    } catch(...) {
+        invalidate_cue_copy(*state);
+        try { update_reviewed_actions(*state); } catch(...) {}
+        return nullptr;
+    }
 }
 
 void close_studio_precision_cue_generator(HWND studio) {
