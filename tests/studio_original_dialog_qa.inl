@@ -788,10 +788,13 @@ void run_studio_original_dialog_qa(HWND dialog) {
             const HMENU copy_disabled_menu=create_normalization_review_copy_menu(false);
             require(copy_disabled_menu && (GetMenuState(copy_disabled_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0);
             DestroyMenu(copy_disabled_menu);
-            TOOLINFOW copy_help{}; wchar_t copy_tooltip[512]{};
-            copy_help.cbSize=sizeof(copy_help); copy_help.hwnd=dialog;
-            copy_help.uId=reinterpret_cast<UINT_PTR>(state->metadata_list); copy_help.lpszText=copy_tooltip;
-            SendMessageW(state->help_tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&copy_help));
+            wchar_t copy_tooltip[2048]{};
+            NMLVGETINFOTIPW copy_help{};
+            copy_help.hdr={state->metadata_list,IDC_METADATA_LIST,LVN_GETINFOTIPW};
+            copy_help.iItem=ListView_GetNextItem(state->metadata_list,-1,LVNI_SELECTED);
+            copy_help.pszText=copy_tooltip; copy_help.cchTextMax=2048;
+            require(copy_help.iItem>=0);
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_help));
             require(std::wstring(copy_tooltip).find(L"Ctrl+C")!=std::wstring::npos &&
                     std::wstring(copy_tooltip).find(L"never accepts")!=std::wstring::npos);
             require(state->analyses[0].proposals==copy_proposals_before &&
