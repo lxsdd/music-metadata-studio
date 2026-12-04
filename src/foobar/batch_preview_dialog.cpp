@@ -4718,6 +4718,10 @@ void undo_last_preview_action(HWND dialog, PreviewState& state) {
     }
     if(!review) {
         state.current_choice=std::move(rollback.previous_choice);
+        // Undo replaces the picker context. A previous explicit template
+        // selection must never become the target of an unrelated new name.
+        state.selected_route_template.reset();
+        EnableWindow(GetDlgItem(dialog,IDC_BATCH_PROFILE_RENAME),FALSE);
         SetDlgItemTextW(dialog,IDC_BATCH_PROFILE_PICKER,
                         from_utf8(state.current_choice.display_name).c_str());
         SetDlgItemTextW(dialog,IDC_BATCH_DESTINATION,

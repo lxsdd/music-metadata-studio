@@ -569,6 +569,22 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 if(action_top) require(current.top==action_top);
                 action_top=current.top; previous=current;
             }
+            // Actual route Undo replaces the picker context and retires its
+            // rename target, without renaming or restoring a saved template.
+            choose(static_cast<int>(legacy_move_route_count));
+            require(IsWindowEnabled(rename) && state->selected_route_template.has_value());
+            PreviewUndoFrame route_undo;
+            route_undo.kind=PreviewUndoFrame::Kind::Route;
+            route_undo.previous_entries.emplace(0,state->entries.at(0));
+            route_undo.previous_choice=state->current_choice;
+            state->entries.at(0).file_action=state->entries.at(0).file_action==djmeta::FileAction::Copy
+                ? djmeta::FileAction::Move:djmeta::FileAction::Copy;
+            state->last_preview_undo=std::move(route_undo);
+            update_table(*state);
+            EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),TRUE);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_UNDO,BN_CLICKED),0);
+            require(!state->last_preview_undo && !state->selected_route_template &&
+                    !IsWindowEnabled(rename) && load_named_routes()==expected);
             TabCtrl_SetCurSel(state->tabs,1); show_preview_page(dialog,*state,true,false);
             require(!IsWindowVisible(rename));
             TabCtrl_SetCurSel(state->tabs,3); show_history_page(dialog,*state);
