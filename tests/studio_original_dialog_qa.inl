@@ -528,6 +528,15 @@ void run_studio_original_dialog_qa(HWND dialog) {
             choose(0); // immutable built-in; a forged disabled click fails inline
             require(!IsWindowEnabled(rename));
             click(); require(load_named_routes()==fixtures && hint().find(L"blocked")!=std::wstring::npos);
+            store_named_routes({fixtures[1],fixtures[0]});
+            choose(static_cast<int>(legacy_move_route_count));
+            require(state->selected_route_template==fixtures[0] &&
+                    read_control(dialog,IDC_BATCH_DESTINATION)==from_utf8(fixtures[0].destination_root));
+            store_named_routes({fixtures[1]});
+            choose(static_cast<int>(legacy_move_route_count));
+            require(!state->selected_route_template && !IsWindowEnabled(rename) &&
+                    hint().find(L"selection changed")!=std::wstring::npos);
+            store_named_routes(fixtures);
             choose(static_cast<int>(legacy_move_route_count));
             require(IsWindowEnabled(rename) && state->selected_route_template==fixtures[0]);
             click(); require(load_named_routes()==fixtures && hint().find(L"unchanged")!=std::wstring::npos);

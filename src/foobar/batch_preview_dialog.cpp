@@ -527,12 +527,17 @@ void load_profile(HWND window,int index) {
         return;
     }
     const auto saved=load_named_routes();
-    const auto at=static_cast<std::size_t>(index)-legacy_move_route_count;
-    if(at>=saved.size()) throw std::invalid_argument("Saved route selection changed.");
-    if(state) state->selected_route_template=saved[at];
+    // Another settings surface may have reordered or removed templates
+    // since this native picker was built. Never reinterpret its old row.
+    const auto name=to_utf8(read_control(window,IDC_BATCH_PROFILE_PICKER));
+    const auto found=std::find_if(saved.begin(),saved.end(),[&](const auto& p) {
+        return p.name==name;
+    });
+    if(found==saved.end()) throw std::invalid_argument("Saved route selection changed; select a current template again.");
+    if(state) state->selected_route_template=*found;
     EnableWindow(GetDlgItem(window,IDC_BATCH_PROFILE_RENAME),state?TRUE:FALSE);
-    SetDlgItemTextW(window,IDC_BATCH_DESTINATION,from_utf8(saved[at].destination_root).c_str());
-    SetDlgItemTextW(window,IDC_BATCH_PATTERN,from_utf8(saved[at].titleformat_expression).c_str());
+    SetDlgItemTextW(window,IDC_BATCH_DESTINATION,from_utf8(found->destination_root).c_str());
+    SetDlgItemTextW(window,IDC_BATCH_PATTERN,from_utf8(found->titleformat_expression).c_str());
 }
 
 void rebuild_route_picker(HWND window,std::wstring_view name) {
@@ -10509,7 +10514,11 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         if (id == IDC_BATCH_PROFILE_PICKER && HIWORD(wp) == CBN_SELCHANGE) {
             const auto sel = SendDlgItemMessageW(
                 dialog, IDC_BATCH_PROFILE_PICKER, CB_GETCURSEL, 0, 0);
-            load_profile(dialog, static_cast<int>(sel));
+            try { load_profile(dialog, static_cast<int>(sel)); }
+            catch(const std::exception& error) {
+                const auto hint=L"Profile selection blocked: "+from_utf8(error.what());
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+            }
             return TRUE;
         }
 #if defined(MMS_ENABLE_PHYSICAL_WRITES)
