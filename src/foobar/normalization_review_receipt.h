@@ -6,6 +6,7 @@
 
 namespace djmeta_foobar {
 inline constexpr unsigned kNativeReviewReceiptCommand=41542u;
+inline constexpr unsigned kNativeReviewSelectVisibleCommand=41543u;
 struct NativeReviewReceiptRow {
     std::size_t proposal=0,field_index=0,value_index=0;
     std::wstring field,original,proposed,effective;

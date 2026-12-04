@@ -703,7 +703,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 copy_rule.id="qa.review-receipt."+std::to_string(copy_rules.size());
                 copy_rule.fields={copy_field.name}; copy_rule.transform=djmeta::TransformKind::ReplaceWith;
                 copy_rule.replacement="Synthetic proposal "+std::to_string(copy_rules.size());
-                copy_rule.safety=djmeta::SafetyClass::Review; copy_rule.rationale="Synthetic original-dialog evidence";
+                copy_rule.safety=copy_rules.empty()?djmeta::SafetyClass::Review:djmeta::SafetyClass::Confident;
+                copy_rule.rationale="Synthetic original-dialog evidence";
                 copy_rules.push_back(copy_rule);
                 if(copy_rules.size()==2) break;
             }
@@ -782,8 +783,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
             require(read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
             const HMENU copy_probe_menu=create_normalization_review_copy_menu(true);
-            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==1 &&
-                    GetMenuItemID(copy_probe_menu,0)==kNativeReviewReceiptCommand);
+            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==2 &&
+                    GetMenuItemID(copy_probe_menu,0)==kNativeReviewReceiptCommand &&
+                    GetMenuItemID(copy_probe_menu,1)==kNativeReviewSelectVisibleCommand);
             DestroyMenu(copy_probe_menu);
             const HMENU copy_disabled_menu=create_normalization_review_copy_menu(false);
             require(copy_disabled_menu && (GetMenuState(copy_disabled_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0);
@@ -797,6 +799,88 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_help));
             require(std::wstring(copy_tooltip).find(L"Ctrl+C")!=std::wstring::npos &&
                     std::wstring(copy_tooltip).find(L"never accepts")!=std::wstring::npos);
+            // Same original ListView -> Ctrl+A / context command. Validate
+            // complete visible identities before changing any selection.
+            const auto select_rows_read=[&] {
+                std::vector<int> selected_rows;
+                int selected_row=-1;
+                while((selected_row=ListView_GetNextItem(state->metadata_list,selected_row,LVNI_SELECTED))>=0)
+                    selected_rows.push_back(selected_row);
+                return selected_rows;
+            };
+            const auto select_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeReviewSelectVisibleCommand,0),0);
+            };
+            const auto select_key=[&] {
+                NMLVKEYDOWN selection_key{};
+                selection_key.hdr={state->metadata_list,IDC_METADATA_LIST,LVN_KEYDOWN}; selection_key.wVKey='A';
+                SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&selection_key));
+            };
+            const auto all_visible_rows=capture_visible_normalization_review_rows(*state);
+            require(all_visible_rows.size()==2);
+            ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+            ListView_SetItemState(state->metadata_list,all_visible_rows.back(),LVIS_FOCUSED,LVIS_FOCUSED);
+            copy_keys[VK_SHIFT]=0; require(SetKeyboardState(copy_keys)!=FALSE);
+            select_key();
+            require(select_rows_read()==all_visible_rows && GetFocus()==state->metadata_list &&
+                    ListView_GetNextItem(state->metadata_list,-1,LVNI_FOCUSED)==all_visible_rows.back());
+            for(const auto select_row:select_rows_read())
+                require(state->metadata_view_group[static_cast<std::size_t>(select_row)]==-1);
+            state->detail_grid.sort_descending=!state->detail_grid.sort_descending;
+            update_metadata_table(*state); select_command();
+            require(select_rows_read()==capture_visible_normalization_review_rows(*state));
+            state->review_group_expanded[1]=false;
+            update_metadata_table(*state); select_key();
+            require(select_rows_read().size()==1 && select_rows_read()==capture_visible_normalization_review_rows(*state));
+            const auto selected_review_index=state->metadata_view_order[static_cast<std::size_t>(select_rows_read()[0])];
+            require(state->focused_metadata_rows[selected_review_index].safety==djmeta::SafetyClass::Review);
+            state->review_group_expanded={false,false,false}; update_metadata_table(*state);
+            require(ListView_GetItemCount(state->metadata_list)==2); // headers only
+            ListView_SetItemState(state->metadata_list,0,LVIS_SELECTED,LVIS_SELECTED);
+            select_command(); require(select_rows_read()==std::vector<int>({0}));
+            require(read_control(dialog,IDC_BATCH_HINT).find(L"Review selection blocked:")==0);
+            state->review_group_expanded={true,true,true}; update_metadata_table(*state);
+            const auto fresh_select_rows=capture_visible_normalization_review_rows(*state);
+            ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+            ListView_SetItemState(state->metadata_list,fresh_select_rows[0],LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+            const auto selection_before=select_rows_read();
+            const auto select_blocked=[&] {
+                select_command(); require(select_rows_read()==selection_before);
+                require(read_control(dialog,IDC_BATCH_HINT).find(L"Review selection blocked:")==0);
+            };
+            state->stale=true; select_blocked(); state->stale=false;
+            state->existing_tags_view=true; select_blocked(); state->existing_tags_view=false;
+            state->checking_snapshot=true; select_blocked(); state->checking_snapshot=false;
+            state->focused_track_index=state->entries.size(); select_blocked(); state->focused_track_index=0;
+            const auto select_last=static_cast<std::size_t>(fresh_select_rows.back());
+            const auto select_mapping=state->metadata_view_order[select_last];
+            state->metadata_view_order[select_last]=state->focused_metadata_rows.size();
+            select_blocked(); state->metadata_view_order[select_last]=select_mapping;
+            state->metadata_view_order[select_last]=state->metadata_view_order[static_cast<std::size_t>(fresh_select_rows.front())];
+            select_blocked(); state->metadata_view_order[select_last]=select_mapping;
+            for(const auto select_modifier:std::array<int,2>{VK_SHIFT,VK_MENU}) {
+                copy_keys[select_modifier]=0x80; require(SetKeyboardState(copy_keys)!=FALSE);
+                select_key(); require(select_rows_read()==selection_before);
+                copy_keys[select_modifier]=0;
+            }
+            require(SetKeyboardState(copy_keys)!=FALSE);
+            TabCtrl_SetCurSel(state->tabs,0); select_key(); require(select_rows_read()==selection_before);
+            TabCtrl_SetCurSel(state->tabs,1);
+            NMLVKEYDOWN foreign_select{};
+            foreign_select.hdr={GetDlgItem(dialog,IDC_METADATA_MB_QUERY),IDC_METADATA_LIST,LVN_KEYDOWN};
+            foreign_select.wVKey='A';
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&foreign_select));
+            require(select_rows_read()==selection_before);
+            const HMENU select_menu=create_normalization_review_copy_menu(false,true);
+            require(select_menu && GetMenuItemCount(select_menu)==2 &&
+                    GetMenuItemID(select_menu,1)==kNativeReviewSelectVisibleCommand &&
+                    (GetMenuState(select_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0 &&
+                    (GetMenuState(select_menu,1,MF_BYPOSITION)&MF_GRAYED)==0);
+            DestroyMenu(select_menu);
+            select_command();
+            require(select_rows_read()==capture_visible_normalization_review_rows(*state) &&
+                    read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
+            require(std::wstring(copy_tooltip).find(L"Ctrl+A")!=std::wstring::npos);
             require(state->analyses[0].proposals==copy_proposals_before &&
                     state->review_decisions[0][0].action==djmeta::ReviewAction::ManualValue &&
                     state->review_decisions[0][0].manual_value=="Manual Ω value" &&
