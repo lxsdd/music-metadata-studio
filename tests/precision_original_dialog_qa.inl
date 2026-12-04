@@ -395,6 +395,140 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             djmeta::PrecisionCueNativeOperation::CreateExternalSingle));
         require(!djmeta::precision_cue_native_operation_allowed(
             djmeta::PrecisionCueNativeOperation::CreateExternalBatch));
+        // Original multi-disc mapping -> generated report -> real selector
+        // notification. Disposable byte fixtures are not audio-decoder proof.
+        {
+            namespace fs=std::filesystem;
+            const auto dir=fs::canonical(fs::temp_directory_path()) /
+                (L"studio-disc-report-"+std::to_wstring(GetCurrentProcessId())+
+                 L"-"+std::to_wstring(GetTickCount64()));
+            require(fs::create_directory(dir));
+            struct DiscReportCleanup {
+                Workspace* state;
+                fs::path path;
+                ~DiscReportCleanup() {
+                    reset_disc_controls(*state);
+                    state->files.clear();
+                    std::error_code ec; fs::remove_all(path,ec);
+                }
+            } cleanup{state,dir};
+            reset_disc_controls(*state);
+            require(state->files.empty());
+            const std::array<std::string,2> names{
+                "Disc-two.mp3","Disc-\xF0\x9F\x8E\xB5-one.mp3"};
+            for(std::size_t i=0;i<names.size();++i) {
+                LocalFile file{};
+                file.basename=names[i];
+                file.duration_ms=i==0?120000:60000;
+                file.physical_absolute_path=dir /
+                    djmeta::precision_cue_external_detail::utf8_path(file.basename);
+                { std::ofstream out(file.physical_absolute_path,std::ios::binary);
+                  out<<"synthetic disc report source "<<i; require(out.good()); }
+                const auto snapshot=djmeta::precision_cue_external_detail::physical_source_snapshot(
+                    file.physical_absolute_path,dir,file.basename);
+                require(snapshot.has_value());
+                file.snapshot=*snapshot;
+                state->files.push_back(std::move(file));
+            }
+            djmeta::PrecisionCueRelease release{};
+            release.provider="apple";
+            release.provider_release_id="synthetic-report";
+            // Deliberately resembles a section heading: navigation must use
+            // captured positions, never find() in provider-controlled text.
+            release.album_title="Synthetic === DISC 2 === album";
+            release.album_performer="Synthetic artist";
+            release.tracks={{1,1,"First",release.album_performer,60000},
+                            {2,1,"Second",release.album_performer,120000}};
+            state->release=release;
+            initialize_disc_controls(*state);
+            const HWND discs=GetDlgItem(dialog,IDC_PRECISION_DISC_PICKER);
+            const HWND report=GetDlgItem(dialog,IDC_PRECISION_PREVIEW_TEXT);
+            const auto choose_disc=[&](int row) {
+                require(SendMessageW(discs,CB_SETCURSEL,static_cast<WPARAM>(row),0)==row);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_DISC_PICKER,CBN_SELCHANGE),
+                    reinterpret_cast<LPARAM>(discs));
+            };
+            choose_disc(0);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,1,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+            choose_disc(1);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+            require(state->reviewed_mapping==std::vector<std::size_t>({1,0}));
+            const auto preview=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_PREVIEW_ASSIGNED,BN_CLICKED),0);
+                if(!state->reviewed_preview_ready || state->disc_report_positions.size()!=2) {
+                    wchar_t diagnostic[1024]{};
+                    GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,diagnostic,1024);
+                    throw std::runtime_error("Original disc report preview failed: "+to_utf8(diagnostic));
+                }
+            };
+            preview();
+            const auto original_cues=state->reviewed_cues;
+            require(original_cues.size()==2 && original_cues[0].find("\r\n")==std::string::npos);
+            const auto read_report=[&] {
+                const int length=GetWindowTextLengthW(report);
+                std::wstring text(static_cast<std::size_t>(length)+1,L'\0');
+                require(GetWindowTextW(report,text.data(),length+1)==length);
+                text.resize(static_cast<std::size_t>(length));
+                return text;
+            };
+            const auto rendered=read_report();
+            require(rendered==state->disc_report_text);
+            const auto second=state->disc_report_positions[1];
+            require(rendered.find(L"=== DISC 2 ===")<second);
+            require(rendered.substr(second,11)==L"=== DISC 2 ");
+            require(rendered.find(from_utf8(names[1]))<second); // surrogate pair precedes offset
+            for(std::size_t i=0;i<rendered.size();++i)
+                if(rendered[i]==L'\n') require(i>0 && rendered[i-1]==L'\r');
+            TOOLINFOW help{};
+            wchar_t tooltip[512]{};
+            help.cbSize=sizeof(help); help.hwnd=dialog;
+            help.uId=reinterpret_cast<UINT_PTR>(discs); help.lpszText=tooltip;
+            SendMessageW(state->tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&help));
+            require(std::wstring(tooltip).find(L"exact section")!=std::wstring::npos);
+            SetFocus(discs);
+            for(const auto disc:{1,0,1}) {
+                choose_disc(disc);
+                DWORD start=0,end=0;
+                SendMessageW(report,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
+                require(start==state->disc_report_positions[static_cast<std::size_t>(disc)] && end==start);
+                require(GetFocus()==discs && read_report()==rendered);
+                require(state->reviewed_mapping==std::vector<std::size_t>({1,0}));
+                require(state->reviewed_cues==original_cues);
+                require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+                require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_CUE)));
+            }
+            // Even a same-assignment action invalidates the old report map.
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+            require(state->disc_report_text.empty() && state->disc_report_positions.empty());
+            SendMessageW(report,EM_SETSEL,0,0);
+            choose_disc(0);
+            DWORD start=9,end=9;
+            SendMessageW(report,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
+            require(start==0 && end==0 && !state->reviewed_preview_ready);
+            preview();
+            CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+            update_reviewed_actions(*state);
+            require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            // A replaced display must never scroll using stale character IDs
+            // or retain an old confirmation for an unseen report.
+            SetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,L"Unrelated display");
+            SendMessageW(report,EM_SETSEL,0,0);
+            choose_disc(1);
+            require(read_report()==L"Unrelated display");
+            require(state->disc_report_positions.empty() && !state->reviewed_preview_ready);
+            require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            preview();
+            state->disc_report_positions[1]=(std::numeric_limits<std::size_t>::max)();
+            SendMessageW(report,EM_SETSEL,0,0);
+            choose_disc(1);
+            SendMessageW(report,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
+            require(start==0 && end==0 && !state->reviewed_preview_ready);
+        }
+        // Restore the synthetic empty-review state expected by later guards.
+        state->reviewed_preview_ready=true;
+        CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
         // A new sibling CUE after review must invalidate both the visible
         // action and a queued click, even while source identity stays current.
         {

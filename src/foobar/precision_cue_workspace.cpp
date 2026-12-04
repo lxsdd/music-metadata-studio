@@ -154,6 +154,8 @@ struct Workspace {
     std::optional<djmeta::PrecisionCueRelease> release;
     std::vector<std::size_t> reviewed_mapping; // file-count sentinel = unassigned
     std::vector<std::string> reviewed_cues; // Only after manual mapping preview.
+    std::wstring disc_report_text; // Exact rendered read-only report, never a CUE postimage.
+    std::vector<std::size_t> disc_report_positions; // UTF-16 offsets captured during rendering.
     std::vector<std::optional<djmeta::PrecisionCueReviewedExternalCreate>> reviewed_exports;
     std::string lookup_url; // Input bound to the asynchronous provider request.
     std::string search_query;
@@ -241,12 +243,13 @@ void install_precision_tooltips(Workspace& state) noexcept {
         state.dialog, nullptr, core_api::get_my_instance(), nullptr);
     if (!tip) return;
     SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 360);
-    static constexpr std::array<std::pair<int, const wchar_t*>, 11> hints{{
+    static constexpr std::array<std::pair<int, const wchar_t*>, 12> hints{{
         {IDC_PRECISION_APPLE_LINK, L"Enter an exact Apple/Deezer album URL or artist and album search terms. Enter searches text or looks up a URL; Escape cancels a lookup or returns to Find. IME and modifier chords do not start requests."},
         {IDC_PRECISION_ALBUM_RESULTS, L"Select one exact album edition. Enter on the closed list looks up that candidate; Enter/Escape in the open list only accepts/cancels its selection. No CUE is approved or written."},
         {IDC_PRECISION_SEARCH, L"Search the official Apple album catalog; select the exact edition."},
         {IDC_PRECISION_LOOKUP, L"Read the selected release tracklist. No CUE or audio is written."},
         {IDC_PRECISION_CANCEL_LOOKUP, L"Discard pending results. In-flight HTTPS may finish in the background."},
+        {IDC_PRECISION_DISC_PICKER, L"Choose a disc to reveal its physical MP3 and exact section in the current read-only report. Navigation never changes assignments, confirms an edition or writes a CUE."},
         {IDC_PRECISION_PREVIEW_ASSIGNED, L"Review every physical MP3-to-disc assignment before export."},
         {IDC_PRECISION_EDITION_CONFIRMED, L"Confirm the exact mixed edition; not permission to overwrite audio or tags."},
         {IDC_PRECISION_COPY_CUE, L"Copy reviewed CUE text to the clipboard; this never creates a file."},
@@ -317,6 +320,10 @@ std::wstring url_entry(HWND dialog) {
 
 void show_text(HWND dialog, std::wstring_view value) {
     const std::wstring text(value);
+    if(auto* state=reinterpret_cast<Workspace*>(GetWindowLongPtrW(dialog,GWLP_USERDATA))) {
+        state->disc_report_text.clear();
+        state->disc_report_positions.clear();
+    }
     SetDlgItemTextW(dialog, IDC_PRECISION_PREVIEW_TEXT, text.c_str());
 }
 
@@ -468,6 +475,8 @@ std::vector<std::int64_t> provider_disc_totals(
 }
 
 void invalidate_cue_copy(Workspace& state) {
+    state.disc_report_text.clear();
+    state.disc_report_positions.clear();
     state.reviewed_cues.clear();
     state.reviewed_exports.clear();
     state.reviewed_preview_ready = false;
@@ -597,6 +606,41 @@ void update_reviewed_actions(Workspace& state) {
     SetDlgItemTextW(state.dialog, IDC_PRECISION_SOURCE_HINT, decision.reason.c_str());
 }
 
+// Scroll the existing report; do not generate or approve a new CUE. Positions
+// are captured while rendering, never found by parsing provider-controlled text.
+// A replaced/truncated report cannot reuse an old native character position.
+bool navigate_precision_disc_report(Workspace& state,std::size_t disc) noexcept {
+    if(state.disc_report_text.empty() || disc>=state.disc_report_positions.size())
+        return false;
+    try {
+        const auto position=state.disc_report_positions[disc];
+        const HWND report=GetDlgItem(state.dialog,IDC_PRECISION_PREVIEW_TEXT);
+        const auto count=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCOUNT,0,0);
+        const int length=GetWindowTextLengthW(report);
+        if(!report || count<0 || static_cast<std::size_t>(count)!=state.disc_report_positions.size() ||
+           length<0 || length==(std::numeric_limits<int>::max)() ||
+           static_cast<std::size_t>(length)!=state.disc_report_text.size() ||
+           position>=state.disc_report_text.size() ||
+           position>static_cast<std::size_t>((std::numeric_limits<int>::max)())) {
+            invalidate_cue_copy(state);
+            return false;
+        }
+        std::wstring current(static_cast<std::size_t>(length)+1,L'\0');
+        const int read=GetWindowTextW(report,current.data(),length+1);
+        current.resize(static_cast<std::size_t>((std::max)(0,read)));
+        if(read!=length || current!=state.disc_report_text) {
+            invalidate_cue_copy(state);
+            return false;
+        }
+        SendMessageW(report,EM_SETSEL,static_cast<WPARAM>(position),static_cast<LPARAM>(position));
+        SendMessageW(report,EM_SCROLLCARET,0,0); // Keep focus on the disc selector.
+        return true;
+    } catch(...) {
+        invalidate_cue_copy(state);
+        return false;
+    }
+}
+
 void show_candidate(Workspace& state, const djmeta::PrecisionCueRelease& release,
                     const std::vector<std::size_t>* reviewed = nullptr) {
     invalidate_cue_copy(state);
@@ -632,6 +676,7 @@ void show_candidate(Workspace& state, const djmeta::PrecisionCueRelease& release
     std::vector<std::string> validated_cues;
     std::vector<std::optional<djmeta::PrecisionCueReviewedExternalCreate>> reviewed_exports;
     std::wstring details;
+    std::vector<std::size_t> disc_positions;
     bool duration_warning = mapping.state != djmeta::PrecisionCueMatchState::Selected;
     bool catalog_date_precision_review = false;
     for (unsigned d = 1; d <= count; ++d) {
@@ -747,11 +792,22 @@ void show_candidate(Workspace& state, const djmeta::PrecisionCueRelease& release
         const auto& bounds = bounds_by_disc[i];
         const bool bounds_allow_create =
             bounds.state == djmeta::PrecisionCuePhysicalBoundsState::QualifiedForExplicitReview;
-        details += L"\r\n=== DISC " + std::to_wstring(i + 1) +
+        details += L"\r\n";
+        disc_positions.push_back(details.size());
+        details += L"=== DISC " + std::to_wstring(i + 1) +
                    L" / " + from_utf8(state.files[mapping.physical_index_by_disc[i]].basename) + L" ===\r\n";
         details += L"Proposed sibling CUE (NOT SAVED): " +
                    from_utf8(exports[i].target_cue_basename) + L"\r\n";
-        details += from_utf8(plans[i].external_cue_utf8);
+        // Native multiline EDIT navigation counts UTF-16 CRLF characters.
+        // Normalize display line endings only; canonical/clipboard CUE bytes
+        // remain the exact original plan.external_cue_utf8.
+        const auto cue_display=from_utf8(plans[i].external_cue_utf8);
+        wchar_t previous=0;
+        for(const auto ch:cue_display) {
+            if(ch==L'\n' && previous!=L'\r') details+=L'\r';
+            details+=ch;
+            previous=ch;
+        }
         details += L"\r\nPHYSICAL INDEX BOUNDS: " +
             from_utf8(bounds.diagnostic) + L"\r\n";
         if (!bounds_allow_create)
@@ -915,6 +971,8 @@ void show_candidate(Workspace& state, const djmeta::PrecisionCueRelease& release
         }
     }
     show_text(state.dialog, details);
+    state.disc_report_text=std::move(details);
+    state.disc_report_positions=std::move(disc_positions);
     if (reviewed) {
         state.reviewed_cues = std::move(validated_cues);
         state.reviewed_exports = std::move(reviewed_exports);
@@ -1724,6 +1782,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             SendDlgItemMessageW(dialog, IDC_PRECISION_MP3_PICKER, CB_SETCURSEL,
                 selected < state->files.size() ? static_cast<WPARAM>(selected)
                                                : static_cast<WPARAM>(-1), 0);
+            if(disc>=0) navigate_precision_disc_report(*state,static_cast<std::size_t>(disc));
             update_reviewed_actions(*state);
             return TRUE;
         }
