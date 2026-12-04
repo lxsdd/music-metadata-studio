@@ -833,6 +833,23 @@ int main() {
           "history filtering preserves stable source event indexes");
     // Successful live exact-edition/public-track comparisons become
     // separate read-only History actions with exact source ordinal guards.
+    SessionPreviewHistory cue_history;
+    check(cue_history.append(PreviewHistoryKind::PrecisionCuePreview,2,24,0) &&
+          cue_history.append(PreviewHistoryKind::PrecisionCuePreview,1,8,0,2),
+          "CUE preview events retain reviewed disc and track counts");
+    const auto cue_visible=preview_history_visible_indices(cue_history,PreviewHistoryFilter::PrecisionCue);
+    const auto cue_impact=preview_history_impact_summary(cue_history,cue_visible);
+    const auto cue_receipt=preview_history_export_tsv(cue_history,PreviewHistoryFilter::PrecisionCue,
+                                                     std::nullopt,4);
+    check(cue_visible==std::vector<std::size_t>({0,1}) && cue_impact &&
+          cue_impact->cue_previews==2 && cue_impact->lookups==0 && cue_impact->review==0 &&
+          preview_history_visible_indices(cue_history,PreviewHistoryFilter::Lookup).empty() &&
+          preview_history_visible_indices(cue_history,PreviewHistoryFilter::Review).empty() &&
+          preview_history_visible_indices(cue_history,PreviewHistoryFilter::PrecisionCue,2)==
+              std::vector<std::size_t>({1}) &&
+          cue_receipt && cue_receipt->find(L"Preview Precision CUE")!=std::wstring::npos &&
+          cue_receipt->find(L"Reviewed disc mapping")!=std::wstring::npos,
+          "CUE history is a separate read-only category; bulk events never impersonate a source");
     SessionPreviewHistory provider_history;
     check(provider_history.append(PreviewHistoryKind::DiscogsEdition,1,1,0,7) &&
           provider_history.append(PreviewHistoryKind::MusicBrainzEdition,1,1,0) &&

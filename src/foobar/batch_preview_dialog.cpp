@@ -2966,6 +2966,28 @@ void record_preview_history(PreviewState& state,PreviewHistoryKind kind,
         refresh_preview_history_list(state);
 }
 
+// Bind the child preview to the captured Studio scope, not the current
+// display row or provider text. The observer never grants a write approval.
+StudioCuePreviewNotice make_precision_history_recorder(HWND dialog,
+    std::vector<std::size_t> sources,StudioCueReviewCheck check_review) {
+    const auto* owner=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
+    return [dialog,owner,sources=std::move(sources),check_review=std::move(check_review)]
+           (std::size_t discs,std::size_t tracks) {
+        auto* live=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
+        if(!live || live!=owner || live->stale || live->refreshing ||
+           sources.empty() || sources.size()>8 || discs!=sources.size() ||
+           tracks<discs || tracks>1000000 || !check_review) return;
+        for(std::size_t i=0;i<sources.size();++i)
+            if(sources[i]>=live->entries.size() ||
+               std::find(sources.begin(),sources.begin()+i,sources[i])!=sources.begin()+i)
+                return;
+        try { if(!check_review().empty()) return; }
+        catch (...) { return; }
+        record_preview_history(*live,PreviewHistoryKind::PrecisionCuePreview,
+            discs,tracks,0,sources.size()==1?sources.front():static_cast<std::size_t>(-1));
+    };
+}
+
 // Precision is an actual child page of the one Studio workspace. Keep the
 // outgoing native controls' visibility so tab navigation never resets review.
 void hide_precision_page(PreviewState& state) {
@@ -3286,6 +3308,11 @@ void navigate_preview_history(HWND dialog,PreviewState& state,int visible_row) {
     const auto index=state.history_view_order[static_cast<std::size_t>(visible_row)];
     const auto& event=state.preview_history.events()[index];
     const auto event_sequence=event.sequence;
+    if(event.kind==PreviewHistoryKind::PrecisionCuePreview) {
+        SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+            L"Read-only CUE preview event. Inspect the current Precision CUE tab; History never restores an edition, mapping or approval.");
+        return;
+    }
     const auto source=preview_history_single_source(event,state.entries.size());
     if(!source) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,
@@ -5697,7 +5724,7 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_METADATA_VISIBLE_WHITESPACE,L"Display tabs, spaces and other invisible characters visibly; original tags remain unchanged."},
         {IDC_BATCH_LIST,L"Proposed source-to-target rows. Right-click one physical source to inspect its uniquely linked, previously inspected CUE carrier. Multiple or stale CUE links are not guessed. Final foobar File Operations targets remain unqualified."},
         {IDC_BATCH_HISTORY_LIST,L"Last 256 session actions. Double-click to inspect; Ctrl+C copies the selected action, right-click copies filtered actions. Never replay or write."},
-        {IDC_BATCH_HISTORY_FILTER,L"Filter session actions; source order and original event identities remain unchanged."},
+        {IDC_BATCH_HISTORY_FILTER,L"Filter session actions, including explicit read-only Precision CUE previews. For CUE previews, Tracks counts physical mixes and Items counts catalog tracks. Counts are action touches, not executed writes; source order and event identities remain unchanged."},
         {IDC_BATCH_HISTORY_SOURCE,L"Optional physical source number (1-based). Only actions on that exact single source are shown and copied; multi-track summaries cannot be attributed to one track. Clear to see all."},
         {IDC_BATCH_LOCATION_FILTER,L"Display-only full-batch raw route and staged FileAction queues: BLOCKED, RAW ONLY or SKIP. Selected/visible previews use only visible original source IDs; Preview all and Audit include hidden rows. No final FileOps/CUE approval."},
         {IDC_BATCH_FILE_ACTION,L"Explicit action intent for the next selected/visible/all preview: Move, Copy, Rename or No file action. Each track retains its own intent; Rename awaits verified same-parent host destination. Nothing is executed."},
@@ -7603,7 +7630,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             throw std::runtime_error("Cannot initialize native History columns.");
         for(const wchar_t* choice:{L"All actions",L"Review decisions",
             L"Route previews",L"Undo actions",L"Provider lookups",
-            L"Discogs editions",L"MusicBrainz editions",L"Beatport tracks"})
+            L"Discogs editions",L"MusicBrainz editions",L"Beatport tracks",L"Precision CUE previews"})
             SendDlgItemMessageW(dialog,IDC_BATCH_HISTORY_FILTER,CB_ADDSTRING,
                 0,reinterpret_cast<LPARAM>(choice));
         SendDlgItemMessageW(dialog,IDC_BATCH_HISTORY_FILTER,CB_SETCURSEL,0,0);
@@ -9358,7 +9385,9 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             };
             const auto blocker = precision_cue_review_callback_blocker(check_review);
             require_precision_cue_entry_review(blocker);
-            open_studio_precision_cue_generator(dialog,selected,std::move(check_review));
+            auto preview_notice=make_precision_history_recorder(dialog,source_ids,check_review);
+            open_studio_precision_cue_generator(dialog,selected,std::move(check_review),
+                                               std::move(preview_notice));
             show_precision_page(*state);
             return TRUE;
         }
@@ -10304,7 +10333,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             const auto selected=SendDlgItemMessageW(
                 dialog,IDC_BATCH_HISTORY_FILTER,CB_GETCURSEL,0,0);
             if(selected<0 ||
-               selected>static_cast<int>(PreviewHistoryFilter::Beatport))
+               selected>static_cast<int>(PreviewHistoryFilter::PrecisionCue))
                 throw std::invalid_argument("Unknown history filter.");
             state->history_filter=static_cast<PreviewHistoryFilter>(selected);
             refresh_preview_history_list(*state);

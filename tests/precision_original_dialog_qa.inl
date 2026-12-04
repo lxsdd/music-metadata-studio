@@ -405,15 +405,22 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 (L"studio-disc-report-"+std::to_wstring(GetCurrentProcessId())+
                  L"-"+std::to_wstring(GetTickCount64()));
             require(fs::create_directory(dir));
+            std::size_t preview_notices=0;
             struct DiscReportCleanup {
                 Workspace* state;
                 fs::path path;
+                StudioCuePreviewNotice previous_notice;
                 ~DiscReportCleanup() {
                     reset_disc_controls(*state);
                     state->files.clear();
+                    state->studio_preview_notice=std::move(previous_notice);
                     std::error_code ec; fs::remove_all(path,ec);
                 }
-            } cleanup{state,dir};
+            } cleanup{state,dir,std::move(state->studio_preview_notice)};
+            state->studio_preview_notice=[&](std::size_t discs,std::size_t tracks) {
+                require(discs==2 && tracks==2);
+                ++preview_notices;
+            };
             reset_disc_controls(*state);
             require(state->files.empty());
             const std::array<std::string,2> names{
@@ -457,13 +464,15 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
             require(state->reviewed_mapping==std::vector<std::size_t>({1,0}));
-            const auto preview=[&] {
+            const auto preview=[&](bool recorded=true) {
+                const auto before=preview_notices;
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_PREVIEW_ASSIGNED,BN_CLICKED),0);
                 if(!state->reviewed_preview_ready || state->disc_report_positions.size()!=2) {
                     wchar_t diagnostic[1024]{};
                     GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,diagnostic,1024);
                     throw std::runtime_error("Original disc report preview failed: "+to_utf8(diagnostic));
                 }
+                require(preview_notices==before+(recorded?1:0));
             };
             preview();
             const auto original_cues=state->reviewed_cues;
@@ -490,6 +499,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             SendMessageW(state->tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&help));
             require(std::wstring(tooltip).find(L"exact section")!=std::wstring::npos);
             SetFocus(discs);
+            const auto before_navigation=preview_notices;
             for(const auto disc:{1,0,1}) {
                 choose_disc(disc);
                 DWORD start=0,end=0;
@@ -507,6 +517,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
                 require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_CUE)));
             }
+            require(preview_notices==before_navigation); // navigation is not a new preview
             // Even a same-assignment action invalidates the old report map.
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
             require(state->disc_report_text.empty() && state->disc_report_positions.empty());
@@ -561,6 +572,14 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             choose_disc(1);
             SendMessageW(report,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
             require(start==0 && end==0 && !state->reviewed_preview_ready);
+            file_plan_current=false;
+            preview(false); // a blocked parent cannot publish a success History event
+            require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            file_plan_current=true;
+            const auto before_failed_preview=preview_notices;
+            state->reviewed_mapping={0,0};
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_PREVIEW_ASSIGNED,BN_CLICKED),0);
+            require(!state->reviewed_preview_ready && preview_notices==before_failed_preview);
         }
         // Restore the synthetic empty-review state expected by later guards.
         state->reviewed_preview_ready=true;

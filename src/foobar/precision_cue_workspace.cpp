@@ -163,6 +163,7 @@ struct Workspace {
     std::vector<djmeta::ApplePrecisionCueAlbumHit> search_hits;
     std::optional<djmeta::PrecisionCueRelease> deezer_reference;
     StudioCueReviewCheck studio_review_check;
+    StudioCuePreviewNotice studio_preview_notice;
     bool reviewed_preview_ready = false;
     djmeta::PrecisionCueRequestRevision input_revision;
 };
@@ -979,6 +980,13 @@ void show_candidate(Workspace& state, const djmeta::PrecisionCueRelease& release
         state.reviewed_exports = std::move(reviewed_exports);
         state.reviewed_preview_ready = true;
         update_reviewed_actions(state);
+        // A History row records this explicit read-only preview, never
+        // navigation, confirmation, clipboard contents or a write approval.
+        bool parent_current=false;
+        try { parent_current=state.studio_review_check && state.studio_review_check().empty(); }
+        catch (...) {} // Unavailable parent evidence cannot create a success event.
+        if(parent_current && state.studio_preview_notice)
+            state.studio_preview_notice(plans.size(),release.tracks.size());
     }
 }
 
@@ -1864,7 +1872,8 @@ HWND create_precision_dialog(HWND studio, std::unique_ptr<Workspace> state) {
     return window;
 }
 
-void open_precision_workspace(HWND studio, metadb_handle_list_cref handles, StudioCueReviewCheck review_check) {
+void open_precision_workspace(HWND studio, metadb_handle_list_cref handles, StudioCueReviewCheck review_check,
+                              StudioCuePreviewNotice preview_notice) {
     if (!studio || !IsWindow(studio)) return;
     // Never retarget a surviving popup belonging to another workspace.
     if (g_precision_workspace && IsWindow(g_precision_workspace) &&
@@ -1887,6 +1896,7 @@ void open_precision_workspace(HWND studio, metadb_handle_list_cref handles, Stud
             active->deezer_reference.reset();
             active->lookup_url.clear();
             active->studio_review_check = std::move(review_check);
+            active->studio_preview_notice = std::move(preview_notice);
             active->files.clear(); // A rejected new selection cannot reuse old files.
             update_lookup_ui(*active, false);
             try {
@@ -1906,6 +1916,7 @@ void open_precision_workspace(HWND studio, metadb_handle_list_cref handles, Stud
     try {
         auto state = std::make_unique<Workspace>();
         state->studio_review_check = std::move(review_check);
+        state->studio_preview_notice = std::move(preview_notice);
         // A rejected physical selection is NOT a failed native HWND load.
         // Distinguish these cases in the real Win32/x64 host diagnostics
         // without logging a user's audio path, basename or private tags.
@@ -2001,8 +2012,9 @@ void run_precision_original_dialog_qa(HWND studio, void (*invalidate)(HWND),
 }
 #endif
 
-void open_studio_precision_cue_generator(HWND studio, metadb_handle_list_cref handles, StudioCueReviewCheck review_check) {
-    open_precision_workspace(studio, handles, std::move(review_check));
+void open_studio_precision_cue_generator(HWND studio, metadb_handle_list_cref handles, StudioCueReviewCheck review_check,
+                              StudioCuePreviewNotice preview_notice) {
+    open_precision_workspace(studio, handles, std::move(review_check), std::move(preview_notice));
 }
 
 HWND studio_precision_cue_view(HWND studio) {

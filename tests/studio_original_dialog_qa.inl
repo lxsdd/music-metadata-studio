@@ -411,6 +411,61 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 require(std::wstring(text)==expected[static_cast<std::size_t>(column)]);
             }
         }
+        // Original parent observer and native filter: no paths, metadata,
+        // consent replay or physical operation are part of a preview event.
+        const auto before_cue=state->preview_history.total_actions();
+        bool cue_scope_current=true;
+        auto cue_check=[&]() -> std::wstring {
+            return cue_scope_current?std::wstring{}:L"BLOCKED: synthetic scope changed";
+        };
+        auto notice=make_precision_history_recorder(dialog,{0},cue_check);
+        notice(1,2);
+        require(state->preview_history.total_actions()==before_cue+1);
+        const auto& cue_event=state->preview_history.events().back();
+        require(cue_event.kind==PreviewHistoryKind::PrecisionCuePreview &&
+                cue_event.sources==1 && cue_event.items==2 && cue_event.source_index==0);
+        state->stale=true; notice(1,2); state->stale=false;
+        cue_scope_current=false; notice(1,2); cue_scope_current=true;
+        notice(2,2); notice(1,0); notice(1,1000001);
+        make_precision_history_recorder(dialog,{0,0},cue_check)(2,2);
+        make_precision_history_recorder(dialog,{state->entries.size()},cue_check)(1,1);
+        make_precision_history_recorder(dialog,{0},[]() -> std::wstring {throw 7;})(1,1);
+        require(state->preview_history.total_actions()==before_cue+1);
+        const HWND filter=GetDlgItem(dialog,IDC_BATCH_HISTORY_FILTER);
+        require(SendMessageW(filter,CB_GETCOUNT,0,0)==9);
+        const auto cue_filter=static_cast<int>(PreviewHistoryFilter::PrecisionCue);
+        SendMessageW(filter,CB_SETCURSEL,cue_filter,0);
+        SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_HISTORY_FILTER,CBN_SELCHANGE),
+                     reinterpret_cast<LPARAM>(filter));
+        require(state->history_filter==PreviewHistoryFilter::PrecisionCue &&
+                state->history_view_order.size()==1 &&
+                native_history_rows_match(state->history_list,state->history_visible_sequences));
+        wchar_t cue_action[128]{};
+        LVITEMW cue_cell{};
+        cue_cell.mask=LVIF_TEXT; cue_cell.iItem=0; cue_cell.iSubItem=1;
+        cue_cell.pszText=cue_action; cue_cell.cchTextMax=128;
+        require(SendMessageW(state->history_list,LVM_GETITEMW,0,
+                            reinterpret_cast<LPARAM>(&cue_cell))!=FALSE);
+        require(std::wstring(cue_action)==L"Preview Precision CUE");
+        const auto receipt=preview_history_export_tsv(state->preview_history,
+            PreviewHistoryFilter::PrecisionCue,0,state->entries.size());
+        require(receipt && receipt->find(L"Reviewed disc mapping")!=std::wstring::npos &&
+                receipt->find(L"CUE preview 1")!=std::wstring::npos);
+        ListView_SetItemState(state->history_list,0,LVIS_SELECTED|LVIS_FOCUSED,
+                              LVIS_SELECTED|LVIS_FOCUSED);
+        navigate_preview_history(dialog,*state,0);
+        wchar_t cue_hint[256]{};
+        GetDlgItemTextW(dialog,IDC_BATCH_HINT,cue_hint,256);
+        require(std::wstring(cue_hint).find(L"never restores")!=std::wstring::npos &&
+                TabCtrl_GetCurSel(state->tabs)==3);
+        TOOLINFOW help{};
+        wchar_t tooltip[512]{};
+        help.cbSize=sizeof(help); help.hwnd=dialog;
+        help.uId=reinterpret_cast<UINT_PTR>(filter); help.lpszText=tooltip;
+        SendMessageW(state->help_tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&help));
+        require(std::wstring(tooltip).find(L"Precision CUE previews")!=std::wstring::npos);
+        SendMessageW(filter,CB_SETCURSEL,0,0);
+        SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_HISTORY_FILTER,CBN_SELCHANGE),0);
         TabCtrl_SetCurSel(state->tabs,1);
         show_preview_page(dialog,*state,true,false);
         update_metadata_table(*state);

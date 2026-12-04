@@ -12,9 +12,9 @@ namespace djmeta_foobar {
 
 enum class PreviewHistoryKind {
     Accept, Reject, Reset, Manual, Route, UndoReview, UndoRoute,
-    DiscogsEdition, MusicBrainzEdition, BeatportTrack
+    DiscogsEdition, MusicBrainzEdition, BeatportTrack, PrecisionCuePreview
 };
-enum class PreviewHistoryFilter { All, Review, Routing, Undo, Lookup, Discogs, MusicBrainz, Beatport };
+enum class PreviewHistoryFilter { All, Review, Routing, Undo, Lookup, Discogs, MusicBrainz, Beatport, PrecisionCue };
 struct PreviewHistoryEvent {
     std::size_t sequence=0;
     PreviewHistoryKind kind=PreviewHistoryKind::Reset;
@@ -42,7 +42,8 @@ public:
         case PreviewHistoryKind::UndoRoute:
         case PreviewHistoryKind::DiscogsEdition:
         case PreviewHistoryKind::MusicBrainzEdition:
-        case PreviewHistoryKind::BeatportTrack: break;
+        case PreviewHistoryKind::BeatportTrack:
+        case PreviewHistoryKind::PrecisionCuePreview: break;
         default: return false;
         }
         if(events_.size()==limit) events_.erase(events_.begin());
@@ -94,6 +95,7 @@ inline bool preview_history_matches(PreviewHistoryKind kind,
                                     PreviewHistoryFilter filter) noexcept {
     switch(filter) {
     case PreviewHistoryFilter::All: return true;
+    case PreviewHistoryFilter::PrecisionCue: return kind==PreviewHistoryKind::PrecisionCuePreview;
     case PreviewHistoryFilter::Lookup: return preview_history_is_lookup(kind);
     case PreviewHistoryFilter::Discogs: return kind==PreviewHistoryKind::DiscogsEdition;
     case PreviewHistoryFilter::MusicBrainz: return kind==PreviewHistoryKind::MusicBrainzEdition;
@@ -130,7 +132,7 @@ inline std::vector<std::size_t> preview_history_visible_indices(
 }
 
 struct PreviewHistoryImpactSummary {
-    std::size_t actions=0, review=0, routing=0, undo=0, lookups=0;
+    std::size_t actions=0, review=0, routing=0, undo=0, lookups=0, cue_previews=0;
     // These are action-scoped counts, NOT unique physical tracks or edits.
     std::size_t track_action_touches=0, item_action_touches=0;
     std::size_t session_total=0, session_retained=0, session_evicted=0;
@@ -173,6 +175,7 @@ inline std::optional<PreviewHistoryImpactSummary> preview_history_impact_summary
         case PreviewHistoryKind::DiscogsEdition:
         case PreviewHistoryKind::MusicBrainzEdition:
         case PreviewHistoryKind::BeatportTrack: ++out.lookups; break;
+        case PreviewHistoryKind::PrecisionCuePreview: ++out.cue_previews; break;
         default: return std::nullopt;
         }
     }
@@ -185,6 +188,7 @@ inline std::wstring preview_history_impact_caption(
         L", route "+std::to_wstring(s.routing)+
         L", undo "+std::to_wstring(s.undo)+
         L", lookup "+std::to_wstring(s.lookups)+
+        (s.cue_previews ? L", CUE preview "+std::to_wstring(s.cue_previews) : std::wstring{})+
         L"); track-action touches "+std::to_wstring(s.track_action_touches)+
         L", items "+std::to_wstring(s.item_action_touches)+
         L". Preview only; no writes. Session retained "+
@@ -244,10 +248,12 @@ inline const wchar_t* preview_history_receipt_action(PreviewHistoryKind kind) no
     case PreviewHistoryKind::DiscogsEdition: return L"Inspect Discogs edition";
     case PreviewHistoryKind::MusicBrainzEdition: return L"Inspect MusicBrainz edition";
     case PreviewHistoryKind::BeatportTrack: return L"Inspect Beatport track";
+    case PreviewHistoryKind::PrecisionCuePreview: return L"Preview Precision CUE";
     }
     return L"Unknown";
 }
 inline const wchar_t* preview_history_receipt_scope(const PreviewHistoryEvent& event) noexcept {
+    if(event.kind==PreviewHistoryKind::PrecisionCuePreview) return L"Reviewed disc mapping";
     if(preview_history_is_lookup(event.kind))
         return event.kind==PreviewHistoryKind::BeatportTrack
             ? L"Public track" : L"Exact edition";
