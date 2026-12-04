@@ -834,6 +834,8 @@ int main() {
           "history filtering preserves stable source event indexes");
     // Successful live exact-edition/public-track comparisons become
     // separate read-only History actions with exact source ordinal guards.
+    using djmeta_foobar::NativeReviewReceiptRow;
+    using djmeta_foobar::native_render_normalization_receipt;
     NativeReviewReceiptRow normalization_receipt_row;
     normalization_receipt_row.proposal=2; normalization_receipt_row.field_index=4;
     normalization_receipt_row.value_index=1; normalization_receipt_row.field=L"ARTIST";
