@@ -59,6 +59,37 @@ int main() {
         grouped_rows,{3,0,2},{true,true,true}); },
         "stale proposal count must not enter native review");
 
+    std::vector<MetadataDiffRow> pending_rows(6);
+    for(std::size_t n=0;n<pending_rows.size();++n) {
+        pending_rows[n].source_index=0; pending_rows[n].proposal_index=n;
+        pending_rows[n].field="CUSTOM"; pending_rows[n].field_index=n<2?0:1;
+        pending_rows[n].value_index=n<2?n:0;
+        pending_rows[n].original=n==0?"A|B":"Original";
+        pending_rows[n].proposed="Proposal";
+    }
+    std::vector<std::vector<ReviewDecision>> pending_decisions(1,std::vector<ReviewDecision>(6));
+    pending_decisions[0][2].action=ReviewAction::Accept;
+    pending_decisions[0][3].action=ReviewAction::Reject;
+    pending_decisions[0][4]={ReviewAction::ManualValue,"Manual"};
+    const auto pending_projection=pending_review_diffs(pending_rows,pending_decisions);
+    check(pending_projection.size()==3 && pending_projection[0].proposal_index==0 &&
+          pending_projection[1].proposal_index==1 && pending_projection[2].proposal_index==5 &&
+          pending_projection[0].original=="A|B" && pending_projection[1].value_index==1 &&
+          pending_projection[2].field_index==1 && pending_rows.size()==6 &&
+          pending_decisions[0][4].manual_value=="Manual",
+          "pending projection preserves occurrence order, duplicate field names, multivalues and full decisions");
+    auto unavailable_decisions=pending_decisions;
+    unavailable_decisions[0].pop_back();
+    should_reject([&]{(void)pending_review_diffs(pending_rows,unavailable_decisions);},
+                  "missing decision cannot silently disappear from pending review");
+    unavailable_decisions=pending_decisions;
+    unavailable_decisions[0][2].action=static_cast<ReviewAction>(99);
+    should_reject([&]{(void)pending_review_diffs(pending_rows,unavailable_decisions);},
+                  "unknown decision cannot masquerade as reviewed");
+    pending_rows[5].source_index=1;
+    should_reject([&]{(void)pending_review_diffs(pending_rows,pending_decisions);},
+                  "foreign source cannot enter pending review");
+
     check(valid_manual_review_value("Tiësto") &&
           valid_manual_review_value("Artist & Guest") &&
           !valid_manual_review_value("") &&

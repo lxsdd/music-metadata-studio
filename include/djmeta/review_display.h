@@ -34,6 +34,27 @@ inline std::string_view review_visible_value(
     }
 }
 
+// A display projection only: retained source/proposal coordinates stay exact.
+// Hidden decisions still belong to the full batch and its explicit scopes.
+inline std::vector<MetadataDiffRow> pending_review_diffs(
+    const std::vector<MetadataDiffRow>& rows,
+    const std::vector<std::vector<ReviewDecision>>& decisions) {
+    std::vector<MetadataDiffRow> visible;
+    visible.reserve(rows.size());
+    for(const auto& row:rows) {
+        if(row.source_index>=decisions.size() || row.proposal_index>=decisions[row.source_index].size())
+            throw std::invalid_argument("Review decision identity is unavailable.");
+        switch(decisions[row.source_index][row.proposal_index].action) {
+        case ReviewAction::Pending: visible.push_back(row); break;
+        case ReviewAction::Accept:
+        case ReviewAction::Reject:
+        case ReviewAction::ManualValue: break;
+        default: throw std::invalid_argument("Review decision state is unknown.");
+        }
+    }
+    return visible;
+}
+
 // Presentation projection only: headers never have a proposal identity.
 struct ReviewGroupProjection {
     std::vector<std::size_t> row_order;

@@ -17,6 +17,9 @@ cfg_string g_batch_preview_placement(kBatchPreviewPlacementGuid, "");
 constexpr GUID kNamedRouteGuid =
     {0x34b6c15e,0xe730,0x4c12,{0x96,0xb8,0x2c,0x84,0x61,0x77,0xd0,0x39}};
 cfg_string g_named_routes(kNamedRouteGuid,"v1|0");
+constexpr GUID kReviewPendingOnlyGuid =
+    {0x50c84ab2,0xd315,0x457a,{0x8e,0x30,0x76,0xa9,0x1b,0x2d,0xf5,0x04}};
+cfg_string g_review_pending_only(kReviewPendingOnlyGuid,"v1|0");
 constexpr GUID kReviewSplitOffsetGuid =
     {0x9c7a2e15, 0x4b60, 0x4cf5, {0x8b, 0xc2, 0x91, 0x30, 0x5f, 0xde, 0x68, 0x41}};
 cfg_string g_review_split_offset(kReviewSplitOffsetGuid, "v1|0");
@@ -105,6 +108,16 @@ void store_named_routes(const std::vector<djmeta::NamedRouteProfile>& profiles) 
     const auto before=g_named_routes.get();
     if(std::string_view(before.c_str())!=text)
         g_named_routes.set(text.c_str());
+}
+
+bool load_review_pending_only() {
+    const auto value=g_review_pending_only.get();
+    return std::string_view(value.c_str())=="v1|1";
+}
+void store_review_pending_only(bool pending_only) {
+    const char* encoded=pending_only?"v1|1":"v1|0";
+    const auto before=g_review_pending_only.get();
+    if(std::string_view(before.c_str())!=encoded) g_review_pending_only.set(encoded);
 }
 
 int load_review_split_offset() {

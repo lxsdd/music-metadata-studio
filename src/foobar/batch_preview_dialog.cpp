@@ -357,6 +357,7 @@ struct PreviewState {
     std::size_t selected_track_index = 0;
     std::size_t focused_track_index = (std::numeric_limits<std::size_t>::max)();
     djmeta::MetadataFocus metadata_focus = djmeta::MetadataFocus::Music;
+    bool review_pending_only = false; // Native profile display choice, never approval.
     djmeta::TrackDiscovery track_discovery = djmeta::TrackDiscovery::All;
     std::vector<djmeta::TrackReviewSummary> track_summaries;
     std::vector<std::size_t> track_view_order;
@@ -2471,6 +2472,11 @@ void update_local_review_hint(PreviewState& state) {
     notice+=L" Staged edits: "+std::to_wstring(summary.staged_changes)+
             L"; pending proposals: "+std::to_wstring(summary.pending_proposals)+
             L". Filter changes only the visible review queue.";
+    if(state.review_pending_only)
+        notice=L"Pending only (display); track/batch scopes unchanged. "+
+            std::wstring(state.focused_metadata_rows.empty()
+                ?L"No pending proposals; right-click to show all decisions. "
+                :L"Decided proposals retained in the full preview. ")+notice;
     // Read-only exact physical ORIGINAL: never a new rule or proposal.
     // No virtual/CUE carrier, batch scan, provider fetch or metadata write.
     if(!state.stale && !state.refreshing &&
@@ -2716,6 +2722,8 @@ void update_metadata_table(PreviewState& state) {
     state.focused_metadata_rows = djmeta::selected_track_diffs(
         state.metadata_rows, state.metadata_row_index,
         state.selected_track_index, state.metadata_focus);
+    if(state.review_pending_only)
+        state.focused_metadata_rows=djmeta::pending_review_diffs(state.focused_metadata_rows,state.review_decisions);
     state.focused_track_index = state.selected_track_index;
     const int logical_sort_column = state.detail_grid.sort_column == 4
         ? 99 : state.detail_grid.sort_column + 1;
@@ -5868,6 +5876,7 @@ void show_workspace_help(HWND dialog) {
         L"rule engine. Accept, Reject and Use value only change the preview. "
         L"Use Ctrl+A or Select visible proposals to select this track's visible values; "
         L"group headers and collapsed values are excluded. "
+        L"Right-click Show pending proposals only to hide decided fields without changing the full preview or track/batch action scopes. "
         L"Press Ctrl+C or right-click to copy original, "
         L"rule proposal, current preview, rule reasons and decisions for review. "
         L"Copy never accepts or writes metadata; group headings are not proposals. "
@@ -7636,7 +7645,9 @@ std::vector<int> capture_visible_normalization_review_rows(const PreviewState& s
             throw std::invalid_argument("Visible Review proposal is duplicated; refresh the view.");
         rows.push_back(static_cast<int>(visible));
     }
-    if(rows.empty()) throw std::invalid_argument("Expand a group with visible proposals first.");
+    if(rows.empty()) throw std::invalid_argument(state.review_pending_only
+        ?"No pending proposals are visible; uncheck Show pending proposals only to see all decisions."
+        :"Expand a group with visible proposals first.");
     return rows;
 }
 
@@ -7688,7 +7699,8 @@ std::wstring capture_normalization_review_receipt(const PreviewState& state) {
     return *receipt;
 }
 
-HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=false) {
+HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=false,
+    bool pending_allowed=false,bool pending_only=false) {
     const HMENU menu=CreatePopupMenu();
     if(menu && !AppendMenuW(menu,MF_STRING|(allowed?MF_ENABLED:MF_GRAYED),kNativeReviewReceiptCommand,
                             L"Copy selected normalization review (Ctrl+C, read-only)")) {
@@ -7698,7 +7710,26 @@ HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=fal
                             kNativeReviewSelectVisibleCommand,L"Select visible proposals (Ctrl+A, current track)")) {
         DestroyMenu(menu); return nullptr;
     }
+    if(menu && !AppendMenuW(menu,MF_STRING|(pending_allowed?MF_ENABLED:MF_GRAYED)|
+                            (pending_only?MF_CHECKED:MF_UNCHECKED),kNativeReviewPendingFilterCommand,
+                            L"Show pending proposals only (display filter)")) {
+        DestroyMenu(menu); return nullptr;
+    }
     return menu;
+}
+
+void toggle_review_pending_filter(PreviewState& state) {
+    (void)current_normalization_review_analysis(state); // Empty views can still restore All.
+    const bool before=state.review_pending_only;
+    state.review_pending_only=!before;
+    try {
+        update_metadata_table(state);
+        store_review_pending_only(state.review_pending_only);
+    } catch(...) {
+        state.review_pending_only=before;
+        update_metadata_table(state);
+        throw;
+    }
 }
 
 void copy_normalization_review_receipt(HWND dialog,PreviewState& state) {
@@ -7862,6 +7893,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         add_column(state->metadata_list, 3, L"Safety", 57);
         add_column(state->metadata_list, 4, L"Decision", 68);
         state->detail_grid = load_detail_grid_layout();
+        state->review_pending_only=load_review_pending_only();
         state->candidate_track_grid = load_candidate_track_grid_layout();
         state->candidate_detail_grid = load_candidate_detail_grid_layout();
         apply_review_grid_controls(state->metadata_list, state->detail_grid,
@@ -9043,7 +9075,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                             "Rules: " + entry.rule_ids + "\nWhy: " +
                             entry.rationales + "\nOriginal: " + entry.original +
                             "\nRule proposal: " + entry.proposed + manual_info+
-                            "\nCtrl+A selects visible proposals for this track, excluding group headers and collapsed values. "
+                            "\nRight-click Show pending proposals only to hide decided fields; track/batch action scopes still include all their proposals. "
+                            "Ctrl+A selects visible proposals for this track, excluding group headers and collapsed values. "
                             "Ctrl+C or right-click copies "
                             "normalization review evidence. Copy never accepts or writes metadata.");
                         lstrcpynW(tip->pszText, label.c_str(), tip->cchTextMax);
@@ -9175,7 +9208,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             try { (void)capture_normalization_review_receipt(*state); allowed=true; } catch(...) {}
             bool select_allowed=false;
             try { (void)capture_visible_normalization_review_rows(*state); select_allowed=true; } catch(...) {}
-            const HMENU menu=create_normalization_review_copy_menu(allowed,select_allowed);
+            bool pending_allowed=false;
+            try { (void)current_normalization_review_analysis(*state); pending_allowed=true; } catch(...) {}
+            const HMENU menu=create_normalization_review_copy_menu(allowed,select_allowed,
+                pending_allowed,state->review_pending_only);
             if(!menu) return TRUE;
             POINT point{};
             if(lp==static_cast<LPARAM>(-1)) {
@@ -9184,7 +9220,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             const auto command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY,
                 point.x,point.y,0,dialog,nullptr);
             DestroyMenu(menu);
-            if(command==kNativeReviewReceiptCommand || command==kNativeReviewSelectVisibleCommand)
+            if(command==kNativeReviewReceiptCommand || command==kNativeReviewSelectVisibleCommand ||
+               command==kNativeReviewPendingFilterCommand)
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
             return TRUE;
         }
@@ -10547,6 +10584,14 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 ? djmeta::ReviewAction::Pending
                 : djmeta::ReviewAction::ManualValue;
             apply_review_action(dialog, *state, action);
+            return TRUE;
+        }
+        if(id==kNativeReviewPendingFilterCommand) {
+            try { toggle_review_pending_filter(*state); }
+            catch(const std::exception& error) {
+                const auto hint=L"Review display filter blocked: "+from_utf8(error.what());
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+            }
             return TRUE;
         }
         if(id==kNativeReviewSelectVisibleCommand) {

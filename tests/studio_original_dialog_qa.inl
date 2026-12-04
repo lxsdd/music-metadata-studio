@@ -618,6 +618,13 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 std::array<bool,3> expanded;
                 std::size_t source;
                 bool inventory;
+                bool pending_only;
+                bool saved_pending_only;
+                std::vector<djmeta::TrackReviewSummary> summaries;
+                djmeta::BatchPreviewTable table;
+                std::vector<std::size_t> file_order;
+                SessionPreviewHistory history;
+                std::optional<PreviewUndoFrame> undo;
                 BYTE keys[256]{};
                 ~RestoreReviewCopy() {
                     SetKeyboardState(keys);
@@ -626,6 +633,13 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     model->metadata_rows=std::move(rows); model->metadata_row_index=std::move(index);
                     model->detail_grid=layout; model->metadata_focus=focus; model->review_group_expanded=expanded;
                     model->selected_track_index=source; model->existing_tags_view=inventory;
+                    model->review_pending_only=pending_only;
+                    store_review_pending_only(saved_pending_only);
+                    model->track_summaries=std::move(summaries); model->table=std::move(table);
+                    model->view_order=std::move(file_order); model->preview_history=std::move(history);
+                    model->last_preview_undo=std::move(undo);
+                    refresh_preview_history_list(*model);
+                    update_master_table(*model);
                     SendDlgItemMessageW(model->dialog,IDC_METADATA_FILTER,CB_SETCURSEL,
                         inventory?3:static_cast<WPARAM>(focus),0);
                     model->focused_track_index=static_cast<std::size_t>(-1);
@@ -635,8 +649,11 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 }
             } restore_review_copy{state,state->entries,{},state->analyses,state->review_decisions,state->metadata_rows,
                 state->metadata_row_index,state->detail_grid,state->metadata_focus,state->review_group_expanded,
-                state->selected_track_index,state->existing_tags_view};
+                state->selected_track_index,state->existing_tags_view,state->review_pending_only,
+                load_review_pending_only(),state->track_summaries,state->table,state->view_order,
+                state->preview_history,state->last_preview_undo};
             require(GetKeyboardState(restore_review_copy.keys)!=FALSE);
+            state->review_pending_only=false;
             // Generate initial fixture bytes; never write tags to a selected host source.
             const auto copy_directory=std::filesystem::temp_directory_path()/
                 (L"studio-review-receipt-"+std::to_wstring(GetCurrentProcessId())+L"-"+
@@ -783,7 +800,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
             require(read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
             const HMENU copy_probe_menu=create_normalization_review_copy_menu(true);
-            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==2 &&
+            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==3 &&
                     GetMenuItemID(copy_probe_menu,0)==kNativeReviewReceiptCommand &&
                     GetMenuItemID(copy_probe_menu,1)==kNativeReviewSelectVisibleCommand);
             DestroyMenu(copy_probe_menu);
@@ -872,7 +889,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&foreign_select));
             require(select_rows_read()==selection_before);
             const HMENU select_menu=create_normalization_review_copy_menu(false,true);
-            require(select_menu && GetMenuItemCount(select_menu)==2 &&
+            require(select_menu && GetMenuItemCount(select_menu)==3 &&
                     GetMenuItemID(select_menu,1)==kNativeReviewSelectVisibleCommand &&
                     (GetMenuState(select_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0 &&
                     (GetMenuState(select_menu,1,MF_BYPOSITION)&MF_GRAYED)==0);
@@ -880,7 +897,70 @@ void run_studio_original_dialog_qa(HWND dialog) {
             select_command();
             require(select_rows_read()==capture_visible_normalization_review_rows(*state) &&
                     read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
-            require(std::wstring(copy_tooltip).find(L"Ctrl+A")!=std::wstring::npos);
+            require(std::wstring(copy_tooltip).find(L"Ctrl+A")!=std::wstring::npos &&
+                    std::wstring(copy_tooltip).find(L"Show pending proposals only")!=std::wstring::npos);
+            // Original pending-only menu command, persisted display preference,
+            // empty-view escape and actual native Review Undo. No approvals persist.
+            const auto pending_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeReviewPendingFilterCommand,0),0);
+            };
+            const auto pending_original_decisions=state->review_decisions[0];
+            const auto pending_original_staged=state->entries[0].staged;
+            pending_command();
+            require(state->review_pending_only && load_review_pending_only() &&
+                    state->focused_metadata_rows.empty() && ListView_GetItemCount(state->metadata_list)==0 &&
+                    state->analyses[0].proposals==copy_proposals_before &&
+                    state->entries[0].staged==pending_original_staged &&
+                    state->review_decisions[0][0].manual_value=="Manual Ω value");
+            require(read_control(dialog,IDC_BATCH_HINT).find(L"Pending only (display)")==0);
+            const HMENU pending_empty_menu=create_normalization_review_copy_menu(false,false,true,true);
+            require(pending_empty_menu && GetMenuItemCount(pending_empty_menu)==3 &&
+                    GetMenuItemID(pending_empty_menu,2)==kNativeReviewPendingFilterCommand &&
+                    (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_CHECKED)!=0 &&
+                    (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_GRAYED)==0);
+            DestroyMenu(pending_empty_menu);
+            // Other settings saves cannot overwrite the independent filter key.
+            store_detail_grid_layout(load_detail_grid_layout());
+            require(load_review_pending_only());
+            state->stale=true; pending_command();
+            require(state->review_pending_only && load_review_pending_only()); state->stale=false;
+            state->existing_tags_view=true; pending_command();
+            require(state->review_pending_only); state->existing_tags_view=false;
+            pending_command(); // Empty pending view must always be escapable.
+            require(!state->review_pending_only && !load_review_pending_only() &&
+                    state->focused_metadata_rows.size()==2);
+            state->review_decisions[0][0]={djmeta::ReviewAction::Pending,{}};
+            state->entries[0].staged=copy_original_doc;
+            update_metadata_table(*state);
+            pending_command();
+            require(state->focused_metadata_rows.size()==1 &&
+                    state->focused_metadata_rows[0].proposal_index==0);
+            select_command();
+            require(ListView_GetSelectedCount(state->metadata_list)==1);
+            state->detail_grid.sort_descending=!state->detail_grid.sort_descending;
+            update_metadata_table(*state);
+            require(ListView_GetSelectedCount(state->metadata_list)==1 &&
+                    state->focused_metadata_rows[0].proposal_index==0);
+            PreviewUndoFrame pending_undo;
+            pending_undo.kind=PreviewUndoFrame::Kind::Review;
+            pending_undo.previous_entries.emplace(0,state->entries[0]);
+            pending_undo.previous_decisions.emplace(0,state->review_decisions[0]);
+            state->review_decisions[0][0].action=djmeta::ReviewAction::Accept;
+            state->entries[0].staged=djmeta::project_explicit_review_decisions(
+                copy_original_doc,state->analyses[0],state->review_decisions[0]).document;
+            state->last_preview_undo=std::move(pending_undo);
+            refresh_review_summaries(*state); update_metadata_table(*state);
+            require(state->focused_metadata_rows.empty());
+            EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),TRUE);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_UNDO,BN_CLICKED),0);
+            require(!state->last_preview_undo && state->review_pending_only && load_review_pending_only() &&
+                    state->review_decisions[0][0].action==djmeta::ReviewAction::Pending &&
+                    state->focused_metadata_rows.size()==1 && state->focused_metadata_rows[0].proposal_index==0);
+            pending_command();
+            require(state->focused_metadata_rows.size()==2 && !load_review_pending_only());
+            state->review_decisions[0]=pending_original_decisions;
+            state->entries[0].staged=pending_original_staged;
+            update_metadata_table(*state);
             require(state->analyses[0].proposals==copy_proposals_before &&
                     state->review_decisions[0][0].action==djmeta::ReviewAction::ManualValue &&
                     state->review_decisions[0][0].manual_value=="Manual Ω value" &&

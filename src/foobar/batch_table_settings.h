@@ -21,6 +21,10 @@ void store_batch_preview_window_size(djmeta::PreviewWindowSize size);
 
 // Profile-local, signed logical 96-DPI pane divider displacement. Only
 // geometry is persisted; no source selection or approval state.
+// Display preference only: never a per-track review decision or approval.
+bool load_review_pending_only();
+void store_review_pending_only(bool pending_only);
+
 int load_review_split_offset();
 void store_review_split_offset(int logical_offset);
 
