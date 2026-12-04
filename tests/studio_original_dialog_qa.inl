@@ -672,6 +672,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
             pfc::string8 copy_canonical;
             filesystem::g_get_canonical_path(copy_raw_path.c_str(),copy_canonical);
             const std::string copy_url=copy_canonical.c_str();
+            metadb_handle_ptr copy_handle;
+            metadb::get()->handle_create(copy_handle,make_playable_location(copy_url.c_str(),0));
             // Cache only original decoder results; finalize actual SDK hints on the UI thread.
             auto copy_hints=std::async(std::launch::async,[copy_url] {
                 input_info_reader::ptr copy_reader;
@@ -681,8 +683,6 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 return copy_result;
             }).get();
             copy_hints->on_done();
-            metadb_handle_ptr copy_handle;
-            metadb::get()->handle_create(copy_handle,make_playable_location(copy_url.c_str(),0));
             const auto copy_observation=probe_host_file_readonly(copy_url);
             require(copy_observation.state==HostFileState::ExistingFile);
             auto& copy_entry=state->entries.at(0);
@@ -697,8 +697,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
             copy_entry.staged=copy_original_doc;
             std::vector<djmeta::Rule> copy_rules;
             for(const auto& copy_field:copy_original_doc.fields) {
-                if(copy_field.values.empty() || (copy_field.name!="TITLE" && copy_field.name!="ARTIST" &&
-                    copy_field.name!="ALBUM" && copy_field.name!="GENRE")) continue;
+                if(copy_field.values.empty() || (_stricmp(copy_field.name.c_str(),"TITLE")!=0 &&
+                    _stricmp(copy_field.name.c_str(),"ARTIST")!=0)) continue;
                 djmeta::Rule copy_rule;
                 copy_rule.id="qa.review-receipt."+std::to_string(copy_rules.size());
                 copy_rule.fields={copy_field.name}; copy_rule.transform=djmeta::TransformKind::ReplaceWith;
@@ -706,6 +706,11 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 copy_rule.safety=djmeta::SafetyClass::Review; copy_rule.rationale="Synthetic original-dialog evidence";
                 copy_rules.push_back(copy_rule);
                 if(copy_rules.size()==2) break;
+            }
+            if(copy_rules.size()!=2) {
+                std::string copy_fields;
+                for(const auto& copy_field:copy_original_doc.fields) copy_fields+=" ["+copy_field.name+"]";
+                throw std::runtime_error("Synthetic WAV decoder must expose TITLE and ARTIST; actual fields:"+copy_fields);
             }
             require(copy_rules.size()==2);
             state->analyses[0]=djmeta::Engine{}.analyze(copy_original_doc,copy_rules,"qa-review-receipt");
