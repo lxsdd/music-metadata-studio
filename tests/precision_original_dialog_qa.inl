@@ -16,9 +16,11 @@ LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
 void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                                   const std::function<std::wstring(bool)>& check_plan) {
     std::size_t assertion=0;
-    const auto require=[&](bool ok) {
+    const auto require=[&](bool ok,
+        const std::source_location where=std::source_location::current()) {
         ++assertion;
-        if(!ok) throw std::runtime_error("Precision QA assertion "+std::to_string(assertion));
+        if(!ok) throw std::runtime_error("Precision QA assertion "+std::to_string(assertion)+
+            " at line "+std::to_string(where.line()));
     };
     auto pending=std::make_unique<Workspace>();
     auto* state=pending.get();
