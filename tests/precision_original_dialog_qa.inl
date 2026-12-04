@@ -496,6 +496,11 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 SendMessageW(report,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
                 require(state->disc_report_positions.size()==2);
                 require(start==state->disc_report_positions[static_cast<std::size_t>(disc)] && end==start);
+                const auto position=SendMessageW(report,EM_POSFROMCHAR,start,0);
+                RECT viewport{};
+                require(GetClientRect(report,&viewport)!=FALSE);
+                const auto y=static_cast<short>(HIWORD(position));
+                require(position!=-1 && y>=0 && y<viewport.bottom);
                 require(GetFocus()==discs && read_report()==rendered);
                 require(state->reviewed_mapping==std::vector<std::size_t>({1,0}));
                 require(state->reviewed_cues==original_cues);
@@ -529,6 +534,10 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
             update_reviewed_actions(*state);
             require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            choose_disc(1);
+            require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_CHECKED);
+            require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            require(state->reviewed_cues==original_cues);
             // A replaced display must never scroll using stale character IDs
             // or retain an old confirmation for an unseen report.
             auto same_length_report=read_report();
