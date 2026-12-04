@@ -88,6 +88,38 @@ int main() {
     catch(const std::invalid_argument&) { blocked=true; }
     CHECK(blocked);
     CHECK(djmeta::parse_named_routes(djmeta::serialize_named_routes(saved))==saved);
+    // Atomic name-only changes preserve complete templates and catalogue
+    // order, including at the 24-profile capacity. Failed plans mutate nothing.
+    const std::vector<NamedRouteProfile> rename_source{first,second};
+    const auto renamed=djmeta::plan_named_route_rename(rename_source,first,"DJ Ω renamed");
+    auto expected=rename_source;
+    expected[0].name="DJ Ω renamed";
+    CHECK(renamed==expected && rename_source==std::vector<NamedRouteProfile>({first,second}));
+    CHECK(djmeta::parse_named_routes(djmeta::serialize_named_routes(renamed))==renamed);
+    CHECK(djmeta::plan_named_route_rename(rename_source,first,first.name)==rename_source);
+    auto case_expected=rename_source; case_expected[1].name="LIVE MIXES";
+    CHECK(djmeta::plan_named_route_rename(rename_source,second,"LIVE MIXES")==case_expected);
+    const auto full_renamed=djmeta::plan_named_route_rename(saved,saved.front(),"Full renamed");
+    CHECK(full_renamed.size()==djmeta::max_named_route_profiles &&
+          full_renamed.front().destination_root==saved.front().destination_root &&
+          full_renamed.back()==saved.back());
+    for(const std::string& bad:{std::string{},std::string(129,'x'),std::string("Bad\nName"),
+                              std::string("\xC0\xAF",2),std::string("sInGlEs"),std::string("LIVE MIXES")}) {
+        blocked=false;
+        try { (void)djmeta::plan_named_route_rename(rename_source,first,bad); }
+        catch(const std::invalid_argument&) { blocked=true; }
+        CHECK(blocked && rename_source==std::vector<NamedRouteProfile>({first,second}));
+    }
+    auto stale_selected=first; stale_selected.titleformat_expression="%artist%";
+    for(const auto& selected:std::vector<NamedRouteProfile>{stale_selected,{"Missing","C:","%title%"}}) {
+        blocked=false;
+        try { (void)djmeta::plan_named_route_rename(rename_source,selected,"Renamed"); }
+        catch(const std::invalid_argument&) { blocked=true; }
+        CHECK(blocked);
+    }
+    auto unrelated=rename_source; unrelated[1].destination_root="E:\\New";
+    const auto preserve_unrelated=djmeta::plan_named_route_rename(unrelated,first,"Renamed");
+    CHECK(preserve_unrelated[1]==unrelated[1]);
     // Clipboard transfer: exact schema, UTF-8, complete atomic merge,
     // conflicting names, 24-profile capacity and true no-op.
     const std::vector<NamedRouteProfile> portable{first,second};

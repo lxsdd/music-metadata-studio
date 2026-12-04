@@ -243,6 +243,7 @@ struct PreviewState {
     std::optional<PreviewUndoFrame> last_preview_undo;
     djmeta::BatchPreviewTable table;
     RoutePreviewChoice current_choice;
+    std::optional<djmeta::NamedRouteProfile> selected_route_template;
     djmeta::RulesTextSnapshot captured_rules;
     std::wstring cell_buffer;
     fb2k::CCoreDarkModeHooks dark;
@@ -515,6 +516,9 @@ RoutePreviewChoice read_choice(HWND window) {
 }
 
 void load_profile(HWND window,int index) {
+    auto* state=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(window,GWLP_USERDATA));
+    if(state) state->selected_route_template.reset();
+    EnableWindow(GetDlgItem(window,IDC_BATCH_PROFILE_RENAME),FALSE);
     if(index<0) return;
     if(static_cast<std::size_t>(index)<legacy_move_route_count) {
         const auto& p=legacy_move_routes[index];
@@ -525,12 +529,17 @@ void load_profile(HWND window,int index) {
     const auto saved=load_named_routes();
     const auto at=static_cast<std::size_t>(index)-legacy_move_route_count;
     if(at>=saved.size()) throw std::invalid_argument("Saved route selection changed.");
+    if(state) state->selected_route_template=saved[at];
+    EnableWindow(GetDlgItem(window,IDC_BATCH_PROFILE_RENAME),state?TRUE:FALSE);
     SetDlgItemTextW(window,IDC_BATCH_DESTINATION,from_utf8(saved[at].destination_root).c_str());
     SetDlgItemTextW(window,IDC_BATCH_PATTERN,from_utf8(saved[at].titleformat_expression).c_str());
 }
 
 void rebuild_route_picker(HWND window,std::wstring_view name) {
     const auto saved=load_named_routes();
+    if(auto* state=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(window,GWLP_USERDATA)))
+        state->selected_route_template.reset();
+    EnableWindow(GetDlgItem(window,IDC_BATCH_PROFILE_RENAME),FALSE);
     const auto combo=GetDlgItem(window,IDC_BATCH_PROFILE_PICKER);
     SendMessageW(combo,CB_RESETCONTENT,0,0);
     for(const auto& p:legacy_move_routes) {
@@ -580,6 +589,22 @@ void save_route_template(HWND window) {
     SetDlgItemTextW(window,IDC_BATCH_HINT,
         L"Named route saved to this foobar profile. Preview again for current "
         L"RAW targets; final FileOps/CUE approval remains unavailable.");
+}
+
+void rename_route_template(HWND window,PreviewState& state) {
+    if(!state.selected_route_template)
+        throw std::invalid_argument("Select a saved custom route, then edit its name before Rename.");
+    const auto name=to_utf8(read_control(window,IDC_BATCH_PROFILE_PICKER));
+    const auto before=load_named_routes();
+    const auto renamed=djmeta::plan_named_route_rename(before,*state.selected_route_template,name);
+    if(renamed==before) {
+        SetDlgItemTextW(window,IDC_BATCH_HINT,L"Profile name unchanged. No settings or batch changes.");
+        return;
+    }
+    store_named_routes(renamed);
+    rebuild_route_picker(window,from_utf8(name));
+    SetDlgItemTextW(window,IDC_BATCH_HINT,
+        L"Named route renamed. Saved destination and expression preserved; current batch unchanged. Preview again to use the renamed template.");
 }
 
 void delete_route_template(HWND window) {
@@ -3171,7 +3196,7 @@ void show_preview_page(HWND dialog, PreviewState& state,
     for (int id : {IDC_BATCH_ROUTE_LABEL,
                    IDC_BATCH_DEST_LABEL, IDC_BATCH_PATTERN_LABEL,
                    IDC_BATCH_PROFILE_PICKER, IDC_BATCH_PROFILE_SAVE,
-                   IDC_BATCH_PROFILE_DELETE, IDC_BATCH_PROFILE_COPY,
+                   IDC_BATCH_PROFILE_RENAME, IDC_BATCH_PROFILE_DELETE, IDC_BATCH_PROFILE_COPY,
                    IDC_BATCH_PROFILE_PASTE,
                    IDC_BATCH_DESTINATION, IDC_BATCH_PATTERN,
                    IDC_BATCH_APPLY_SELECTED, IDC_BATCH_APPLY_VISIBLE, IDC_BATCH_APPLY_ALL}) {
@@ -3193,7 +3218,7 @@ void show_history_page(HWND dialog,PreviewState& state) {
         IDC_BATCH_LOCATION_FILTER_LABEL,IDC_BATCH_LOCATION_NOTE,
         IDC_BATCH_ROUTE_LABEL,IDC_BATCH_DEST_LABEL,IDC_BATCH_PATTERN_LABEL,
         IDC_BATCH_PROFILE_PICKER,IDC_BATCH_PROFILE_SAVE,
-        IDC_BATCH_PROFILE_DELETE,IDC_BATCH_PROFILE_COPY,
+        IDC_BATCH_PROFILE_RENAME,IDC_BATCH_PROFILE_DELETE,IDC_BATCH_PROFILE_COPY,
         IDC_BATCH_PROFILE_PASTE,IDC_BATCH_DESTINATION,IDC_BATCH_PATTERN,
         IDC_BATCH_APPLY_SELECTED, IDC_BATCH_APPLY_VISIBLE, IDC_BATCH_APPLY_ALL,IDC_BATCH_AUDIT,
         IDC_BATCH_COPY_AUDIT,IDC_BATCH_COPY_ISSUES,IDC_BATCH_NEXT_ISSUE})
@@ -3768,6 +3793,7 @@ void capture_resize_layout(PreviewState& state) {
                              id == IDC_METADATA_IMPORT_CANDIDATE ||
                              id == IDC_METADATA_USE_VALUE ||
                              id == IDC_BATCH_PROFILE_SAVE ||
+                             id == IDC_BATCH_PROFILE_RENAME ||
                              id == IDC_BATCH_PROFILE_DELETE ||
                              id == IDC_BATCH_PROFILE_COPY ||
                              id == IDC_BATCH_PROFILE_PASTE ||
@@ -5731,6 +5757,7 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_BATCH_BACK_TO_CUE,L"Return to the original CUE carrier and reread its full physical FILE reference and sidecar action evidence. Rechecks all sources; never writes files."},
         {IDC_BATCH_NEXT_CUE,L"Open the next uninspected, stale or blocked external CUE carrier from original source order. Reread FILE dependencies on demand. No online search or writer."},
         {IDC_BATCH_PROFILE_PICKER,L"Choose a built-in or saved route, or type a new name. Saved templates do not approve files."},
+        {IDC_BATCH_PROFILE_RENAME,L"Select a saved custom route, edit its name in the picker, then Rename. Only the saved name changes; destination, expression and current batch stay unchanged. Built-ins and duplicate names are protected."},
         {IDC_BATCH_PROFILE_SAVE,L"Save this name, destination and Title Formatting expression in the foobar profile. Existing names require default-No confirmation. Preview again for RAW routes."},
         {IDC_BATCH_PROFILE_DELETE,L"Delete only a saved custom route after default-No confirmation. Built-in Singles/Alben/Livesets are immutable."},
         {IDC_BATCH_PROFILE_COPY,L"Copy all saved custom templates to Windows clipboard for another foobar profile. Includes destination roots; never share publicly."},
@@ -10451,6 +10478,16 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         }
         if(id==IDC_BATCH_PROFILE_SAVE && HIWORD(wp)==BN_CLICKED) {
             save_route_template(dialog);
+            return TRUE;
+        }
+        if(id==IDC_BATCH_PROFILE_RENAME && HIWORD(wp)==BN_CLICKED) {
+            // Inline persistent feedback; invalid names never open another
+            // modal dialog or silently replace an existing saved template.
+            try { rename_route_template(dialog,*state); }
+            catch(const std::exception& error) {
+                const auto hint=L"Profile rename blocked: "+from_utf8(error.what());
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+            }
             return TRUE;
         }
         if(id==IDC_BATCH_PROFILE_DELETE && HIWORD(wp)==BN_CLICKED) {

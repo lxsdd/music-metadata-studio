@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <utility>
 
 namespace djmeta {
 struct NamedRouteProfile {
@@ -149,6 +150,31 @@ inline bool erase_named_route(std::vector<NamedRouteProfile>& profiles,
     if(it==profiles.end()) return false;
     profiles.erase(it);
     return true;
+}
+
+// Rename one exact selected template, preserving order and every unrelated
+// setting. A stale selection or a colliding name never replaces a template.
+// The caller commits the returned catalogue to the native profile once.
+inline std::vector<NamedRouteProfile> plan_named_route_rename(
+    const std::vector<NamedRouteProfile>& profiles,
+    const NamedRouteProfile& selected,std::string_view new_name) {
+    (void)serialize_named_routes(profiles);
+    const auto found=std::find_if(profiles.begin(),profiles.end(),[&](const auto& p) {
+        return route_name_equal(p.name,selected.name);
+    });
+    if(found==profiles.end() || *found!=selected)
+        throw std::invalid_argument("Saved route changed; select it again before renaming.");
+    auto renamed=selected;
+    renamed.name=new_name;
+    if(!named_route_valid(renamed))
+        throw std::invalid_argument("Enter a valid custom route name; built-in names are reserved.");
+    for(auto it=profiles.begin();it!=profiles.end();++it)
+        if(it!=found && route_name_equal(it->name,new_name))
+            throw std::invalid_argument("Route name already exists; choose a different name.");
+    auto result=profiles;
+    result[static_cast<std::size_t>(found-profiles.begin())]=std::move(renamed);
+    (void)serialize_named_routes(result);
+    return result;
 }
 
 inline constexpr std::string_view named_route_transfer_prefix =

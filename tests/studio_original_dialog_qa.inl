@@ -466,6 +466,114 @@ void run_studio_original_dialog_qa(HWND dialog) {
         require(std::wstring(tooltip).find(L"Precision CUE previews")!=std::wstring::npos);
         SendMessageW(filter,CB_SETCURSEL,0,0);
         SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_HISTORY_FILTER,CBN_SELCHANGE),0);
+        // Original HWND name-only template editing in the disposable host
+        // profile. Restore all saved UX settings; never invoke media writers.
+        {
+            struct RestoreProfiles {
+                HWND dialog;
+                PreviewState* state;
+                std::vector<djmeta::NamedRouteProfile> profiles;
+                std::wstring name,root,pattern;
+                std::optional<djmeta::NamedRouteProfile> selected;
+                ~RestoreProfiles() {
+                    store_named_routes(profiles);
+                    rebuild_route_picker(dialog,name);
+                    SetDlgItemTextW(dialog,IDC_BATCH_DESTINATION,root.c_str());
+                    SetDlgItemTextW(dialog,IDC_BATCH_PATTERN,pattern.c_str());
+                    state->selected_route_template=selected;
+                    EnableWindow(GetDlgItem(dialog,IDC_BATCH_PROFILE_RENAME),selected?TRUE:FALSE);
+                }
+            } restore{dialog,state,load_named_routes(),
+                read_control(dialog,IDC_BATCH_PROFILE_PICKER),
+                read_control(dialog,IDC_BATCH_DESTINATION),read_control(dialog,IDC_BATCH_PATTERN),
+                state->selected_route_template};
+            const std::vector<djmeta::NamedRouteProfile> fixtures{
+                {"Synthetic route A",R"(C:\Synthetic\A)","%artist% - %title%"},
+                {"Synthetic route B",R"(C:\Synthetic\B)","%album%/%title%"}};
+            const auto batch_snapshot=[&] {
+                std::vector<std::string> values{state->current_choice.display_name,
+                    state->current_choice.destination_root,state->current_choice.titleformat_expression,
+                    std::to_string(state->preview_history.total_actions()),
+                    std::to_string(state->last_preview_undo.has_value())};
+                for(const auto& entry:state->entries) {
+                    for(const auto& value:{entry.input.profile,entry.input.destination_root,
+                        entry.input.raw_relative_path,entry.input_fingerprint,
+                        entry.route_expression,djmeta::fingerprint(entry.staged)}) values.push_back(value);
+                    values.push_back(std::to_string(static_cast<int>(entry.file_action)));
+                }
+                for(const auto& row:state->review_decisions) for(const auto& decision:row) {
+                    values.push_back(std::to_string(static_cast<int>(decision.action)));
+                    values.push_back(decision.manual_value);
+                }
+                return values;
+            };
+            const auto before_batch=batch_snapshot();
+            store_named_routes(fixtures);
+            rebuild_route_picker(dialog,L"Synthetic route A");
+            TabCtrl_SetCurSel(state->tabs,2);
+            show_preview_page(dialog,*state,false,false);
+            const HWND picker=GetDlgItem(dialog,IDC_BATCH_PROFILE_PICKER);
+            const HWND rename=GetDlgItem(dialog,IDC_BATCH_PROFILE_RENAME);
+            require(rename && IsWindowVisible(rename) && !IsWindowEnabled(rename));
+            const auto choose=[&](int row) {
+                require(SendMessageW(picker,CB_SETCURSEL,row,0)==row);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_PROFILE_PICKER,CBN_SELCHANGE),
+                             reinterpret_cast<LPARAM>(picker));
+            };
+            const auto click=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_PROFILE_RENAME,BN_CLICKED),
+                             reinterpret_cast<LPARAM>(rename));
+            };
+            const auto hint=[&] { return read_control(dialog,IDC_BATCH_HINT); };
+            choose(0); // immutable built-in; a forged disabled click fails inline
+            require(!IsWindowEnabled(rename));
+            click(); require(load_named_routes()==fixtures && hint().find(L"blocked")!=std::wstring::npos);
+            choose(static_cast<int>(legacy_move_route_count));
+            require(IsWindowEnabled(rename) && state->selected_route_template==fixtures[0]);
+            click(); require(load_named_routes()==fixtures && hint().find(L"unchanged")!=std::wstring::npos);
+            for(const auto* name:{L"sInGlEs",L"SYNTHETIC ROUTE B",L""}) {
+                SetWindowTextW(picker,name); click();
+                require(load_named_routes()==fixtures && hint().find(L"blocked")!=std::wstring::npos);
+            }
+            auto revised=fixtures;
+            revised[0].destination_root=R"(C:\Synthetic\Changed)";
+            store_named_routes(revised);
+            SetWindowTextW(picker,L"Synthetic renamed"); click();
+            require(load_named_routes()==revised && hint().find(L"select it again")!=std::wstring::npos);
+            choose(static_cast<int>(legacy_move_route_count));
+            revised[1].titleformat_expression="%title% - unrelated new setting";
+            store_named_routes(revised); // preserve an unrelated later setting
+            SetDlgItemTextW(dialog,IDC_BATCH_DESTINATION,L"D:\\Unsaved batch destination");
+            SetWindowTextW(picker,L"Synthetic Ω renamed"); click();
+            auto expected=revised; expected[0].name="Synthetic Ω renamed";
+            require(load_named_routes()==expected);
+            require(read_control(dialog,IDC_BATCH_PROFILE_PICKER)==L"Synthetic Ω renamed");
+            require(read_control(dialog,IDC_BATCH_DESTINATION)==L"D:\\Unsaved batch destination");
+            require(hint().find(L"current batch unchanged")!=std::wstring::npos);
+            require(batch_snapshot()==before_batch && !IsWindowEnabled(rename));
+            click(); require(load_named_routes()==expected); // no inherited rename target
+            TOOLINFOW help{};
+            wchar_t tooltip[512]{};
+            help.cbSize=sizeof(help); help.hwnd=dialog;
+            help.uId=reinterpret_cast<UINT_PTR>(rename); help.lpszText=tooltip;
+            SendMessageW(state->help_tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&help));
+            require(std::wstring(tooltip).find(L"edit its name")!=std::wstring::npos &&
+                    std::wstring(tooltip).find(L"current batch stay unchanged")!=std::wstring::npos);
+            RECT previous{};
+            require(GetWindowRect(picker,&previous)!=FALSE);
+            LONG action_top=0;
+            for(const int id:{IDC_BATCH_PROFILE_SAVE,IDC_BATCH_PROFILE_RENAME,
+                              IDC_BATCH_PROFILE_DELETE,IDC_BATCH_PROFILE_COPY,IDC_BATCH_PROFILE_PASTE}) {
+                RECT current{}; require(GetWindowRect(GetDlgItem(dialog,id),&current)!=FALSE);
+                require(current.left>=previous.right);
+                if(action_top) require(current.top==action_top);
+                action_top=current.top; previous=current;
+            }
+            TabCtrl_SetCurSel(state->tabs,1); show_preview_page(dialog,*state,true,false);
+            require(!IsWindowVisible(rename));
+            TabCtrl_SetCurSel(state->tabs,3); show_history_page(dialog,*state);
+            require(!IsWindowVisible(rename));
+        }
         TabCtrl_SetCurSel(state->tabs,1);
         show_preview_page(dialog,*state,true,false);
         update_metadata_table(*state);

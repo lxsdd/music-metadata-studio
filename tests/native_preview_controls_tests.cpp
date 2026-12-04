@@ -2137,14 +2137,18 @@ int main() {
           GetDlgItem(dialog, IDC_BATCH_PATTERN) &&
           GetDlgItem(dialog, IDC_BATCH_ROUTE_LABEL) &&
           GetDlgItem(dialog, IDC_BATCH_PROFILE_SAVE) &&
+          GetDlgItem(dialog, IDC_BATCH_PROFILE_RENAME) &&
           GetDlgItem(dialog, IDC_BATCH_PROFILE_DELETE),
-          "named route save/delete are wired to the original Win32 dialog");
-    RECT picker_rect{},save_rect{},delete_rect{};
+          "named route save/rename/delete are wired to the original Win32 dialog");
+    RECT picker_rect{},save_rect{},rename_rect{},delete_rect{};
     GetWindowRect(combo,&picker_rect);
     GetWindowRect(GetDlgItem(dialog,IDC_BATCH_PROFILE_SAVE),&save_rect);
+    GetWindowRect(GetDlgItem(dialog,IDC_BATCH_PROFILE_RENAME),&rename_rect);
     GetWindowRect(GetDlgItem(dialog,IDC_BATCH_PROFILE_DELETE),&delete_rect);
-    check(picker_rect.right<save_rect.left && save_rect.right<delete_rect.left &&
-          picker_rect.top==save_rect.top && save_rect.top==delete_rect.top,
+    check(picker_rect.right<save_rect.left && save_rect.right<rename_rect.left &&
+          rename_rect.right<delete_rect.left &&
+          picker_rect.top==save_rect.top && save_rect.top==rename_rect.top &&
+          rename_rect.top==delete_rect.top,
           "saved-route controls align without overlapping the native picker");
 
     const wchar_t* names[] = {L"Singles", L"Alben", L"Livesets"};
