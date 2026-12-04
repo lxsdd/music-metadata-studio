@@ -89,6 +89,9 @@
 #include <array>
 #ifdef MMS_DIALOG_DISPATCH_QA
 #include <source_location>
+#include <filesystem>
+#include <fstream>
+#include <future>
 #endif
 #include <atomic>
 #include <cstdint>

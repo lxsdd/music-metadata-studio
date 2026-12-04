@@ -603,10 +603,12 @@ void run_studio_original_dialog_qa(HWND dialog) {
         }
         // Original Review HWND -> current proposal IDs -> real Unicode
         // clipboard. The isolated host source stays unchanged; only synthetic
-        // in-memory analysis/decision fixtures are substituted and restored.
+        // analysis/decision fixtures and a separately generated tagged WAV are restored.
         {
             struct RestoreReviewCopy {
                 PreviewState* model;
+                std::vector<PreviewEntry> entries;
+                std::filesystem::path temporary_directory;
                 std::vector<djmeta::AnalysisResult> analyses;
                 std::vector<std::vector<djmeta::ReviewDecision>> decisions;
                 std::vector<djmeta::MetadataDiffRow> rows;
@@ -619,6 +621,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 BYTE keys[256]{};
                 ~RestoreReviewCopy() {
                     SetKeyboardState(keys);
+                    model->entries=std::move(entries);
                     model->analyses=std::move(analyses); model->review_decisions=std::move(decisions);
                     model->metadata_rows=std::move(rows); model->metadata_row_index=std::move(index);
                     model->detail_grid=layout; model->metadata_focus=focus; model->review_group_expanded=expanded;
@@ -627,12 +630,71 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         inventory?3:static_cast<WPARAM>(focus),0);
                     model->focused_track_index=static_cast<std::size_t>(-1);
                     update_metadata_table(*model);
+                    std::error_code cleanup_error;
+                    std::filesystem::remove_all(temporary_directory,cleanup_error);
                 }
-            } restore_review_copy{state,state->analyses,state->review_decisions,state->metadata_rows,
+            } restore_review_copy{state,state->entries,{},state->analyses,state->review_decisions,state->metadata_rows,
                 state->metadata_row_index,state->detail_grid,state->metadata_focus,state->review_group_expanded,
                 state->selected_track_index,state->existing_tags_view};
             require(GetKeyboardState(restore_review_copy.keys)!=FALSE);
-            const auto copy_original_doc=metadata_from_file_info(state->entries.at(0).handle->get_info_ref()->info());
+            // Generate initial fixture bytes; never write tags to a selected host source.
+            const auto copy_directory=std::filesystem::temp_directory_path()/
+                (L"studio-review-receipt-"+std::to_wstring(GetCurrentProcessId())+L"-"+
+                    std::to_wstring(GetTickCount64()));
+            require(std::filesystem::create_directory(copy_directory));
+            restore_review_copy.temporary_directory=copy_directory;
+            const auto copy_path=copy_directory/L"Synthetic-review.wav";
+            std::string copy_wave;
+            const auto copy_append_number=[&](std::uint32_t value,unsigned width) {
+                for(unsigned byte=0;byte<width;++byte) copy_wave.push_back(static_cast<char>((value>>(8*byte))&255u));
+            };
+            copy_wave="RIFF"; copy_append_number(0,4); copy_wave+="WAVEfmt "; copy_append_number(16,4);
+            copy_append_number(1,2); copy_append_number(1,2); copy_append_number(8000,4);
+            copy_append_number(16000,4); copy_append_number(2,2); copy_append_number(16,2);
+            copy_wave+="data"; copy_append_number(16000,4); copy_wave.append(16000,'\0');
+            std::string copy_info="INFO";
+            for(const auto& copy_tag:std::array<std::pair<std::string,std::string>,2>{{
+                {"INAM","Synthetic review title"},{"IART","Synthetic review artist"}}}) {
+                copy_info+=copy_tag.first;
+                const auto copy_length=static_cast<std::uint32_t>(copy_tag.second.size()+1);
+                for(unsigned byte=0;byte<4;++byte) copy_info.push_back(static_cast<char>((copy_length>>(8*byte))&255u));
+                copy_info+=copy_tag.second; copy_info.push_back('\0');
+                if(copy_length%2) copy_info.push_back('\0');
+            }
+            copy_wave+="LIST"; copy_append_number(static_cast<std::uint32_t>(copy_info.size()),4); copy_wave+=copy_info;
+            const auto copy_riff_size=static_cast<std::uint32_t>(copy_wave.size()-8);
+            for(unsigned byte=0;byte<4;++byte) copy_wave[4+byte]=static_cast<char>((copy_riff_size>>(8*byte))&255u);
+            { std::ofstream copy_output(copy_path,std::ios::binary);
+              copy_output.write(copy_wave.data(),static_cast<std::streamsize>(copy_wave.size()));
+              require(copy_output.good()); }
+            const auto copy_path_u8=copy_path.u8string();
+            const std::string copy_raw_path(reinterpret_cast<const char*>(copy_path_u8.data()),copy_path_u8.size());
+            pfc::string8 copy_canonical;
+            filesystem::g_get_canonical_path(copy_raw_path.c_str(),copy_canonical);
+            const std::string copy_url=copy_canonical.c_str();
+            // Cache only original decoder results; finalize actual SDK hints on the UI thread.
+            auto copy_hints=std::async(std::launch::async,[copy_url] {
+                input_info_reader::ptr copy_reader;
+                input_entry::g_open_for_info_read(copy_reader,nullptr,copy_url.c_str(),fb2k::noAbort);
+                auto copy_result=metadb_hint_list::create();
+                copy_result->add_hint_reader(copy_url.c_str(),copy_reader,fb2k::noAbort);
+                return copy_result;
+            }).get();
+            copy_hints->on_done();
+            metadb_handle_ptr copy_handle;
+            metadb::get()->handle_create(copy_handle,make_playable_location(copy_url.c_str(),0));
+            const auto copy_observation=probe_host_file_readonly(copy_url);
+            require(copy_observation.state==HostFileState::ExistingFile);
+            auto& copy_entry=state->entries.at(0);
+            copy_entry.handle=copy_handle;
+            copy_entry.input.source_path=copy_url; copy_entry.input.physical_id=copy_url;
+            copy_entry.observed_physical_key=copy_observation.host_physical_key;
+            copy_entry.observed_source_guard=copy_observation.source_guard;
+            copy_entry.input.source_physical_key=copy_observation.host_physical_key;
+            copy_entry.input.physical_source_qualified=true;
+            const auto copy_original_doc=metadata_from_file_info(copy_handle->get_info_ref()->info());
+            copy_entry.input_fingerprint=djmeta::fingerprint(copy_original_doc);
+            copy_entry.staged=copy_original_doc;
             std::vector<djmeta::Rule> copy_rules;
             for(const auto& copy_field:copy_original_doc.fields) {
                 if(copy_field.values.empty() || (copy_field.name!="TITLE" && copy_field.name!="ARTIST" &&
@@ -731,6 +793,15 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->review_decisions[0][0].action==djmeta::ReviewAction::ManualValue &&
                     state->review_decisions[0][0].manual_value=="Manual Ω value" &&
                     metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
+            input_info_reader::ptr copy_readback;
+            input_entry::g_open_for_info_read(copy_readback,nullptr,copy_url.c_str(),fb2k::noAbort);
+            file_info_impl copy_readback_info;
+            copy_readback->get_info(0,copy_readback_info,fb2k::noAbort);
+            require(metadata_from_file_info(copy_readback_info)==copy_original_doc);
+            copy_readback.release();
+            std::ifstream copy_input(copy_path,std::ios::binary);
+            const std::string copy_after{std::istreambuf_iterator<char>(copy_input),std::istreambuf_iterator<char>()};
+            require(copy_after==copy_wave);
         }
         TabCtrl_SetCurSel(state->tabs,1);
         show_preview_page(dialog,*state,true,false);
