@@ -428,7 +428,32 @@ void native_conflict_diagnostics_are_bounded_and_located() {
 
 } // namespace
 
+void exact_review_release_snapshot() {
+    const auto captured=release("apple","review-id");
+    assert(djmeta::same_precision_cue_release_review(captured,captured));
+    const auto changed=[&](auto mutate) {
+        auto current=captured; mutate(current);
+        assert(!djmeta::same_precision_cue_release_review(captured,current));
+    };
+    changed([](auto& r){r.provider="deezer";});
+    changed([](auto& r){r.provider_release_id+="other";});
+    changed([](auto& r){r.album_title+=" ";});
+    changed([](auto& r){r.album_performer+="other";});
+    changed([](auto& r){r.genre="other";});
+    changed([](auto& r){r.release_date="2026-12-05";});
+    changed([](auto& r){r.tracks[0].disc_number=2;});
+    changed([](auto& r){r.tracks[0].track_number=2;});
+    changed([](auto& r){r.tracks[0].title+="other";});
+    changed([](auto& r){r.tracks[0].performer+="other";});
+    changed([](auto& r){++r.tracks[0].duration_ms;}); // 1ms may round to the same 75fps marker.
+    changed([](auto& r){std::swap(r.tracks[0],r.tracks[1]);});
+    changed([](auto& r){r.tracks.pop_back();});
+    changed([](auto& r){r.provider_release_id.push_back('\0');});
+    assert(djmeta::same_precision_cue_release_review(captured,release("apple","review-id")));
+}
+
 int main() {
+    exact_review_release_snapshot();
     strong_match_and_rounded_reference();
     exact_duplicate_deduplicates_only_same_id();
     sourced_edition_date_review();

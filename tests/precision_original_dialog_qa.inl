@@ -11,8 +11,25 @@ LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
     return DefSubclassProc(window,message,wp,lp);
 }
 
+std::wstring precision_qa_clipboard_text(HWND owner) {
+    if(!OpenClipboard(owner)) throw std::runtime_error("Precision QA clipboard unavailable");
+    struct ClipboardScope {
+        HGLOBAL locked=nullptr;
+        ~ClipboardScope() { if(locked) GlobalUnlock(locked); CloseClipboard(); }
+    } clipboard;
+    const HGLOBAL memory=GetClipboardData(CF_UNICODETEXT);
+    const auto count=memory?GlobalSize(memory)/sizeof(wchar_t):0;
+    const auto* text=memory?static_cast<const wchar_t*>(GlobalLock(memory)):nullptr;
+    if(text) clipboard.locked=memory;
+    if(!text || count==0 || count>1024u*1024u)
+        throw std::runtime_error("Precision QA clipboard text invalid");
+    const auto* end=std::find(text,text+count,L'\0');
+    if(end==text+count) throw std::runtime_error("Precision QA clipboard text unterminated");
+    return std::wstring(text,end);
+}
+
 // Runs in the real foobar SDK process against precision_dialog_proc, without
-// HTTP workers, media fixtures, clipboard access or writer invocation.
+// HTTP workers or productive media writes. Clipboard checks use synthetic CUE text only.
 void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                                   const std::function<std::wstring(bool)>& check_plan,
                                   StudioCuePreviewNotice preview_notice,
@@ -385,13 +402,14 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
         require(std::wstring(cue_hint).find(L"preview stale")!=std::wstring::npos);
         require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
         state->reviewed_preview_ready=true;
+        if(state->release) bind_precision_release_review(*state,*state->release);
         CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
         SendMessageW(dialog,WM_COMMAND,
             MAKEWPARAM(IDC_PRECISION_EDITION_CONFIRMED,BN_CLICKED),0);
         require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
         require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_CUE)));
         GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,cue_hint,256);
-        require(std::wstring(cue_hint)==L"BLOCKED: select a reviewed disc with valid CUE text before copying.");
+        require(std::wstring(cue_hint)==L"BLOCKED: reviewed edition or source evidence changed; preview again.");
         // Dispatch and controls consume the identical fresh decision.
         const auto reviewed_without_export=current_cue_review_decision(*state);
         require(!reviewed_without_export.copy_ready);
@@ -463,8 +481,87 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             history_qa(first_history_sequence,true);
             require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_CHECKED &&
                     IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            // Positive native Copy uses the current exact release, canonical
+            // plan and assigned physical source; no external CUE is created.
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
+            require(precision_qa_clipboard_text(dialog)==from_utf8(history_cues[0]));
+            TOOLINFOW release_copy_help{}; wchar_t release_copy_tip[512]{};
+            release_copy_help.cbSize=sizeof(release_copy_help); release_copy_help.hwnd=dialog;
+            release_copy_help.uId=reinterpret_cast<UINT_PTR>(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE));
+            release_copy_help.lpszText=release_copy_tip;
+            SendMessageW(state->tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&release_copy_help));
+            require(std::wstring(release_copy_tip).find(L"tracklist")!=std::wstring::npos &&
+                    std::wstring(release_copy_tip).find(L"Preview again")!=std::wstring::npos);
+            const std::array<std::function<void()>,4> edition_changes{{
+                [&]{state->release->provider_release_id+="-other";},
+                [&]{++state->release->tracks[0].duration_ms;},
+                [&]{state->release->tracks[0].title+=" other mix";},
+                [&]{state->deezer_reference=history_release; state->deezer_reference->provider="deezer";}
+            }};
+            for(const auto& change:edition_changes) {
+                select_tab(4);
+                const auto changed_sequence=preview_history_report();
+                CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+                update_reviewed_actions(*state);
+                require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                native_copy_audit_text_to_clipboard(dialog,L"Synthetic edition clipboard marker");
+                change(); update_reviewed_actions(*state);
+                require(!state->reviewed_preview_ready && state->history_preview_sequence==0 &&
+                        !state->reviewed_release && state->reviewed_cues.empty() &&
+                        IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                        !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)) &&
+                        !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_CUE)));
+                const auto edition_block=current_cue_review_decision(*state).reason;
+                require(edition_block==L"BLOCKED: reviewed edition or source evidence changed; preview again.");
+                state->release=history_release; state->deezer_reference.reset();
+                update_reviewed_actions(*state);
+                require(!current_cue_review_decision(*state).copy_ready); // changing back is not review
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
+                require(precision_qa_clipboard_text(dialog)==L"Synthetic edition clipboard marker");
+                history_qa(changed_sequence,false);
+            }
+            // History may inspect an unconfirmed current report, but cannot
+            // reopen one whose edition facts changed after preview.
+            select_tab(4);
+            const auto unconfirmed_sequence=preview_history_report();
+            require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+            state->release->album_title+=" changed";
+            history_qa(unconfirmed_sequence,false);
+            require(!state->reviewed_preview_ready && state->history_preview_sequence==0);
+            state->release=history_release;
+            select_tab(4);
+            const auto forged_sequence=preview_history_report();
+            CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+            update_reviewed_actions(*state);
+            native_copy_audit_text_to_clipboard(dialog,L"Synthetic plan clipboard marker");
+            djmeta::PrecisionCueDisc forged_disc;
+            forged_disc.album_title=history_release.album_title;
+            forged_disc.album_performer=history_release.album_performer;
+            forged_disc.audio_file_basename=physical.basename;
+            forged_disc.tracks={{"Different track",history_release.album_performer,60000}};
+            const auto forged_plan=djmeta::make_precision_cue(forged_disc);
+            require(djmeta::plan_precision_cue_external_export(forged_plan,physical.basename).eligible);
+            {
+                auto& forged_request=state->reviewed_exports[0]->request;
+                forged_request.plan=forged_plan;
+                forged_request.reviewed_cue_sha256=djmeta::precision_cue_sha256(forged_plan.external_cue_utf8);
+                state->reviewed_cues[0]=forged_plan.external_cue_utf8;
+            }
+            update_reviewed_actions(*state);
+            require(!state->reviewed_preview_ready && state->history_preview_sequence==0 &&
+                    current_cue_review_decision(*state).reason==
+                        L"BLOCKED: reviewed CUE no longer matches the edition; preview again.");
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
+            require(precision_qa_clipboard_text(dialog)==L"Synthetic plan clipboard marker");
+            history_qa(forged_sequence,false);
+            // Continue the existing parent/source/target regressions from a
+            // freshly rebuilt report, never by resurrecting an old approval.
+            select_tab(4); (void)preview_history_report();
+            CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+            update_reviewed_actions(*state);
+            require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
             file_plan_current=false;
-            history_qa(first_history_sequence,false);
+            history_qa(state->history_preview_sequence,false);
             require(!state->reviewed_preview_ready && state->history_preview_sequence==0 &&
                     IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
             file_plan_current=true;
@@ -767,6 +864,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
         }
         // Restore the synthetic empty-review state expected by later guards.
         state->reviewed_preview_ready=true;
+        if(state->release) bind_precision_release_review(*state,*state->release);
         CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
         // A new sibling CUE after review must invalidate both the visible
         // action and a queued click, even while source identity stays current.
@@ -803,9 +901,16 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             state->reviewed_mapping.push_back(0);
             state->reviewed_cues.push_back(plan.external_cue_utf8);
             djmeta::PrecisionCueRelease release{};
+            release.provider="apple";
+            release.provider_release_id="synthetic-native-review";
+            release.genre=disc.genre; release.release_date=disc.release_date;
+            for(std::size_t native_track=0;native_track<disc.tracks.size();++native_track)
+                release.tracks.push_back({1,static_cast<unsigned>(native_track+1),disc.tracks[native_track].title,
+                    disc.tracks[native_track].performer,disc.tracks[native_track].duration_ms});
             release.album_title=disc.album_title;
             release.album_performer=disc.album_performer;
             state->release=release;
+            bind_precision_release_review(*state,release);
             require(SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_ADDSTRING,0,
                 reinterpret_cast<LPARAM>(L"Disc 1"))>=0);
             require(SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_SETCURSEL,0,0)==0);
@@ -823,9 +928,16 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             update_reviewed_actions(*state);
             GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,cue_hint,256);
             require(std::wstring(cue_hint) ==
-                L"BLOCKED: select a reviewed disc with valid CUE text before copying.");
+                L"BLOCKED: reviewed edition or source evidence changed; preview again.");
             require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
             state->release = saved_release;
+            // Restoring a pointer is not a new review. Rebuild only this
+            // explicitly synthetic fixture to continue the remaining guards.
+            require(!state->reviewed_preview_ready);
+            state->reviewed_exports={reviewed}; state->reviewed_cues={plan.external_cue_utf8};
+            state->reviewed_preview_ready=true;
+            bind_precision_release_review(*state,*state->release);
+            CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
             update_reviewed_actions(*state);
             require(current_cue_review_decision(*state).copy_ready);
             require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
@@ -847,6 +959,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             state->reviewed_exports.push_back(reviewed);
             state->reviewed_cues.push_back(plan.external_cue_utf8);
             state->reviewed_preview_ready = true;
+            if(state->release) bind_precision_release_review(*state,*state->release);
             CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
             update_reviewed_actions(*state);
             require(current_cue_review_decision(*state).copy_ready);
@@ -908,6 +1021,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             state->reviewed_exports.push_back(reviewed);
             state->reviewed_cues.push_back(plan.external_cue_utf8);
             state->reviewed_preview_ready = true;
+            if(state->release) bind_precision_release_review(*state,*state->release);
             CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
             update_reviewed_actions(*state);
             require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
@@ -942,6 +1056,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             state->reviewed_exports.push_back(reviewed);
             state->reviewed_cues.push_back(plan.external_cue_utf8);
             state->reviewed_preview_ready = true;
+            if(state->release) bind_precision_release_review(*state,*state->release);
             CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
             update_reviewed_actions(*state);
             require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
@@ -963,6 +1078,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             state->reviewed_exports.push_back(reviewed);
             state->reviewed_cues.push_back(plan.external_cue_utf8);
             state->reviewed_preview_ready = true;
+            if(state->release) bind_precision_release_review(*state,*state->release);
             CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
             update_reviewed_actions(*state);
             require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
@@ -986,6 +1102,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             // fresh read-only paint against the same now-existing target.
             state->reviewed_exports.push_back(reviewed);
             state->reviewed_preview_ready=true;
+        if(state->release) bind_precision_release_review(*state,*state->release);
             CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
             update_reviewed_actions(*state);
             GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,cue_hint,256);
@@ -999,6 +1116,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             state->release.reset();
             SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_RESETCONTENT,0,0);
             state->reviewed_preview_ready=true;
+        if(state->release) bind_precision_release_review(*state,*state->release);
             CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
         }
         // An unexpected non-standard SDK exception must not escape the
@@ -1016,6 +1134,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
         require(!state->reviewed_preview_ready);
         state->studio_review_check=normal_review;
         state->reviewed_preview_ready=true;
+        if(state->release) bind_precision_release_review(*state,*state->release);
         CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
         update_reviewed_actions(*state);
         require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));

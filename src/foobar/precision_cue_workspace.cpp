@@ -166,6 +166,9 @@ struct Workspace {
     StudioCuePreviewNotice studio_preview_notice;
     std::size_t history_preview_sequence=0; // Current report only; never restores consent.
     bool reviewed_preview_ready = false;
+    std::optional<djmeta::PrecisionCueRelease> reviewed_release;
+    std::optional<djmeta::PrecisionCueRelease> reviewed_reference;
+    std::wstring retired_review_reason;
     djmeta::PrecisionCueRequestRevision input_revision;
 };
 Workspace* g_pending_workspace = nullptr; // Only main thread, owned until WM_INITDIALOG.
@@ -257,7 +260,7 @@ void install_precision_tooltips(Workspace& state) noexcept {
         {IDC_PRECISION_PREVIEW_ASSIGNED, L"Review every physical MP3-to-disc assignment before export."},
         {IDC_PRECISION_CLEAR_DISC, L"Remove only the selected disc-to-MP3 assignment in memory, so that MP3 can be reassigned. Discard the CUE preview and edition confirmation; other assignments and source files stay unchanged. Choose an assigned disc first."},
         {IDC_PRECISION_EDITION_CONFIRMED, L"Confirm the exact mixed edition; not permission to overwrite audio or tags."},
-        {IDC_PRECISION_COPY_CUE, L"Copy reviewed CUE text to the clipboard; this never creates a file."},
+        {IDC_PRECISION_COPY_CUE, L"Copy only the current reviewed edition, tracklist and disc mapping. Changed facts require Preview again. Clipboard only; this never creates a file."},
         {IDCANCEL, L"Return to Find in Studio. CUE input and review remain available in the Precision CUE tab; Escape cancels a pending lookup first."},
         {IDC_PRECISION_SAVE_CUE, L"External CUE publication is locked pending separate owner release and host qualification. Copy reviewed text instead."},
         {IDC_PRECISION_SAVE_ALL_CUES, L"External CUE batch publication is locked pending separate owner release and host qualification."}
@@ -487,6 +490,8 @@ void invalidate_cue_copy(Workspace& state) {
     state.reviewed_cues.clear();
     state.reviewed_exports.clear();
     state.reviewed_preview_ready = false;
+    state.reviewed_release.reset(); state.reviewed_reference.reset();
+    state.retired_review_reason.clear();
     // Consent is bound to the exact reviewed edition and disc mapping.
     // Any invalidation requires a NEW deliberate checkbox action, even if
     // a subsequent preview happens to look similar to the previous one.
@@ -494,6 +499,62 @@ void invalidate_cue_copy(Workspace& state) {
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_COPY_CUE), FALSE);
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_SAVE_CUE), FALSE);
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_SAVE_ALL_CUES), FALSE);
+}
+
+void bind_precision_release_review(Workspace& state,const djmeta::PrecisionCueRelease& release) {
+    state.reviewed_release=release;
+    state.reviewed_reference=state.deezer_reference;
+    state.retired_review_reason.clear();
+}
+
+void retire_precision_release_review(Workspace& state,const wchar_t* reason) {
+    invalidate_cue_copy(state);
+    state.retired_review_reason=reason;
+}
+
+bool precision_release_review_current(Workspace& state) {
+    const bool reference_current=state.reviewed_reference.has_value()==state.deezer_reference.has_value() &&
+        (!state.reviewed_reference || djmeta::same_precision_cue_release_review(
+            *state.reviewed_reference,*state.deezer_reference));
+    if(!state.release || !state.reviewed_release || !reference_current ||
+       !djmeta::same_precision_cue_release_review(*state.reviewed_release,*state.release)) {
+        retire_precision_release_review(state,
+            L"BLOCKED: reviewed edition or source evidence changed; preview again.");
+        return false;
+    }
+    return true;
+}
+
+const wchar_t* precision_review_mapping_blocker(const Workspace& state) {
+    if(state.reviewed_exports.size()!=state.reviewed_mapping.size())
+        return L"BLOCKED: reviewed disc mapping changed; review again.";
+    std::vector<bool> mapped_files(state.files.size(),false);
+    for(std::size_t disc=0;disc<state.reviewed_exports.size();++disc) {
+        const auto file=state.reviewed_mapping[disc];
+        if(file>=state.files.size() || mapped_files[file] ||
+           (state.reviewed_exports[disc] &&
+            (state.reviewed_exports[disc]->request.mp3_basename!=state.files[file].basename ||
+             state.reviewed_exports[disc]->request.physical_mp3_absolute_path!=state.files[file].physical_absolute_path ||
+             state.reviewed_exports[disc]->request.qualified_sibling_directory!=state.files[file].physical_absolute_path.parent_path())))
+            return L"BLOCKED: reviewed disc mapping changed; review again.";
+        mapped_files[file]=true;
+    }
+    return nullptr;
+}
+
+bool precision_reviewed_disc_plans_current(Workspace& state) {
+    bool current=state.release.has_value();
+    try {
+        if(current) for(std::size_t disc=0;disc<state.reviewed_exports.size();++disc)
+            if(state.reviewed_exports[disc] && djmeta::validate_precision_cue_selected_disc(
+                    *state.reviewed_exports[disc],*state.release,disc)) { current=false; break; }
+    } catch(...) { current=false; }
+    if(!current) {
+        retire_precision_release_review(state,
+            L"BLOCKED: reviewed CUE no longer matches the edition; preview again.");
+        return false;
+    }
+    return true;
 }
 
 // One read-only CUE review decision drives the original child HWND and is
@@ -514,7 +575,10 @@ CueReviewDecision current_cue_review_decision(Workspace& state) {
         const auto blocker = state.studio_review_check();
         if (!blocker.empty()) return {false, false, false, blocker};
         if (!state.reviewed_preview_ready)
-            return {false, false, false, L"BLOCKED: CUE preview stale or missing; review again."};
+            return {false, false, false, state.retired_review_reason.empty()
+                ?L"BLOCKED: CUE preview stale or missing; review again.":state.retired_review_reason};
+        if(!precision_release_review_current(state))
+            return {false,false,false,state.retired_review_reason};
         if (IsDlgButtonChecked(state.dialog, IDC_PRECISION_EDITION_CONFIRMED) != BST_CHECKED)
             return {false, false, false, L"BLOCKED: confirm the reviewed edition and disc mapping."};
         for (const auto& file : state.files) {
@@ -543,25 +607,10 @@ CueReviewDecision current_cue_review_decision(Workspace& state) {
         // throws a non-std exception during source or target revalidation.
         return {false, false, false, L"BLOCKED: physical selection or review evidence unavailable."};
     }
-    // A reviewed CUE is tied to the assigned physical MP3, not merely to
-    // a disc index and a matching cached text. Reject stale/reordered maps.
-    if (state.reviewed_exports.size() != state.reviewed_mapping.size())
-        return {false, false, false, L"BLOCKED: reviewed disc mapping changed; review again."};
-    // Each disc must retain a distinct physical MP3. A duplicated index can
-    // otherwise make two reviewed discs appear current against one source.
-    std::vector<bool> mapped_files(state.files.size(), false);
-    for (std::size_t disc = 0; disc < state.reviewed_exports.size(); ++disc) {
-        const auto file_index = state.reviewed_mapping[disc];
-        if (file_index >= state.files.size() || mapped_files[file_index] ||
-            (state.reviewed_exports[disc] &&
-             (state.reviewed_exports[disc]->request.mp3_basename != state.files[file_index].basename ||
-              state.reviewed_exports[disc]->request.physical_mp3_absolute_path !=
-                  state.files[file_index].physical_absolute_path ||
-              state.reviewed_exports[disc]->request.qualified_sibling_directory !=
-                  state.files[file_index].physical_absolute_path.parent_path())))
-            return {false, false, false, L"BLOCKED: reviewed disc mapping changed; review again."};
-        mapped_files[file_index] = true;
-    }
+    if(const auto* blocker=precision_review_mapping_blocker(state))
+        return {false,false,false,blocker};
+    if(!precision_reviewed_disc_plans_current(state))
+        return {false,false,false,state.retired_review_reason};
     const auto chosen = SendDlgItemMessageW(state.dialog, IDC_PRECISION_DISC_PICKER,
                                             CB_GETCURSEL, 0, 0);
     const bool selected = chosen != CB_ERR &&
@@ -983,6 +1032,7 @@ void show_candidate(Workspace& state, const djmeta::PrecisionCueRelease& release
     if (reviewed) {
         state.reviewed_cues = std::move(validated_cues);
         state.reviewed_exports = std::move(reviewed_exports);
+        bind_precision_release_review(state,release);
         state.reviewed_preview_ready = true;
         update_reviewed_actions(state);
         // A History row records this explicit read-only preview, never
@@ -1177,6 +1227,7 @@ void copy_reviewed_disc_cue(Workspace& state) {
     const auto decision = current_cue_review_decision(state);
     if (!decision.copy_ready) {
         invalidate_cue_copy(state);
+        state.retired_review_reason=decision.reason;
         SetDlgItemTextW(state.dialog, IDC_PRECISION_SOURCE_HINT, decision.reason.c_str());
         throw std::invalid_argument(to_utf8(decision.reason));
     }
@@ -2090,6 +2141,14 @@ HWND studio_precision_cue_history_view(HWND studio,std::size_t sequence) noexcep
     try {
         if(!state->studio_review_check || !state->studio_review_check().empty())
             throw std::invalid_argument("Studio review changed");
+        if(!precision_release_review_current(*state)) {
+            update_reviewed_actions(*state); return nullptr;
+        }
+        if(precision_review_mapping_blocker(*state))
+            throw std::invalid_argument("Reviewed mapping changed");
+        if(!precision_reviewed_disc_plans_current(*state)) {
+            update_reviewed_actions(*state); return nullptr;
+        }
         for(const auto& file:state->files)
             if(!djmeta::precision_cue_external_detail::physical_source_unchanged(
                 file.snapshot,file.physical_absolute_path,

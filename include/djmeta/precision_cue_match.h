@@ -31,6 +31,23 @@ struct PrecisionCueRelease {
     std::string release_date; // YYYY-MM-DD; never a physical tag write.
 };
 
+// Exact review freshness, deliberately distinct from catalog matching.
+// Even case-only or sub-frame duration changes require a fresh human review.
+inline bool same_precision_cue_release_review(
+    const PrecisionCueRelease& a,const PrecisionCueRelease& b) noexcept {
+    if(a.provider!=b.provider || a.provider_release_id!=b.provider_release_id ||
+       a.album_title!=b.album_title || a.album_performer!=b.album_performer ||
+       a.genre!=b.genre || a.release_date!=b.release_date || a.tracks.size()!=b.tracks.size())
+        return false;
+    for(std::size_t n=0;n<a.tracks.size();++n) {
+        const auto& x=a.tracks[n]; const auto& y=b.tracks[n];
+        if(x.disc_number!=y.disc_number || x.track_number!=y.track_number ||
+           x.title!=y.title || x.performer!=y.performer || x.duration_ms!=y.duration_ms)
+            return false;
+    }
+    return true;
+}
+
 enum class PrecisionCueMatchState {
     Selected,    // Exactly one unambiguous strong candidate; preview only.
     Review,      // Plausible but incomplete/conflicting evidence.
