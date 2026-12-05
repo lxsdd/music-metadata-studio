@@ -7,6 +7,19 @@
 #include <algorithm>
 
 namespace djmeta {
+inline std::string correction_rule_draft_id(std::string_view field,
+    std::string_view original,std::string_view replacement) {
+    // Own the complete vector through fingerprinting, including in optimized
+    // GCC builds; no nested initializer-list temporary crosses this boundary.
+    MetadataField identity_field;
+    identity_field.name=field;
+    identity_field.values.emplace_back(original);
+    identity_field.values.emplace_back(replacement);
+    MetadataDocument identity;
+    identity.fields.push_back(std::move(identity_field));
+    return "user.correction."+fingerprint(identity);
+}
+
 inline Rule draft_rule_from_correction(const MetadataDocument& original,
     const AnalysisResult& analysis,const std::vector<ReviewDecision>& decisions,
     std::size_t proposal_index,const std::vector<Rule>& active_rules) {
@@ -24,7 +37,7 @@ inline Rule draft_rule_from_correction(const MetadataDocument& original,
         throw std::invalid_argument("A rule draft needs one changed scalar value; duplicate, multivalue and protected fields are excluded.");
     Rule rule;
     // Length-prefixed fingerprinting distinguishes field/value boundaries.
-    rule.id="user.correction."+fingerprint(MetadataDocument{{{proposal.field,{proposal.original_value,value}}}});
+    rule.id=correction_rule_draft_id(proposal.field,proposal.original_value,value);
     rule.enabled=false;
     for(const auto& active:active_rules) {
         if(active.id==rule.id) throw std::invalid_argument("This correction rule ID already exists; edit the existing rule instead.");
@@ -51,10 +64,11 @@ inline void require_detached_correction_rule(const Rule& draft) {
        !valid_manual_review_value(draft.match_value) || !valid_manual_review_value(draft.replacement) ||
        draft.match_value==draft.replacement)
         throw std::invalid_argument("Invalid detached correction rule draft.");
+    const auto expected_id=correction_rule_draft_id(draft.fields[0],draft.match_value,draft.replacement);
     if(draft.priority<0 || draft.source_kind!="user_correction" ||
        draft.rationale.size()>512 || !valid_manual_review_value(draft.rationale) ||
        draft.source_reference.size()>512 || !valid_manual_review_value(draft.source_reference) ||
-       draft.id!="user.correction."+fingerprint(MetadataDocument{{{draft.fields[0],{draft.match_value,draft.replacement}}}}))
+       draft.id!=expected_id)
         throw std::invalid_argument("Correction draft identity or provenance is invalid.");
 }
 
