@@ -970,6 +970,96 @@ void run_studio_original_dialog_qa(HWND dialog) {
             state->review_decisions[0]=pending_original_decisions;
             state->entries[0].staged=pending_original_staged;
             update_metadata_table(*state);
+            // Original inventory HWND: sort/selection is bound to the SDK field
+            // vector and never to proposal indices or flattened display values.
+            const auto inventory_field_count=copy_original_doc.fields.size();
+            require(inventory_field_count>=2 && inventory_field_count<=128);
+            SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_SETCURSEL,3,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_FILTER,CBN_SELCHANGE),0);
+            require(state->existing_tags_view && state->existing_tag_document==copy_original_doc &&
+                    state->existing_tag_view_order.size()==inventory_field_count &&
+                    ListView_GetItemCount(state->metadata_list)==static_cast<int>(inventory_field_count));
+            state->detail_grid.sort_column=0;
+            update_metadata_table(*state);
+            const auto inventory_order_before=state->existing_tag_view_order;
+            const auto inventory_field=inventory_order_before[0];
+            ListView_SetItemState(state->metadata_list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+            const auto inventory_expected=capture_original_tag_receipt(*state);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeOriginalTagCopyCommand,0),0);
+            require(from_utf8(read_manual_clipboard_text(dialog))==inventory_expected &&
+                    inventory_expected.find(L"Original field #"+std::to_wstring(inventory_field+1))!=std::wstring::npos &&
+                    inventory_expected.find(L"Manual Ω")==std::wstring::npos);
+            NMLISTVIEW inventory_sort{};
+            inventory_sort.hdr={state->metadata_list,IDC_METADATA_LIST,LVN_COLUMNCLICK}; inventory_sort.iSubItem=0;
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&inventory_sort));
+            require(state->existing_tag_view_order!=inventory_order_before);
+            const auto inventory_selected=ListView_GetNextItem(state->metadata_list,-1,LVNI_SELECTED);
+            require(inventory_selected>=0 && state->existing_tag_view_order[static_cast<std::size_t>(inventory_selected)]==inventory_field);
+            require(metadata_cell_text(*state,static_cast<std::size_t>(inventory_selected),0)==
+                    from_utf8(copy_original_doc.fields[inventory_field].name));
+            copy_keys[VK_SHIFT]=0; require(SetKeyboardState(copy_keys)!=FALSE);
+            copy_key.wVKey='C';
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
+            require(from_utf8(read_manual_clipboard_text(dialog))==inventory_expected);
+            wchar_t inventory_tip[2048]{};
+            NMLVGETINFOTIPW inventory_help{};
+            inventory_help.hdr={state->metadata_list,IDC_METADATA_LIST,LVN_GETINFOTIPW};
+            inventory_help.iItem=inventory_selected; inventory_help.pszText=inventory_tip; inventory_help.cchTextMax=2048;
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&inventory_help));
+            require(std::wstring(inventory_tip).find(L"Ctrl+C")!=std::wstring::npos &&
+                    std::wstring(inventory_tip).find(from_utf8(copy_original_doc.fields[inventory_field].name))==0);
+            copy_key.wVKey='A';
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
+            require(ListView_GetSelectedCount(state->metadata_list)==static_cast<int>(inventory_field_count));
+            const auto inventory_all=capture_original_tag_receipt(*state);
+            copy_key.wVKey='C';
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
+            require(from_utf8(read_manual_clipboard_text(dialog))==inventory_all &&
+                    inventory_all.find(L"Original field #1")!=std::wstring::npos &&
+                    inventory_all.find(L"Original field #2")!=std::wstring::npos);
+            inventory_sort.iSubItem=1;
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&inventory_sort));
+            require(ListView_GetSelectedCount(state->metadata_list)==static_cast<int>(inventory_field_count));
+            const HMENU inventory_menu=create_original_tag_inventory_menu(true,true);
+            require(inventory_menu && GetMenuItemCount(inventory_menu)==2 &&
+                    GetMenuItemID(inventory_menu,0)==kNativeOriginalTagCopyCommand &&
+                    GetMenuItemID(inventory_menu,1)==kNativeOriginalTagSelectCommand);
+            DestroyMenu(inventory_menu);
+            const HMENU inventory_disabled=create_original_tag_inventory_menu(false,false);
+            require(inventory_disabled && (GetMenuState(inventory_disabled,0,MF_BYPOSITION)&MF_GRAYED)!=0 &&
+                    (GetMenuState(inventory_disabled,1,MF_BYPOSITION)&MF_GRAYED)!=0);
+            DestroyMenu(inventory_disabled);
+            const auto inventory_blocked=[&] {
+                native_copy_audit_text_to_clipboard(dialog,L"Synthetic original tag marker");
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeOriginalTagCopyCommand,0),0);
+                require(read_manual_clipboard_text(dialog)=="Synthetic original tag marker");
+                require(read_control(dialog,IDC_BATCH_HINT).find(L"Original tag action blocked:")==0);
+            };
+            state->stale=true; inventory_blocked(); state->stale=false;
+            const auto inventory_saved_id=state->existing_tag_view_order[0];
+            state->existing_tag_view_order[0]=copy_original_doc.fields.size();
+            inventory_blocked(); state->existing_tag_view_order[0]=inventory_saved_id;
+            state->existing_tag_view_order[0]=state->existing_tag_view_order[1];
+            inventory_blocked(); state->existing_tag_view_order[0]=inventory_saved_id;
+            const auto inventory_saved_label=state->existing_tag_rows[0].second;
+            state->existing_tag_rows[0].second+=L"stale display";
+            inventory_blocked(); state->existing_tag_rows[0].second=inventory_saved_label;
+            state->existing_tag_source=state->entries.size(); inventory_blocked(); state->existing_tag_source=0;
+            TabCtrl_SetCurSel(state->tabs,0); inventory_blocked(); TabCtrl_SetCurSel(state->tabs,1);
+            ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED);
+            inventory_blocked();
+            copy_keys[VK_SHIFT]=0x80; require(SetKeyboardState(copy_keys)!=FALSE);
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
+            require(read_manual_clipboard_text(dialog)=="Synthetic original tag marker");
+            copy_keys[VK_SHIFT]=0; require(SetKeyboardState(copy_keys)!=FALSE);
+            // Switching back cannot turn an inventory row selection into a
+            // normalizer proposal choice at the same virtual row number.
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeOriginalTagSelectCommand,0),0);
+            require(ListView_GetSelectedCount(state->metadata_list)==static_cast<int>(inventory_field_count));
+            SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_SETCURSEL,2,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_FILTER,CBN_SELCHANGE),0);
+            require(!state->existing_tags_view && ListView_GetSelectedCount(state->metadata_list)==0 &&
+                    state->existing_tag_source==static_cast<std::size_t>(-1));
             require(state->analyses[0].proposals==copy_proposals_before &&
                     state->review_decisions[0][0].action==djmeta::ReviewAction::ManualValue &&
                     state->review_decisions[0][0].manual_value=="Manual Ω value" &&

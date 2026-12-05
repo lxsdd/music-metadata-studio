@@ -18,6 +18,7 @@
 #include "native_route_postimage.h"
 #include "field_evidence_receipt.h"
 #include "normalization_review_receipt.h"
+#include "original_tag_receipt.h"
 #include "session_preview_history.h"
 #include "review_grid_controls.h"
 #include "metadata_adapter.h"
@@ -354,6 +355,9 @@ struct PreviewState {
     bool native_grid_candidate_mode = false; // still tracks layout on File locations
     bool existing_tags_view = false; // raw captured physical tags, never proposals
     std::vector<std::pair<std::wstring,std::wstring>> existing_tag_rows;
+    djmeta::MetadataDocument existing_tag_document;
+    std::vector<std::size_t> existing_tag_view_order;
+    std::size_t existing_tag_source=static_cast<std::size_t>(-1);
     std::size_t selected_track_index = 0;
     std::size_t focused_track_index = (std::numeric_limits<std::size_t>::max)();
     djmeta::MetadataFocus metadata_focus = djmeta::MetadataFocus::Music;
@@ -1920,6 +1924,16 @@ const wchar_t* local_review_group_name(int group) noexcept {
     }
 }
 
+std::optional<std::size_t> original_tag_field_at(const PreviewState& state,std::size_t visible) {
+    if(!state.existing_tags_view || state.show_candidate ||
+       state.existing_tag_source!=state.selected_track_index ||
+       visible>=state.existing_tag_view_order.size()) return std::nullopt;
+    const auto field=state.existing_tag_view_order[visible];
+    if(field>=state.existing_tag_rows.size() || field>=state.existing_tag_document.fields.size())
+        return std::nullopt;
+    return field;
+}
+
 std::wstring metadata_cell_text(PreviewState& state,
                                 std::size_t row, int column) {
     if (state.show_candidate) {
@@ -1930,9 +1944,10 @@ std::wstring metadata_cell_text(PreviewState& state,
         return candidate_cell_text(state.candidate_rows[candidate_index], column);
     }
     if (state.existing_tags_view) {
-        if (row >= state.existing_tag_rows.size()) return {};
-        if (column==0) return state.existing_tag_rows[row].first;
-        if (column==1) return state.existing_tag_rows[row].second;
+        const auto field=original_tag_field_at(state,row);
+        if(!field) return {};
+        if (column==0) return state.existing_tag_rows[*field].first;
+        if (column==1) return state.existing_tag_rows[*field].second;
         if (column==3) return L"Original file";
         if (column==4) return L"Read-only";
         return {};
@@ -2510,6 +2525,8 @@ void update_local_review_hint(PreviewState& state) {
 }
 
 void update_metadata_table(PreviewState& state) {
+    if(!state.existing_tags_view || state.show_candidate)
+        state.existing_tag_source=static_cast<std::size_t>(-1);
     if (state.show_candidate) {
         update_online_field_preview_controls(state);
         // Candidate counts describe result identities, not field-change rows.
@@ -2680,29 +2697,59 @@ void update_metadata_table(PreviewState& state) {
     }
     // A separate inventory mode is not a proposal and can never be accepted.
     if (state.existing_tags_view) {
-        state.existing_tag_rows.clear();
-        if (state.selected_track_index < state.entries.size()) {
+        std::vector<std::size_t> selected_fields;
+        std::optional<std::size_t> focused_field;
+        if(state.existing_tag_source==state.selected_track_index) {
+            selected_fields=selected_native_view_ids(state.metadata_list,state.existing_tag_view_order);
+            const int focused=ListView_GetNextItem(state.metadata_list,-1,LVNI_FOCUSED);
+            if(focused>=0) focused_field=original_tag_field_at(state,static_cast<std::size_t>(focused));
+        }
+        djmeta::MetadataDocument document;
+        bool qualified=false;
+        if(state.selected_track_index<state.entries.size()) {
             const auto& entry=state.entries[state.selected_track_index];
             verify_snapshot(entry);
-            if (entry.input.physical_source_qualified &&
-                entry.handle->get_subsong_index()==0) {
-                const auto current=entry.handle->get_info_ref();
-                const auto doc=metadata_from_file_info(current->info());
-                if (doc.fields.size()>10000)
-                    throw std::runtime_error("Physical metadata inventory too large.");
-                for (const auto& field:doc.fields) {
-                    state.existing_tag_rows.emplace_back(
-                        from_utf8(field.name),show_field_values(field.values));
-                }
+            if(entry.input.physical_source_qualified && entry.handle->get_subsong_index()==0) {
+                document=metadata_from_file_info(entry.handle->get_info_ref()->info());
+                if(document.fields.size()>10000 || djmeta::fingerprint(document)!=entry.input_fingerprint)
+                    throw std::runtime_error("Original tag inventory changed or exceeds its display limit.");
+                qualified=true;
             }
         }
-        ListView_SetItemCountEx(state.metadata_list,
-            static_cast<int>(state.existing_tag_rows.size()),
+        std::vector<std::pair<std::wstring,std::wstring>> labels;
+        std::vector<djmeta::MetadataDiffRow> sort_rows;
+        labels.reserve(document.fields.size()); sort_rows.reserve(document.fields.size());
+        for(std::size_t field=0;field<document.fields.size();++field) {
+            const auto& original=document.fields[field];
+            labels.emplace_back(from_utf8(original.name),show_field_values(original.values));
+            djmeta::MetadataDiffRow sort_row;
+            sort_row.field=original.name; sort_row.original=to_utf8(labels.back().second);
+            sort_rows.push_back(std::move(sort_row));
+        }
+        const auto order=djmeta::sort_metadata_diff_rows(sort_rows,{},
+            state.detail_grid.sort_column==0?1:state.detail_grid.sort_column==1?2:-1,
+            state.detail_grid.sort_descending);
+        state.existing_tag_document=std::move(document);
+        state.existing_tag_rows=std::move(labels); state.existing_tag_view_order=order;
+        // Inventory field ordinals can never be reused as normalization proposal IDs.
+        state.focused_track_index=static_cast<std::size_t>(-1);
+        state.existing_tag_source=qualified?state.selected_track_index:static_cast<std::size_t>(-1);
+        ListView_SetItemCountEx(state.metadata_list,static_cast<int>(order.size()),
             LVSICF_NOINVALIDATEALL|LVSICF_NOSCROLL);
+        ListView_SetItemState(state.metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+        const std::set<std::size_t> selected_set(selected_fields.begin(),selected_fields.end());
+        const bool all_selected=!order.empty() && selected_set.size()==order.size();
+        if(all_selected) ListView_SetItemState(state.metadata_list,-1,LVIS_SELECTED,LVIS_SELECTED);
+        for(std::size_t visible=0;visible<order.size();++visible) {
+            if(!all_selected && selected_set.contains(order[visible]))
+                ListView_SetItemState(state.metadata_list,static_cast<int>(visible),LVIS_SELECTED,LVIS_SELECTED);
+            if(focused_field && order[visible]==*focused_field)
+                ListView_SetItemState(state.metadata_list,static_cast<int>(visible),LVIS_FOCUSED,LVIS_FOCUSED);
+        }
         set_joint_preview_hint(state,
-            L"All original physical tag fields and multivalues are displayed. "
-            L"Unchanged tags are included; the inventory is read-only. "
-            L"Virtual CUE subtracks are intentionally excluded.");
+            L"Original physical textual tags; sort by Field or Original. Ctrl+A selects all displayed fields; "
+            L"Ctrl+C or right-click copies original field numbers and separate ordered values. "
+            L"Read-only; virtual CUE subtracks are excluded. Pending-only does not filter this inventory.");
         InvalidateRect(state.metadata_list,nullptr,FALSE);
         return;
     }
@@ -5877,6 +5924,8 @@ void show_workspace_help(HWND dialog) {
         L"2. Review proposals\n"
         L"See the separate normalization suggestions generated by the local "
         L"rule engine. Accept, Reject and Use value only change the preview. "
+        L"Choose All original tags to inspect unchanged physical textual tags. Sort Field or Original; "
+        L"Ctrl+A and Ctrl+C select/copy originals with their ordered values and field numbers, without review decisions. "
         L"Use Ctrl+A or Select visible proposals to select this track's visible values; "
         L"group headers and collapsed values are excluded. "
         L"Right-click Show pending proposals only to hide decided fields without changing the full preview or track/batch action scopes. "
@@ -7592,6 +7641,92 @@ void change_online_field_preview(PreviewState& state,int action) {
     SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,notice.c_str());
 }
 
+const djmeta::MetadataDocument& current_original_tag_inventory(const PreviewState& state) {
+    const auto source=state.selected_track_index;
+    if(!state.tabs || TabCtrl_GetCurSel(state.tabs)!=1 || !state.show_metadata || state.show_candidate ||
+       !state.existing_tags_view || state.stale || state.refreshing || state.checking_snapshot ||
+       state.musicbrainz_request || state.discogs_request || state.beatport_public_request ||
+       source>=state.entries.size() || state.existing_tag_source!=source || !state.metadata_list ||
+       state.existing_tag_document.fields.size()>10000 ||
+       state.existing_tag_document.fields.size()!=state.existing_tag_view_order.size() ||
+       state.existing_tag_rows.size()!=state.existing_tag_view_order.size() ||
+       ListView_GetItemCount(state.metadata_list)!=static_cast<int>(state.existing_tag_view_order.size()))
+        throw std::invalid_argument("Choose a current original physical tag inventory first.");
+    const auto& entry=state.entries[source];
+    if(!entry.handle || !entry.input.physical_source_qualified || entry.handle->get_subsong_index()!=0 ||
+       is_external_cue_locator(entry.input.source_path) || entry.observed_physical_key.empty() ||
+       entry.observed_source_guard.empty() ||
+       djmeta::fingerprint(state.existing_tag_document)!=entry.input_fingerprint ||
+       djmeta::fingerprint(metadata_from_file_info(entry.handle->get_info_ref()->info()))!=entry.input_fingerprint)
+        throw std::invalid_argument("Original physical tag source is stale or unqualified.");
+    std::set<std::size_t> seen;
+    for(std::size_t visible=0;visible<state.existing_tag_view_order.size();++visible) {
+        const auto field=original_tag_field_at(state,visible);
+        if(!field || !seen.insert(*field).second)
+            throw std::invalid_argument("Original tag row identities changed.");
+        const auto& original=state.existing_tag_document.fields[*field];
+        const auto& label=state.existing_tag_rows[*field];
+        if(label.first!=from_utf8(original.name) || label.second!=show_field_values(original.values))
+            throw std::invalid_argument("Original tag display differs from its source.");
+    }
+    return state.existing_tag_document;
+}
+
+std::wstring capture_original_tag_receipt(const PreviewState& state) {
+    const auto& document=current_original_tag_inventory(state);
+    const int count=ListView_GetSelectedCount(state.metadata_list);
+    if(count<1 || count>128) throw std::invalid_argument("Select 1-128 original tag fields to copy.");
+    std::vector<NativeOriginalTagReceiptRow> rows;
+    int selected=-1;
+    while((selected=ListView_GetNextItem(state.metadata_list,selected,LVNI_SELECTED))>=0) {
+        const auto field=original_tag_field_at(state,static_cast<std::size_t>(selected));
+        if(!field) throw std::invalid_argument("Selected original tag identity changed.");
+        NativeOriginalTagReceiptRow row;
+        row.field_index=*field; row.field=from_utf8(document.fields[*field].name);
+        for(const auto& value:document.fields[*field].values) row.values.push_back(from_utf8(value));
+        rows.push_back(std::move(row));
+    }
+    if(rows.size()!=static_cast<std::size_t>(count)) throw std::invalid_argument("Original tag selection changed.");
+    const auto receipt=native_render_original_tag_receipt(state.selected_track_index,rows);
+    if(!receipt) throw std::invalid_argument("Original tag receipt is invalid or too large.");
+    return *receipt;
+}
+
+void copy_original_tag_receipt(HWND dialog,PreviewState& state) {
+    const auto source=state.selected_track_index;
+    const auto generation=state.workspace_generation;
+    const auto before=capture_original_tag_receipt(state);
+    const auto handle=state.entries[source].handle;
+    SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Checking the selected original physical tags before copying...");
+    UpdateWindow(dialog); revalidate_workspace(state);
+    if(state.workspace_generation!=generation || state.selected_track_index!=source ||
+       source>=state.entries.size() || state.entries[source].handle!=handle || before!=capture_original_tag_receipt(state))
+        throw std::invalid_argument("Original tag source or selection changed during recheck.");
+    native_copy_audit_text_to_clipboard(dialog,before);
+    SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Original physical textual tags copied with separate ordered values. Read-only; no writes authorized.");
+}
+
+void select_original_tag_inventory(PreviewState& state) {
+    const auto& document=current_original_tag_inventory(state);
+    if(document.fields.empty()) throw std::invalid_argument("No original textual tag fields are displayed.");
+    ListView_SetItemState(state.metadata_list,-1,LVIS_SELECTED,LVIS_SELECTED);
+    if(ListView_GetNextItem(state.metadata_list,-1,LVNI_FOCUSED)<0)
+        ListView_SetItemState(state.metadata_list,0,LVIS_FOCUSED,LVIS_FOCUSED);
+    SetFocus(state.metadata_list);
+    SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,L"All displayed original tag fields selected. Ctrl+C copies a read-only receipt; no review decisions changed.");
+}
+
+HMENU create_original_tag_inventory_menu(bool copy_allowed,bool select_allowed) {
+    const HMENU menu=CreatePopupMenu();
+    if(menu && (!AppendMenuW(menu,MF_STRING|(copy_allowed?MF_ENABLED:MF_GRAYED),
+                            kNativeOriginalTagCopyCommand,L"Copy selected original tags (Ctrl+C, read-only)") ||
+                !AppendMenuW(menu,MF_STRING|(select_allowed?MF_ENABLED:MF_GRAYED),
+                            kNativeOriginalTagSelectCommand,L"Select original tag fields (Ctrl+A, current track)"))) {
+        DestroyMenu(menu); return nullptr;
+    }
+    return menu;
+}
+
 // Capture the original proposal coordinates behind the virtual Review rows.
 // Header captions, displayed values and sorted row numbers are never IDs.
 const djmeta::AnalysisResult& current_normalization_review_analysis(const PreviewState& state) {
@@ -8311,17 +8446,18 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         if(header && header->idFrom==IDC_METADATA_LIST && header->code==LVN_KEYDOWN &&
            state->tabs && TabCtrl_GetCurSel(state->tabs)==1) {
             const auto* key=reinterpret_cast<const NMLVKEYDOWN*>(lp);
-            if(key && header->hwndFrom==state->metadata_list && !state->show_candidate &&
-               !state->existing_tags_view && key->wVKey=='A' &&
+            if(key && header->hwndFrom==state->metadata_list && !state->show_candidate && key->wVKey=='A' &&
                (GetKeyState(VK_CONTROL)&0x8000)!=0 && (GetKeyState(VK_MENU)&0x8000)==0 &&
                (GetKeyState(VK_SHIFT)&0x8000)==0) {
-                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeReviewSelectVisibleCommand,0),0);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(state->existing_tags_view
+                    ?kNativeOriginalTagSelectCommand:kNativeReviewSelectVisibleCommand,0),0);
                 return TRUE;
             }
-            if(key && native_evidence_copy_hotkey(key->wVKey,
+            if(key && header->hwndFrom==state->metadata_list && native_evidence_copy_hotkey(key->wVKey,
                 (GetKeyState(VK_CONTROL)&0x8000)!=0,(GetKeyState(VK_MENU)&0x8000)!=0,
                 (GetKeyState(VK_SHIFT)&0x8000)!=0)) {
-                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeReviewReceiptCommand,0),0);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(state->existing_tags_view
+                    ?kNativeOriginalTagCopyCommand:kNativeReviewReceiptCommand,0),0);
                 return TRUE;
             }
         }
@@ -9049,11 +9185,12 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                     return TRUE; // never show stale normalization rule details
                 }
                 if (state->existing_tags_view) {
-                    if (row < state->existing_tag_rows.size()) {
-                        const auto& original=state->existing_tag_rows[row];
+                    if (const auto field=original_tag_field_at(*state,row)) {
+                        const auto& original=state->existing_tag_rows[*field];
                         const std::wstring label=original.first+L": "+
                             original.second+L"\nOriginal physical tag. "+
-                            L"Missing online evidence never deletes this physical tag.";
+                            L"Missing online evidence never deletes this physical tag. Ctrl+A selects original fields; "
+                            L"Ctrl+C or right-click copies the original field number and separate ordered values.";
                         lstrcpynW(tip->pszText,label.c_str(),tip->cchTextMax);
                     }
                     return TRUE; // never leak an unrelated proposal tooltip
@@ -9205,6 +9342,24 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         // Fallback for dialog-forwarded header notifications; the subclass
         // handles native keyboard and right-click delivery directly.
         const HWND requested = reinterpret_cast<HWND>(wp);
+        if(requested==state->metadata_list && state->tabs && TabCtrl_GetCurSel(state->tabs)==1 &&
+           state->existing_tags_view && !state->show_candidate) {
+            bool copy_allowed=false,select_allowed=false;
+            try { select_allowed=!current_original_tag_inventory(*state).fields.empty(); } catch(...) {}
+            try { (void)capture_original_tag_receipt(*state); copy_allowed=true; } catch(...) {}
+            const HMENU menu=create_original_tag_inventory_menu(copy_allowed,select_allowed);
+            if(!menu) return TRUE;
+            POINT point{};
+            if(lp==static_cast<LPARAM>(-1)) {
+                RECT rect{}; GetWindowRect(state->metadata_list,&rect); point={rect.left+16,rect.top+16};
+            } else point={static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))};
+            const auto command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY,
+                point.x,point.y,0,dialog,nullptr);
+            DestroyMenu(menu);
+            if(command==kNativeOriginalTagCopyCommand || command==kNativeOriginalTagSelectCommand)
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
+            return TRUE;
+        }
         if(requested==state->metadata_list && state->tabs && TabCtrl_GetCurSel(state->tabs)==1 &&
            !state->show_candidate && !state->existing_tags_view) {
             bool allowed=false;
@@ -10587,6 +10742,16 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 ? djmeta::ReviewAction::Pending
                 : djmeta::ReviewAction::ManualValue;
             apply_review_action(dialog, *state, action);
+            return TRUE;
+        }
+        if(id==kNativeOriginalTagCopyCommand || id==kNativeOriginalTagSelectCommand) {
+            try {
+                if(id==kNativeOriginalTagCopyCommand) copy_original_tag_receipt(dialog,*state);
+                else select_original_tag_inventory(*state);
+            } catch(const std::exception& error) {
+                const auto hint=L"Original tag action blocked: "+from_utf8(error.what());
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+            }
             return TRUE;
         }
         if(id==kNativeReviewPendingFilterCommand) {

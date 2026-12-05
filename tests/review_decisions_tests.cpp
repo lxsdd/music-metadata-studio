@@ -1,5 +1,6 @@
 #include "djmeta/review_decisions.h"
 #include "djmeta/review_display.h"
+#include "../src/foobar/original_tag_receipt.h"
 
 #include <array>
 #include <cstdlib>
@@ -89,6 +90,26 @@ int main() {
     pending_rows[5].source_index=1;
     should_reject([&]{(void)pending_review_diffs(pending_rows,pending_decisions);},
                   "foreign source cannot enter pending review");
+
+    using djmeta_foobar::NativeOriginalTagReceiptRow;
+    using djmeta_foobar::native_render_original_tag_receipt;
+    const std::vector<NativeOriginalTagReceiptRow> original_tag_receipt_rows{
+        {4,L"CUSTOM",{L"A|B",L"second\r\nvalue"}},
+        {1,L"CUSTOM",{L"A",L"B"}}, {8,L"EMPTY",{}}};
+    const auto original_tag_receipt=native_render_original_tag_receipt(7,original_tag_receipt_rows);
+    check(original_tag_receipt && original_tag_receipt->find(L"Physical source #: 8")!=std::wstring::npos &&
+          original_tag_receipt->find(L"Original field #5")<original_tag_receipt->find(L"Original field #2") &&
+          original_tag_receipt->find(L"Original[1]: A|B")!=std::wstring::npos &&
+          original_tag_receipt->find(L"Original[2]: second[CR][LF]value")!=std::wstring::npos &&
+          original_tag_receipt->find(L"Original[2]: B")!=std::wstring::npos &&
+          original_tag_receipt->find(L"Original value count: 0")!=std::wstring::npos,
+          "original textual receipt preserves sorted field ordinals, repeated names and ordered values without splitting pipes");
+    check(!native_render_original_tag_receipt(0,{}) &&
+          !native_render_original_tag_receipt(0,std::vector<NativeOriginalTagReceiptRow>(129,{0,L"TITLE",{L"X"}})) &&
+          !native_render_original_tag_receipt(0,{{0,L"TITLE",{L"X"}},{0,L"TITLE",{L"Y"}}}) &&
+          !native_render_original_tag_receipt(0,{{0,L"TITLE",{std::wstring(16385,L'x')}}}) &&
+          !native_render_original_tag_receipt(0,{{10000,L"TITLE",{L"X"}}}),
+          "empty, duplicate, excessive or oversized original inventories never produce truncated receipts");
 
     check(valid_manual_review_value("Tiësto") &&
           valid_manual_review_value("Artist & Guest") &&
