@@ -838,7 +838,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             native_copy_audit_text_to_clipboard(dialog,L"New clipboard text");
             bool clipboard_compare_blocked=false;
             try {
-                native_copy_audit_text_to_clipboard(dialog,L"Unexpected replacement",std::wstring_view(clipboard_valid_json));
+                native_copy_audit_text_to_clipboard(dialog,L"Unexpected replacement",std::wstring_view(L"Old clipboard text"));
             } catch(const std::runtime_error&) { clipboard_compare_blocked=true; }
             require(clipboard_compare_blocked && read_manual_clipboard_text(dialog)=="New clipboard text");
             clipboard_impact_blocked(L"Not a correction draft");
