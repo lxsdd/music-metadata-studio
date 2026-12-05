@@ -1,4 +1,5 @@
 #include "djmeta/precision_cue_assemble.h"
+#include "djmeta/precision_cue_disc_choices.h"
 
 #ifdef NDEBUG
 #undef NDEBUG
@@ -356,6 +357,64 @@ void impossible_partial_completion_regression() {
 }
 
 
+void disc_choice_inspection_regressions() {
+    using Status=PrecisionCueDiscChoiceStatus;
+    const std::vector<std::int64_t> totals{100000,104000,110000};
+    const std::vector<PrecisionCuePhysicalDisc> files{{"A.mp3",100000},{"B.mp3",102000},{"C.mp3",110000}};
+    const std::vector<std::size_t> unassigned{3,3,3};
+    const auto choices=inspect_precision_cue_disc_choices(totals,files,unassigned,0);
+    assert(choices.size()==3 && choices[0].physical_index==0 && choices[1].physical_index==1 &&
+           choices[0].status==Status::Reviewable && choices[0].measured_minus_catalog_ms==0 &&
+           choices[1].status==Status::NoCompletion && choices[1].measured_minus_catalog_ms==2000 &&
+           choices[2].status==Status::DurationIncompatible && choices[2].measured_minus_catalog_ms==10000);
+    assert(unassigned==std::vector<std::size_t>({3,3,3}));
+    const std::vector<std::size_t> partial{0,3,3};
+    const auto remaining=inspect_precision_cue_disc_choices(totals,files,partial,1);
+    assert(remaining[0].status==Status::UsedByOtherDisc && remaining[0].assigned_disc_index==0 &&
+           remaining[0].measured_minus_catalog_ms==-4000 && remaining[1].status==Status::Reviewable &&
+           !remaining[1].assigned_disc_index && remaining[1].measured_minus_catalog_ms==-2000);
+    const std::vector<std::int64_t> equal_totals{100000,100000};
+    const std::vector<PrecisionCuePhysicalDisc> unknown{{"Known.mp3",100000},{"Unknown.mp3",0}};
+    const std::vector<std::size_t> two_unassigned{2,2};
+    const auto ambiguous=inspect_precision_cue_disc_choices(equal_totals,unknown,two_unassigned,0);
+    assert(ambiguous[0].status==Status::Reviewable && ambiguous[1].status==Status::Reviewable &&
+           !ambiguous[1].measured_minus_catalog_ms && two_unassigned==std::vector<std::size_t>({2,2}));
+    const std::vector<std::size_t> complete{0,1,2};
+    const auto retained=inspect_precision_cue_disc_choices(totals,files,complete,0);
+    assert(retained[0].status==Status::Reviewable && retained[1].status==Status::UsedByOtherDisc &&
+           retained[1].assigned_disc_index==1 && complete==std::vector<std::size_t>({0,1,2}));
+    const auto rejects=[&](auto action) {
+        bool rejected=false; try { action(); } catch(const std::invalid_argument&) { rejected=true; }
+        assert(rejected);
+    };
+    rejects([&]{(void)inspect_precision_cue_disc_choices(totals,files,unassigned,3);});
+    const std::vector<std::size_t> duplicate{0,0,3};
+    rejects([&]{(void)inspect_precision_cue_disc_choices(totals,files,duplicate,0);});
+    const std::vector<std::size_t> impossible{1,3,3};
+    rejects([&]{(void)inspect_precision_cue_disc_choices(totals,files,impossible,0);});
+    auto invalid_files=files; invalid_files[0].measured_duration_ms=-1;
+    rejects([&]{(void)inspect_precision_cue_disc_choices(totals,invalid_files,unassigned,0);});
+    invalid_files=files; invalid_files[0].mp3_basename="../unsafe.mp3";
+    rejects([&]{(void)inspect_precision_cue_disc_choices(totals,invalid_files,unassigned,0);});
+    rejects([&]{(void)precision_cue_disc_choice_label(static_cast<Status>(999));});
+    const std::vector<std::int64_t> eight_totals(8,100000);
+    std::vector<PrecisionCuePhysicalDisc> eight_files;
+    for(std::size_t n=0;n<8;++n) eight_files.push_back({"Choice "+std::to_string(n)+".mp3",100000});
+    const std::vector<std::size_t> eight_unassigned(8,8);
+    for(std::size_t disc=0;disc<8;++disc) {
+        const auto all=inspect_precision_cue_disc_choices(eight_totals,eight_files,eight_unassigned,disc);
+        assert(all.size()==8);
+        for(std::size_t file=0;file<8;++file)
+            assert(all[file].physical_index==file && all[file].status==Status::Reviewable &&
+                   all[file].measured_minus_catalog_ms==0);
+    }
+    assert(eight_unassigned==std::vector<std::size_t>(8,8));
+    const std::vector<std::int64_t> single_total{100000};
+    const std::vector<PrecisionCuePhysicalDisc> single_file{{"Only.mp3",100000}};
+    const std::vector<std::size_t> single_mapping{1};
+    assert(inspect_precision_cue_disc_choices(single_total,single_file,single_mapping,0)[0].status==Status::Reviewable);
+}
+
 void eight_disc_end_to_end_read_only_preview() {
     auto request = fixture();
     request.reference.tracks.clear();
@@ -403,6 +462,7 @@ int main() {
     explicitly_reviewed_disc_mapping();
     partial_disc_mapping_validation();
     impossible_partial_completion_regression();
+    disc_choice_inspection_regressions();
     eight_disc_end_to_end_read_only_preview();
     return 0;
 }

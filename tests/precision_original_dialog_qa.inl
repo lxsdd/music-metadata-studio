@@ -669,6 +669,57 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                     reinterpret_cast<LPARAM>(discs));
             };
             choose_disc(0);
+            const auto read_choice_report=[&] {
+                const int length=GetWindowTextLengthW(report);
+                std::wstring text(static_cast<std::size_t>(length)+1,L'\0');
+                require(GetWindowTextW(report,text.data(),length+1)==length);
+                text.resize(static_cast<std::size_t>(length)); return text;
+            };
+            const auto inspect_choice=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_MP3_PICKER,CBN_SELCHANGE),
+                    reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_PRECISION_MP3_PICKER)));
+            };
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+            const auto unassigned_before=state->reviewed_mapping;
+            SetFocus(GetDlgItem(dialog,IDC_PRECISION_MP3_PICKER));
+            inspect_choice();
+            require(GetFocus()==GetDlgItem(dialog,IDC_PRECISION_MP3_PICKER));
+            const auto inspected_choices=read_choice_report();
+            require(inspected_choices.find(L"catalog total: 60000 ms")!=std::wstring::npos &&
+                    inspected_choices.find(L"captured MP3 duration: 120000 ms")!=std::wstring::npos &&
+                    inspected_choices.find(L"MP3 minus catalog: +60000 ms")!=std::wstring::npos &&
+                    inspected_choices.find(L"Blocked: incompatible captured duration")!=std::wstring::npos &&
+                    inspected_choices.find(L"Possible completion; disc identity still requires review")!=std::wstring::npos &&
+                    state->reviewed_mapping==unassigned_before && state->reviewed_cues.empty() &&
+                    !state->reviewed_preview_ready && preview_notices==0 &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+            TOOLINFOW choice_help{}; wchar_t choice_tooltip[1024]{};
+            choice_help.cbSize=sizeof(choice_help); choice_help.hwnd=dialog;
+            choice_help.uId=reinterpret_cast<UINT_PTR>(GetDlgItem(dialog,IDC_PRECISION_MP3_PICKER));
+            choice_help.lpszText=choice_tooltip;
+            SendMessageW(state->tooltips,TTM_GETTEXTW,1024,reinterpret_cast<LPARAM>(&choice_help));
+            require(std::wstring(choice_tooltip).find(L"does not assign")!=std::wstring::npos &&
+                    std::wstring(choice_tooltip).find(L"reviewed CUE is retained")!=std::wstring::npos);
+            const auto choice_blocked=[&] {
+                inspect_choice(); wchar_t hint[512]{};
+                GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint,512);
+                require(std::wstring(hint).find(L"Mapping choices blocked:")==0 &&
+                        read_choice_report()==inspected_choices && state->reviewed_mapping==unassigned_before &&
+                        !state->reviewed_preview_ready && preview_notices==0);
+            };
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,static_cast<WPARAM>(-1),0);
+            choice_blocked();
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+            const auto previous_choice_check=state->studio_review_check;
+            state->studio_review_check=[] { return std::wstring(L"BLOCKED: Synthetic stale Studio source"); };
+            choice_blocked(); state->studio_review_check=previous_choice_check;
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_DELETESTRING,1,0);
+            choice_blocked();
+            const auto restored_choice_name=from_utf8(names[1]);
+            require(SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_ADDSTRING,0,
+                reinterpret_cast<LPARAM>(restored_choice_name.c_str()))==1);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+            inspect_choice(); require(read_choice_report()==inspected_choices);
             SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,1,0);
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
             choose_disc(1);
@@ -697,6 +748,15 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             };
             const auto rendered=read_report();
             require(rendered==state->disc_report_text);
+            const auto retained_sequence=state->history_preview_sequence;
+            const auto retained_mapping=state->reviewed_mapping;
+            const auto retained_confirmation=IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,1,0);
+            inspect_choice();
+            require(read_report()==rendered && state->disc_report_text==rendered &&
+                    state->reviewed_cues==original_cues && state->reviewed_mapping==retained_mapping &&
+                    state->history_preview_sequence==retained_sequence && state->reviewed_preview_ready &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==retained_confirmation);
             const auto second=state->disc_report_positions[1];
             require(rendered.find(L"=== DISC 2 ===")<second);
             require(rendered.substr(second,11)==L"=== DISC 2 ");

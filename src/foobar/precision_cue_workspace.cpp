@@ -13,6 +13,7 @@
 
 #include "djmeta/precision_cue.h"
 #include "djmeta/precision_cue_assemble.h"
+#include "djmeta/precision_cue_disc_choices.h"
 #include "djmeta/precision_cue_boundary_audit.h"
 #include "djmeta/precision_cue_reference_diff.h"
 #include "djmeta/precision_cue_physical_bounds.h"
@@ -250,13 +251,15 @@ void install_precision_tooltips(Workspace& state) noexcept {
         state.dialog, nullptr, core_api::get_my_instance(), nullptr);
     if (!tip) return;
     SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 360);
-    static constexpr std::array<std::pair<int, const wchar_t*>, 13> hints{{
+    static constexpr std::array<std::pair<int, const wchar_t*>, 15> hints{{
         {IDC_PRECISION_APPLE_LINK, L"Enter an exact Apple/Deezer album URL or artist and album search terms. Enter searches text or looks up a URL; Escape cancels a lookup or returns to Find. IME and modifier chords do not start requests."},
         {IDC_PRECISION_ALBUM_RESULTS, L"Select one exact album edition. Enter on the closed list looks up that candidate; Enter/Escape in the open list only accepts/cancels its selection. No CUE is approved or written."},
         {IDC_PRECISION_SEARCH, L"Search the official Apple album catalog; select the exact edition."},
         {IDC_PRECISION_LOOKUP, L"Read the selected release tracklist. No CUE or audio is written."},
         {IDC_PRECISION_CANCEL_LOOKUP, L"Discard pending results. In-flight HTTPS may finish in the background."},
         {IDC_PRECISION_DISC_PICKER, L"Choose a disc to reveal its physical MP3 and exact section in the current read-only report. Navigation never changes assignments, confirms an edition or writes a CUE."},
+        {IDC_PRECISION_MP3_PICKER, L"Before a reviewed CUE is active, selecting an MP3 shows captured millisecond durations and compatible completion choices in the read-only report. Selection does not assign a file or confirm an edition. A current reviewed CUE is retained until Assign or Clear."},
+        {IDC_PRECISION_ASSIGN_DISC, L"Explicitly assign the selected MP3 to the selected disc. The complete mapping must remain possible. This discards the previous CUE preview and edition confirmation; duration compatibility alone does not prove disc identity."},
         {IDC_PRECISION_PREVIEW_ASSIGNED, L"Review every physical MP3-to-disc assignment before export."},
         {IDC_PRECISION_CLEAR_DISC, L"Remove only the selected disc-to-MP3 assignment in memory, so that MP3 can be reassigned. Discard the CUE preview and edition confirmation; other assignments and source files stay unchanged. Choose an assigned disc first."},
         {IDC_PRECISION_EDITION_CONFIRMED, L"Confirm the exact mixed edition; not permission to overwrite audio or tags."},
@@ -1145,18 +1148,59 @@ void update_disc_assignment_actions(Workspace& state) noexcept {
 }
 
 void show_disc_assignment_summary(Workspace& state) {
+    if(!state.release || state.files.empty() || state.files.size()>8 ||
+       state.reviewed_mapping.size()!=state.files.size())
+        throw std::invalid_argument("No current disc assignment context.");
+    const auto totals=provider_disc_totals(*state.release,state.files.size());
+    std::vector<djmeta::PrecisionCuePhysicalDisc> physicals;
+    for(const auto& file:state.files) physicals.push_back({file.basename,file.duration_ms});
     const bool complete=std::all_of(state.reviewed_mapping.begin(),state.reviewed_mapping.end(),
         [&state](std::size_t index) { return index<state.files.size(); });
-    std::wstring summary=L"EXPLICIT DISC ASSIGNMENTS (NO WRITES)\r\n";
+    std::wstring summary=L"EXPLICIT DISC ASSIGNMENTS (NO WRITES)\r\n"
+        L"Captured durations only; not a fresh source check or proof of mastering. "
+        L"Choices below are not assignments or edition confirmation.\r\n";
     for(std::size_t d=0;d<state.reviewed_mapping.size();++d) {
-        summary+=L"Disc "+std::to_wstring(d+1)+L": ";
+        const auto choices=djmeta::inspect_precision_cue_disc_choices(totals,physicals,state.reviewed_mapping,d);
+        summary+=L"\r\nDisc "+std::to_wstring(d+1)+L"; catalog total: "+std::to_wstring(totals[d])+L" ms\r\nAssigned: ";
         const auto index=state.reviewed_mapping[d];
         summary+=index<state.files.size()?from_utf8(state.files[index].basename):L"(choose an MP3)";
         summary+=L"\r\n";
+        for(const auto& choice:choices) {
+            const auto& file=state.files[choice.physical_index];
+            summary+=L"  MP3 #"+std::to_wstring(choice.physical_index+1)+L" "+from_utf8(file.basename)+
+                L"; captured MP3 duration: "+(file.duration_ms==0?std::wstring(L"unknown"):std::to_wstring(file.duration_ms)+L" ms");
+            if(choice.measured_minus_catalog_ms) {
+                const auto delta=*choice.measured_minus_catalog_ms;
+                summary+=L"; MP3 minus catalog: "+std::wstring(delta>0?L"+":L"")+std::to_wstring(delta)+L" ms";
+            } else summary+=L"; difference unknown";
+            summary+=L"\r\n    "+from_utf8(djmeta::precision_cue_disc_choice_label(choice.status));
+            if(choice.assigned_disc_index) summary+=L" (disc "+std::to_wstring(*choice.assigned_disc_index+1)+L")";
+            summary+=L"\r\n";
+        }
     }
-    summary+=complete?L"All discs assigned. Preview reviewed mapping to validate durations."
-                     :L"Assign each disc before previewing the mapping. Previous CUE review and confirmation were discarded.";
+    summary+=complete?L"\r\nAll discs assigned. Preview reviewed mapping to validate durations and current sources."
+                     :L"\r\nAssign each disc explicitly before previewing. No choices were applied by this report.";
     show_text(state.dialog,summary);
+}
+
+void inspect_disc_assignment_choices(Workspace& state) {
+    if(state.reviewed_preview_ready) return; // A chooser selection cannot replace a reviewed report or retire consent.
+    if(state.job || !state.release || state.files.empty() ||
+       state.reviewed_mapping.size()!=state.files.size() ||
+       SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCOUNT,0,0)!=static_cast<LRESULT>(state.files.size()) ||
+       SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_GETCOUNT,0,0)!=static_cast<LRESULT>(state.files.size()))
+        throw std::invalid_argument("Wait for a complete album and current disc controls.");
+    const auto disc=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+    const auto file=SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_GETCURSEL,0,0);
+    if(disc<0 || file<0 || static_cast<std::size_t>(disc)>=state.files.size() ||
+       static_cast<std::size_t>(file)>=state.files.size())
+        throw std::invalid_argument("Choose one current disc and MP3 to inspect durations.");
+    if(!state.studio_review_check) throw std::invalid_argument("Studio selection is unavailable.");
+    const auto blocker=state.studio_review_check();
+    if(!blocker.empty()) throw std::invalid_argument(to_utf8(blocker));
+    show_disc_assignment_summary(state);
+    SetDlgItemTextW(state.dialog,IDC_PRECISION_SOURCE_HINT,
+        L"Captured duration choices inspected. Use Assign explicitly; mapping and edition confirmation were not changed.");
 }
 
 void clear_selected_disc_assignment(Workspace& state) {
@@ -1892,6 +1936,14 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             if(disc>=0) navigate_precision_disc_report(*state,static_cast<std::size_t>(disc));
             update_disc_assignment_actions(*state);
             update_reviewed_actions(*state);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDC_PRECISION_MP3_PICKER && HIWORD(wp) == CBN_SELCHANGE) {
+            try { inspect_disc_assignment_choices(*state); }
+            catch(const std::exception& error) {
+                const auto hint=L"Mapping choices blocked: "+from_utf8(error.what());
+                SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
+            }
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_CLEAR_DISC && HIWORD(wp) == BN_CLICKED) {
