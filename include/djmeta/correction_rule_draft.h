@@ -2,6 +2,7 @@
 
 // An explicit, detached draft. Never installs a rule or changes a revision.
 #include "djmeta/track_review.h"
+#include "djmeta/rule_loader.h"
 #include <limits>
 #include <algorithm>
 
@@ -40,6 +41,52 @@ inline Rule draft_rule_from_correction(const MetadataDocument& original,
     return rule;
 }
 
+inline void require_detached_correction_rule(const Rule& draft) {
+    if(draft.enabled || draft.fields.size()!=1 || draft.fields[0].empty() ||
+       draft.fields[0].size()>128 || draft.fields[0]=="*" ||
+       !valid_manual_review_value(draft.fields[0]) || is_protected_cue_metadata(draft.fields[0]) ||
+       draft.match!=MatchKind::Exact || !draft.case_sensitive ||
+       draft.transform!=TransformKind::ReplaceWith || draft.safety!=SafetyClass::Review ||
+       draft.match_value.size()>512 || draft.replacement.size()>512 ||
+       !valid_manual_review_value(draft.match_value) || !valid_manual_review_value(draft.replacement) ||
+       draft.match_value==draft.replacement)
+        throw std::invalid_argument("Invalid detached correction rule draft.");
+    if(draft.priority<0 || draft.source_kind!="user_correction" ||
+       draft.rationale.size()>512 || !valid_manual_review_value(draft.rationale) ||
+       draft.source_reference.size()>512 || !valid_manual_review_value(draft.source_reference) ||
+       draft.id!="user.correction."+fingerprint(MetadataDocument{{{draft.fields[0],{draft.match_value,draft.replacement}}}}))
+        throw std::invalid_argument("Correction draft identity or provenance is invalid.");
+}
+
+// Standard schema-v1 envelope for review/transfer only. Its one rule remains
+// disabled, and this detached revision never replaces an active revision.
+inline std::string serialize_correction_rule_draft(const Rule& draft) {
+    require_detached_correction_rule(draft);
+    const auto quote=[](std::string_view value) {
+        std::string out="\"";
+        constexpr char hex[]="0123456789abcdef";
+        for(const unsigned char c:value) {
+            if(c=='"' || c=='\\') { out+='\\'; out+=static_cast<char>(c); }
+            else if(c<0x20) { out+="\\u00"; out+=hex[c>>4]; out+=hex[c&15]; }
+            else out+=static_cast<char>(c);
+        }
+        out+='"'; return out;
+    };
+    std::string json="{\n  \"schema_version\": 1,\n  \"ruleset_id\": \"studio.detached-correction-draft\",\n"
+        "  \"revision\": \"draft-only-v1\",\n  \"rules\": [{\n    \"id\": "+quote(draft.id)+
+        ",\n    \"enabled\": false,\n    \"priority\": "+std::to_string(draft.priority)+
+        ",\n    \"fields\": ["+quote(draft.fields[0])+"],\n    \"match\": {\"kind\": \"exact\", \"value\": "+
+        quote(draft.match_value)+", \"case_sensitive\": true},\n"
+        "    \"transform\": {\"kind\": \"replace_with\", \"replacement\": "+quote(draft.replacement)+"},\n"
+        "    \"safety\": \"REVIEW\",\n    \"source\": {\"kind\": \"user_correction\", \"rationale\": "+
+        quote(draft.rationale)+", \"reference\": "+quote(draft.source_reference)+"}\n  }]\n}\n";
+    // Use the canonical strict parser, never a parallel rules import format.
+    const auto parsed=parse_ruleset_json(json);
+    if(parsed.schema_version!=1 || parsed.rules.size()!=1 || parsed.rules[0].enabled)
+        throw std::invalid_argument("Detached rule transfer did not round-trip safely.");
+    return json;
+}
+
 struct CorrectionRuleSample { MetadataDocument original; bool physical=false; };
 struct CorrectionRuleImpact {
     std::size_t examined=0,excluded=0,exact_matches=0,effective_changes=0,shadowed=0,indirect_matches=0;
@@ -50,15 +97,9 @@ struct CorrectionRuleImpact {
 // Ineligible originals are counted, never flattened or silently rewritten.
 inline CorrectionRuleImpact preview_correction_rule_impact(const Rule& draft,
     const std::vector<Rule>& active_rules,const std::vector<CorrectionRuleSample>& samples) {
-    if(draft.enabled || draft.fields.size()!=1 || draft.fields[0].empty() ||
-       draft.fields[0].size()>128 || draft.fields[0]=="*" ||
-       !valid_manual_review_value(draft.fields[0]) || is_protected_cue_metadata(draft.fields[0]) ||
-       draft.match!=MatchKind::Exact || !draft.case_sensitive ||
-       draft.transform!=TransformKind::ReplaceWith || draft.safety!=SafetyClass::Review ||
-       draft.match_value.size()>512 || draft.replacement.size()>512 ||
-       !valid_manual_review_value(draft.match_value) || !valid_manual_review_value(draft.replacement) ||
-       draft.match_value==draft.replacement || samples.empty() || samples.size()>128 || active_rules.size()>512)
-        throw std::invalid_argument("Invalid or oversized detached correction draft preview.");
+    require_detached_correction_rule(draft);
+    if(samples.empty() || samples.size()>128 || active_rules.size()>512)
+        throw std::invalid_argument("Oversized detached correction draft preview.");
     for(const auto& active:active_rules)
         if(active.id==draft.id || active.priority>=draft.priority)
             throw std::invalid_argument("Correction draft ID or priority conflicts with active rules.");

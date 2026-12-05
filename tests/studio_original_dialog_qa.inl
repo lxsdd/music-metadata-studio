@@ -785,13 +785,28 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     correction_report.find(L"Exact original matches: 1")!=std::wstring::npos &&
                     read_control(dialog,IDC_BATCH_HINT).find(L"Disabled REVIEW rule draft")==0);
             const HMENU correction_menu=create_normalization_review_copy_menu(false,false,false,false,true);
-            require(correction_menu && GetMenuItemCount(correction_menu)==4 &&
+            require(correction_menu && GetMenuItemCount(correction_menu)==5 &&
                     GetMenuItemID(correction_menu,3)==kNativeCorrectionRuleDraftCommand &&
                     (GetMenuState(correction_menu,3,MF_BYPOSITION)&MF_GRAYED)==0);
+            require(GetMenuItemID(correction_menu,4)==kNativeCorrectionRuleJsonCommand &&
+                    (GetMenuState(correction_menu,4,MF_BYPOSITION)&MF_GRAYED)==0);
             DestroyMenu(correction_menu);
+            const auto correction_transfer_expected=djmeta::serialize_correction_rule_draft(capture_correction_rule(
+                *state,djmeta::parse_ruleset_json(state->captured_rules.json).rules));
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeCorrectionRuleJsonCommand,0),0);
+            const auto correction_transfer=read_manual_clipboard_text(dialog);
+            require(correction_transfer==correction_transfer_expected &&
+                    read_control(dialog,IDC_BATCH_HINT).find(L"Disabled REVIEW rule JSON copied")==0);
+            const auto correction_parsed=djmeta::parse_ruleset_json(correction_transfer);
+            require(correction_parsed.schema_version==1 && correction_parsed.rules.size()==1 &&
+                    !correction_parsed.rules[0].enabled && correction_parsed.rules[0].safety==djmeta::SafetyClass::Review &&
+                    correction_parsed.rules[0].replacement=="Manual Ω value");
             const auto correction_blocked=[&] {
                 native_copy_audit_text_to_clipboard(dialog,L"Correction draft marker");
                 correction_command();
+                require(read_manual_clipboard_text(dialog)=="Correction draft marker" &&
+                        read_control(dialog,IDC_BATCH_HINT).find(L"Correction rule draft blocked:")==0);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeCorrectionRuleJsonCommand,0),0);
                 require(read_manual_clipboard_text(dialog)=="Correction draft marker" &&
                         read_control(dialog,IDC_BATCH_HINT).find(L"Correction rule draft blocked:")==0);
             };
@@ -809,7 +824,10 @@ void run_studio_original_dialog_qa(HWND dialog) {
             state->metadata_view_order[correction_row]=state->focused_metadata_rows.size();
             correction_blocked(); state->metadata_view_order[correction_row]=correction_old_map;
             state->detail_grid.sort_descending=!state->detail_grid.sort_descending;
-            update_metadata_table(*state); correction_select_manual(); correction_command();
+            update_metadata_table(*state); correction_select_manual();
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeCorrectionRuleJsonCommand,0),0);
+            require(read_manual_clipboard_text(dialog)==correction_transfer_expected);
+            correction_command();
             require(from_utf8(read_manual_clipboard_text(dialog))==correction_report &&
                     state->captured_rules.json==correction_rules_before &&
                     state->entries[0].staged==correction_staged_before &&
@@ -860,12 +878,13 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
             require(read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
             const HMENU copy_probe_menu=create_normalization_review_copy_menu(true);
-            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==4 &&
+            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==5 &&
                     GetMenuItemID(copy_probe_menu,0)==kNativeReviewReceiptCommand &&
                     GetMenuItemID(copy_probe_menu,1)==kNativeReviewSelectVisibleCommand);
             DestroyMenu(copy_probe_menu);
             const HMENU copy_disabled_menu=create_normalization_review_copy_menu(false);
             require(copy_disabled_menu && (GetMenuState(copy_disabled_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0);
+            require((GetMenuState(copy_disabled_menu,4,MF_BYPOSITION)&MF_GRAYED)!=0);
             DestroyMenu(copy_disabled_menu);
             wchar_t copy_tooltip[2048]{};
             NMLVGETINFOTIPW copy_help{};
@@ -876,7 +895,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_help));
             require(std::wstring(copy_tooltip).find(L"Ctrl+C")!=std::wstring::npos &&
                     std::wstring(copy_tooltip).find(L"never accepts")!=std::wstring::npos &&
-                    std::wstring(copy_tooltip).find(L"Create rule from my correction")!=std::wstring::npos);
+                    std::wstring(copy_tooltip).find(L"Create rule from my correction")!=std::wstring::npos &&
+                    std::wstring(copy_tooltip).find(L"Copy correction rule JSON")!=std::wstring::npos);
             // Same original ListView -> Ctrl+A / context command. Validate
             // complete visible identities before changing any selection.
             const auto select_rows_read=[&] {
@@ -950,7 +970,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&foreign_select));
             require(select_rows_read()==selection_before);
             const HMENU select_menu=create_normalization_review_copy_menu(false,true);
-            require(select_menu && GetMenuItemCount(select_menu)==4 &&
+            require(select_menu && GetMenuItemCount(select_menu)==5 &&
                     GetMenuItemID(select_menu,1)==kNativeReviewSelectVisibleCommand &&
                     (GetMenuState(select_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0 &&
                     (GetMenuState(select_menu,1,MF_BYPOSITION)&MF_GRAYED)==0);
@@ -975,7 +995,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->review_decisions[0][0].manual_value=="Manual Ω value");
             require(read_control(dialog,IDC_BATCH_HINT).find(L"Pending only (display)")==0);
             const HMENU pending_empty_menu=create_normalization_review_copy_menu(false,false,true,true);
-            require(pending_empty_menu && GetMenuItemCount(pending_empty_menu)==4 &&
+            require(pending_empty_menu && GetMenuItemCount(pending_empty_menu)==5 &&
                     GetMenuItemID(pending_empty_menu,2)==kNativeReviewPendingFilterCommand &&
                     (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_CHECKED)!=0 &&
                     (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_GRAYED)==0);

@@ -1,4 +1,5 @@
 #include "djmeta/c_api.h"
+#include "djmeta/correction_rule_draft.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -136,6 +137,59 @@ void test_native_abi_no_implicit_blank_tag_deletion() {
     djmeta_free_string_v1(output);
 }
 
+// Original producer -> existing shared DLL consumer. This does not install
+// or qualify a DJ Library application; it verifies its unchanged ABI contract.
+void test_detached_correction_transfer_through_native_abi() {
+    const djmeta::MetadataDocument original{{{"ARTIST",{" Alias \\\" "}},
+        {"CUSTOM",{"first","second"}},{"CUESHEET",{"FILE \"X.mp3\" MP3\n  TRACK 01 AUDIO"}}}};
+    djmeta::Rule trim; trim.id="qa.transfer.trim"; trim.fields={"ARTIST"};
+    const std::vector<djmeta::Rule> active{trim};
+    const auto analysis=djmeta::Engine{}.analyze(original,active,"active-revision-unchanged");
+    const std::string replacement="DJ \xCE\xA9 \\\" ]},\"enabled\":true";
+    const std::vector<djmeta::ReviewDecision> decisions{{djmeta::ReviewAction::ManualValue,replacement}};
+    const auto draft=djmeta::draft_rule_from_correction(original,analysis,decisions,0,active);
+    const auto rules_json=djmeta::serialize_correction_rule_draft(draft);
+    const char* metadata=R"([{"name":"ARTIST","values":[" Alias \\\" "]},{"name":"CUSTOM","values":["first","second"]},{"name":"CUESHEET","values":["FILE \"X.mp3\" MP3\n  TRACK 01 AUDIO"]}])";
+    require(djmeta::parse_metadata_vectors_json(metadata)==original,
+            "native transfer fixture must be byte-identical to producer source");
+    char* output=nullptr; char* error=nullptr;
+    const int status=djmeta_analyze_json_v1(metadata,rules_json.c_str(),&output,&error);
+    require(status==DJMETA_STATUS_OK && output && !error,
+            "unchanged native ABI must accept the producer's standard-schema transfer");
+    const std::string result(output); djmeta_free_string_v1(output);
+    require(result.find("\"trace\":[]")!=std::string::npos &&
+            result.find("\"proposals\":[]")!=std::string::npos &&
+            result.find("\"ruleset_revision\":\"draft-only-v1\"")!=std::string::npos &&
+            result.find("\"name\":\"CUSTOM\",\"values\":[\"first\",\"second\"]")!=std::string::npos,
+            "disabled transfer must cause no proposals or changes and preserve ordered custom values");
+    // Make the no-op assertion non-vacuous: only a deliberately enabled
+    // in-memory QA copy may produce the expected semantic REVIEW proposal.
+    auto enabled_json=rules_json;
+    const auto enabled_at=enabled_json.find("\"enabled\": false");
+    require(enabled_at!=std::string::npos,"transfer must explicitly contain disabled state");
+    enabled_json.replace(enabled_at,std::string("\"enabled\": false").size(),"\"enabled\": true");
+    output=nullptr; error=nullptr;
+    require(djmeta_analyze_json_v1(metadata,enabled_json.c_str(),&output,&error)==DJMETA_STATUS_OK && output && !error,
+            "synthetic enabled copy should reach the same native consumer");
+    const std::string enabled_result(output); djmeta_free_string_v1(output);
+    require(enabled_result.find("\"field\":\"ARTIST\"")!=std::string::npos &&
+            enabled_result.find("\"safety\":\"REVIEW\"")!=std::string::npos &&
+            enabled_result.find("\"field\":\"CUSTOM\"")==std::string::npos &&
+            enabled_result.find("\"field\":\"CUESHEET\"")==std::string::npos,
+            "enabled QA-only rule must change only its exact ARTIST field and remain REVIEW");
+    auto invalid_transfer=rules_json;
+    const auto schema_at=invalid_transfer.find("\"schema_version\": 1");
+    require(schema_at!=std::string::npos,"transfer must retain the shared schema marker");
+    invalid_transfer.replace(schema_at,std::string("\"schema_version\": 1").size(),"\"schema_version\": 999");
+    output=nullptr; error=nullptr;
+    require(djmeta_analyze_json_v1(metadata,invalid_transfer.c_str(),&output,&error)==DJMETA_STATUS_ANALYSIS_ERROR &&
+            !output && error,"unsupported transferred schema must fail closed at the native boundary");
+    djmeta_free_string_v1(error);
+    require(analysis.ruleset_revision=="active-revision-unchanged" && !draft.enabled &&
+            decisions[0].manual_value==replacement && djmeta_abi_version()==1u,
+            "transfer cannot change producer revision, decisions or ABI");
+}
+
 void test_errors_do_not_cross_abi() {
     char* output = nullptr;
     char* error = nullptr;
@@ -162,6 +216,7 @@ int main() {
     test_structured_fields_preserved_through_shared_native_abi();
     test_native_abi_no_implicit_blank_tag_deletion();
     test_malformed_utf8_value_has_no_partial_safe_proposals();
+    test_detached_correction_transfer_through_native_abi();
     test_errors_do_not_cross_abi();
     std::cout << "PASS: djmeta native analysis ABI\n";
     return 0;

@@ -7906,7 +7906,7 @@ std::wstring capture_correction_rule_report(const PreviewState& state) {
     return out;
 }
 
-void copy_correction_rule_draft(HWND dialog,PreviewState& state) {
+void copy_correction_rule_draft(HWND dialog,PreviewState& state,bool json_transfer=false) {
     // Reject invalid selection before any expensive source work or clipboard mutation.
     (void)capture_correction_rule(state,{});
     const auto generation=state.workspace_generation;
@@ -7917,15 +7917,22 @@ void copy_correction_rule_draft(HWND dialog,PreviewState& state) {
     UpdateWindow(dialog);
     revalidate_workspace(state,true);
     const auto report=capture_correction_rule_report(state);
+    const auto transfer=json_transfer?djmeta::serialize_correction_rule_draft(capture_correction_rule(
+        state,djmeta::parse_ruleset_json(state.captured_rules.json).rules)):std::string{};
     revalidate_workspace(state,true);
     if(state.workspace_generation!=generation || state.selected_track_index!=source ||
        source>=state.entries.size() || state.entries[source].handle!=handle ||
-       selected_correction_proposal(state)!=proposal || report!=capture_correction_rule_report(state))
+       selected_correction_proposal(state)!=proposal || report!=capture_correction_rule_report(state) ||
+       (json_transfer && transfer!=djmeta::serialize_correction_rule_draft(capture_correction_rule(
+            state,djmeta::parse_ruleset_json(state.captured_rules.json).rules))))
         throw std::invalid_argument("Correction, selection or impact scope changed during recheck.");
-    native_copy_audit_text_to_clipboard(dialog,report);
-    console::print("Music Metadata Studio: detached disabled REVIEW correction draft copied; no rule installed or media written.");
-    SetDlgItemTextW(dialog,IDC_BATCH_HINT,
-        L"Disabled REVIEW rule draft and captured-batch impact copied. No rule installed; active rules and decisions unchanged.");
+    native_copy_audit_text_to_clipboard(dialog,json_transfer?from_utf8(transfer):report);
+    console::print(json_transfer
+        ? "Music Metadata Studio: disabled REVIEW correction rule JSON copied; active rules and media unchanged."
+        : "Music Metadata Studio: detached disabled REVIEW correction draft copied; no rule installed or media written.");
+    SetDlgItemTextW(dialog,IDC_BATCH_HINT,json_transfer
+        ? L"Disabled REVIEW rule JSON copied after source/impact checks. Transfer only; not installed, no active revision or decisions changed."
+        : L"Disabled REVIEW rule draft and captured-batch impact copied. No rule installed; active rules and decisions unchanged.");
 }
 
 HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=false,
@@ -7947,6 +7954,11 @@ HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=fal
     if(menu && !AppendMenuW(menu,MF_STRING|(draft_allowed?MF_ENABLED:MF_GRAYED),
                             kNativeCorrectionRuleDraftCommand,
                             L"Create rule from my correction (copy disabled REVIEW draft + impact)")) {
+        DestroyMenu(menu); return nullptr;
+    }
+    if(menu && !AppendMenuW(menu,MF_STRING|(draft_allowed?MF_ENABLED:MF_GRAYED),
+                            kNativeCorrectionRuleJsonCommand,
+                            L"Copy correction rule JSON (disabled REVIEW rule; transfer only)")) {
         DestroyMenu(menu); return nullptr;
     }
     return menu;
@@ -9313,6 +9325,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                             "\nRule proposal: " + entry.proposed + manual_info+
                             "\nRight-click Show pending proposals only to hide decided fields; track/batch action scopes still include all their proposals. "
                             "For one Manual scalar correction, Create rule from my correction copies a disabled REVIEW draft and batch impact; never installs rules. "
+                            "Copy correction rule JSON transfers one disabled rule in the shared schema; never installs it or replaces active rules. "
                             "Ctrl+A selects visible proposals for this track, excluding group headers and collapsed values. "
                             "Ctrl+C or right-click copies "
                             "normalization review evidence. Copy never accepts or writes metadata.");
@@ -9478,7 +9491,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 point.x,point.y,0,dialog,nullptr);
             DestroyMenu(menu);
             if(command==kNativeReviewReceiptCommand || command==kNativeReviewSelectVisibleCommand ||
-               command==kNativeReviewPendingFilterCommand || command==kNativeCorrectionRuleDraftCommand)
+               command==kNativeReviewPendingFilterCommand || command==kNativeCorrectionRuleDraftCommand ||
+               command==kNativeCorrectionRuleJsonCommand)
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
             return TRUE;
         }
@@ -10853,8 +10867,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
             return TRUE;
         }
-        if(id==kNativeCorrectionRuleDraftCommand) {
-            try { copy_correction_rule_draft(dialog,*state); }
+        if(id==kNativeCorrectionRuleDraftCommand || id==kNativeCorrectionRuleJsonCommand) {
+            try { copy_correction_rule_draft(dialog,*state,id==kNativeCorrectionRuleJsonCommand); }
             catch(const std::exception& error) {
                 console::print("Music Metadata Studio: correction rule draft blocked; active rules and media unchanged.");
                 const auto hint=L"Correction rule draft blocked: "+from_utf8(error.what());

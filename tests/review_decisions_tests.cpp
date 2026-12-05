@@ -112,6 +112,49 @@ int main() {
     should_reject([&]{(void)preview_correction_rule_impact(alias_draft,no_alias_rules,alias_oversize);},
                   "impact fails closed rather than truncating a large batch");
 
+    // Lossless standard-schema transfer; never activates a correction.
+    const MetadataDocument transfer_original{{{"ARTIST",{" Alias \\\" name "}}}};
+    const auto transfer_analysis=Engine{}.analyze(transfer_original,alias_rules,"producer-revision");
+    const std::string transfer_value="DJ \xCE\xA9 \xF0\x9F\x8E\xB5 \\\" ]},\"enabled\":true";
+    const std::vector<ReviewDecision> transfer_decisions{{ReviewAction::ManualValue,transfer_value}};
+    auto transfer_draft=draft_rule_from_correction(transfer_original,transfer_analysis,transfer_decisions,0,alias_rules);
+    transfer_draft.rationale="User's \"quoted\" correction \\ literal";
+    const auto transfer_json=serialize_correction_rule_draft(transfer_draft);
+    const auto transfer_parsed=parse_ruleset_json(transfer_json);
+    check(transfer_parsed.schema_version==1 && transfer_parsed.id=="studio.detached-correction-draft" &&
+          transfer_parsed.revision=="draft-only-v1" && transfer_parsed.rules.size()==1,
+          "transfer is the canonical shared schema, not a second import format");
+    const auto& transferred=transfer_parsed.rules[0];
+    check(transferred.id==transfer_draft.id && !transferred.enabled &&
+          transferred.priority==transfer_draft.priority && transferred.fields==transfer_draft.fields &&
+          transferred.match==MatchKind::Exact && transferred.case_sensitive &&
+          transferred.match_value==transfer_draft.match_value && transferred.replacement==transfer_value &&
+          transferred.transform==TransformKind::ReplaceWith && transferred.safety==SafetyClass::Review &&
+          transferred.rationale==transfer_draft.rationale && transferred.source_kind==transfer_draft.source_kind &&
+          transferred.source_reference==transfer_draft.source_reference,
+          "round-trip retains exact Unicode, quotes, backslashes, stable identity, scope and provenance");
+    const auto transfer_unchanged=Engine{}.analyze(transfer_original,transfer_parsed.rules,transfer_parsed.revision);
+    check(transfer_unchanged.proposals.empty() && transfer_unchanged.changes.empty() &&
+          transfer_unchanged.canonical_preview==transfer_original &&
+          serialize_correction_rule_draft(transferred)==transfer_json,
+          "importing the disabled draft into shared analysis is a deterministic exact no-op");
+    auto transfer_bad=transfer_draft; transfer_bad.enabled=true;
+    should_reject([&]{(void)serialize_correction_rule_draft(transfer_bad);},"enabled draft cannot be exported");
+    transfer_bad=transfer_draft; transfer_bad.safety=SafetyClass::Safe;
+    should_reject([&]{(void)serialize_correction_rule_draft(transfer_bad);},"semantic draft cannot be exported as SAFE");
+    transfer_bad=transfer_draft; transfer_bad.id="foreign.rule";
+    should_reject([&]{(void)serialize_correction_rule_draft(transfer_bad);},"forged identity cannot be transferred");
+    transfer_bad=transfer_draft; transfer_bad.fields.push_back("TITLE");
+    should_reject([&]{(void)serialize_correction_rule_draft(transfer_bad);},"transfer cannot silently broaden field scope");
+    transfer_bad=transfer_draft; transfer_bad.case_sensitive=false;
+    should_reject([&]{(void)serialize_correction_rule_draft(transfer_bad);},"transfer cannot broaden value matching");
+    transfer_bad=transfer_draft; transfer_bad.source_kind="builtin";
+    should_reject([&]{(void)serialize_correction_rule_draft(transfer_bad);},"user correction cannot impersonate built-in provenance");
+    transfer_bad=transfer_draft; transfer_bad.replacement=std::string(1,static_cast<char>(0xC2));
+    should_reject([&]{(void)serialize_correction_rule_draft(transfer_bad);},"malformed UTF-8 cannot enter JSON transfer");
+    transfer_bad=transfer_draft; transfer_bad.rationale=std::string(513,'x');
+    should_reject([&]{(void)serialize_correction_rule_draft(transfer_bad);},"unbounded provenance cannot be transferred");
+
     // Collapsed headers are not proposal rows. Expansion preserves the
     // original sorted identities within each safety class.
     std::vector<MetadataDiffRow> grouped_rows(4);

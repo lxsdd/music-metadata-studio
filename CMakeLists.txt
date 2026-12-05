@@ -69,7 +69,7 @@ endif()
 add_executable(djmeta_c_api_tests
     tests/c_api_tests.cpp
 )
-target_link_libraries(djmeta_c_api_tests PRIVATE djmeta_native)
+target_link_libraries(djmeta_c_api_tests PRIVATE djmeta_native djmeta_core)
 target_include_directories(djmeta_c_api_tests PRIVATE include)
 target_compile_features(djmeta_c_api_tests PRIVATE cxx_std_20)
 

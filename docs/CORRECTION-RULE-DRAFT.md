@@ -22,12 +22,30 @@ existing rule-ID collisions, priority overflow and oversized batches. Limits:
 rules and 512-byte scalar values. It never truncates a batch into a claimed
 complete impact result. The copied report is not an importable ruleset.
 
+For lossless transfer, the same Review context menu also offers **Copy correction
+rule JSON**. It repeats the fresh source/impact checks and copies one disabled
+REVIEW rule in the existing schema-v1 envelope. Exact UTF-8 values, stable ID,
+priority, field/match scope and provenance survive the canonical strict parser.
+The envelope is explicitly named `studio.detached-correction-draft` with revision
+`draft-only-v1`; it is not the active ruleset or a replacement for it. No import,
+installation, automatic enabling or profile setting mutation is performed.
+The report and JSON are separate explicit clipboard actions, never background
+learning or a persisted approval.
+
 Portable regression covers immutable originals, REVIEW/disabled defaults,
 exact Unicode values, multivalue/duplicate exclusion, ordering in both
 directions, ID collisions, no-ops and bounds. Original foobar dialog QA dispatches
 the production command, checks the real clipboard, menu and row tooltip,
 preserves identities across sorting and rejects stale/wrong-view/non-Manual/
-multiple/invalid selections without replacing the clipboard.
+multiple/invalid selections without replacing the clipboard. The JSON command
+uses that same production path and rejects the same queued invalid commands.
+Portable round-trip cases include Unicode, quotes, backslashes and JSON-shaped
+literal tag text; enabled/SAFE/foreign-ID/broadened-scope/malformed/oversized
+exports are rejected. Producer output is also passed through the unchanged
+shared native C ABI: a disabled draft is an exact no-op, a deliberately enabled
+synthetic in-memory QA copy proves the fixture can produce a REVIEW proposal,
+and an unsupported schema returns an ABI error. This is ABI compatibility
+coverage, not an installed DJ Library application acceptance claim.
 
 This advances MMS-NRM-07 only for explicit detached drafting and impact review.
 The graphical editor, validated installation/import and complete requirement
