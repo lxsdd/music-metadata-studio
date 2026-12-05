@@ -104,11 +104,19 @@ int main() {
           original_tag_receipt->find(L"Original[2]: B")!=std::wstring::npos &&
           original_tag_receipt->find(L"Original value count: 0")!=std::wstring::npos,
           "original textual receipt preserves sorted field ordinals, repeated names and ordered values without splitting pipes");
-    check(!native_render_original_tag_receipt(0,{}) &&
-          !native_render_original_tag_receipt(0,std::vector<NativeOriginalTagReceiptRow>(129,{0,L"TITLE",{L"X"}})) &&
-          !native_render_original_tag_receipt(0,{{0,L"TITLE",{L"X"}},{0,L"TITLE",{L"Y"}}}) &&
-          !native_render_original_tag_receipt(0,{{0,L"TITLE",{std::wstring(16385,L'x')}}}) &&
-          !native_render_original_tag_receipt(0,{{10000,L"TITLE",{L"X"}}}),
+    const std::vector<NativeOriginalTagReceiptRow> original_tag_empty_rows;
+    const std::vector<NativeOriginalTagReceiptRow> original_tag_excess_rows(129,{0,L"TITLE",{L"X"}});
+    const std::vector<NativeOriginalTagReceiptRow> original_tag_duplicate_rows{
+        {0,L"TITLE",{L"X"}},{0,L"TITLE",{L"Y"}}};
+    const std::vector<NativeOriginalTagReceiptRow> original_tag_oversize_rows{
+        {0,L"TITLE",{std::wstring(16385,L'x')}}};
+    const std::vector<NativeOriginalTagReceiptRow> original_tag_invalid_rows{
+        {10000,L"TITLE",{L"X"}}};
+    check(!native_render_original_tag_receipt(0,original_tag_empty_rows) &&
+          !native_render_original_tag_receipt(0,original_tag_excess_rows) &&
+          !native_render_original_tag_receipt(0,original_tag_duplicate_rows) &&
+          !native_render_original_tag_receipt(0,original_tag_oversize_rows) &&
+          !native_render_original_tag_receipt(0,original_tag_invalid_rows),
           "empty, duplicate, excessive or oversized original inventories never produce truncated receipts");
 
     check(valid_manual_review_value("Tiësto") &&
