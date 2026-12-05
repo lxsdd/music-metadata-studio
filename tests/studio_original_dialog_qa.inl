@@ -789,7 +789,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     correction_report.find(L"With draft: Manual Ω value")!=std::wstring::npos &&
                     read_control(dialog,IDC_BATCH_HINT).find(L"Disabled REVIEW rule draft")==0);
             const HMENU correction_menu=create_normalization_review_copy_menu(false,false,false,false,true);
-            require(correction_menu && GetMenuItemCount(correction_menu)==5 &&
+            require(correction_menu && GetMenuItemCount(correction_menu)==6 &&
                     GetMenuItemID(correction_menu,3)==kNativeCorrectionRuleDraftCommand &&
                     (GetMenuState(correction_menu,3,MF_BYPOSITION)&MF_GRAYED)==0);
             require(GetMenuItemID(correction_menu,4)==kNativeCorrectionRuleJsonCommand &&
@@ -805,6 +805,62 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(correction_parsed.schema_version==1 && correction_parsed.rules.size()==1 &&
                     !correction_parsed.rules[0].enabled && correction_parsed.rules[0].safety==djmeta::SafetyClass::Review &&
                     correction_parsed.rules[0].replacement=="Manual Ω value");
+            // Clipboard transfer intake is independent of Manual decisions
+            // and selected proposal rows. It replaces JSON only on success.
+            const auto clipboard_impact_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeClipboardRuleImpactCommand,0),0);
+            };
+            const auto clipboard_manual_before=state->review_decisions[0][0];
+            state->review_decisions[0][0]={djmeta::ReviewAction::Pending,{}};
+            ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+            native_copy_audit_text_to_clipboard(dialog,from_utf8(correction_transfer_expected));
+            clipboard_impact_command();
+            const auto clipboard_impact_report=from_utf8(read_manual_clipboard_text(dialog));
+            require(clipboard_impact_report.find(L"Clipboard correction draft; origin unverified, not installed")!=std::wstring::npos &&
+                    clipboard_impact_report.find(L"Correction source #:")==std::wstring::npos &&
+                    clipboard_impact_report.find(L"With draft: Manual Ω value")!=std::wstring::npos &&
+                    read_control(dialog,IDC_BATCH_HINT).find(L"Clipboard draft impact copied.")==0 &&
+                    state->review_decisions[0][0].action==djmeta::ReviewAction::Pending &&
+                    state->review_decisions[0][0].manual_value.empty());
+            const HMENU clipboard_impact_menu=create_normalization_review_copy_menu(false,false,true,false,false,true);
+            require(clipboard_impact_menu && GetMenuItemCount(clipboard_impact_menu)==6 &&
+                    GetMenuItemID(clipboard_impact_menu,5)==kNativeClipboardRuleImpactCommand &&
+                    (GetMenuState(clipboard_impact_menu,5,MF_BYPOSITION)&MF_GRAYED)==0 &&
+                    (GetMenuState(clipboard_impact_menu,3,MF_BYPOSITION)&MF_GRAYED)!=0);
+            DestroyMenu(clipboard_impact_menu);
+            const auto clipboard_impact_blocked=[&](const std::wstring& input) {
+                native_copy_audit_text_to_clipboard(dialog,input);
+                clipboard_impact_command();
+                require(from_utf8(read_manual_clipboard_text(dialog))==input &&
+                        read_control(dialog,IDC_BATCH_HINT).find(L"Clipboard rule impact blocked:")==0);
+            };
+            const auto clipboard_valid_json=from_utf8(correction_transfer_expected);
+            native_copy_audit_text_to_clipboard(dialog,L"New clipboard text");
+            bool clipboard_compare_blocked=false;
+            try {
+                native_copy_audit_text_to_clipboard(dialog,L"Unexpected replacement",std::wstring_view(clipboard_valid_json));
+            } catch(const std::runtime_error&) { clipboard_compare_blocked=true; }
+            require(clipboard_compare_blocked && read_manual_clipboard_text(dialog)=="New clipboard text");
+            clipboard_impact_blocked(L"Not a correction draft");
+            clipboard_impact_blocked(std::wstring(16385,L'x'));
+            auto clipboard_enabled_json=clipboard_valid_json;
+            const auto clipboard_enabled_at=clipboard_enabled_json.find(L"\"enabled\": false");
+            require(clipboard_enabled_at!=std::wstring::npos);
+            clipboard_enabled_json.replace(clipboard_enabled_at,std::wstring(L"\"enabled\": false").size(),L"\"enabled\": true");
+            clipboard_impact_blocked(clipboard_enabled_json);
+            state->stale=true; clipboard_impact_blocked(clipboard_valid_json); state->stale=false;
+            state->existing_tags_view=true; clipboard_impact_blocked(clipboard_valid_json); state->existing_tags_view=false;
+            state->checking_snapshot=true; clipboard_impact_blocked(clipboard_valid_json); state->checking_snapshot=false;
+            TabCtrl_SetCurSel(state->tabs,0); clipboard_impact_blocked(clipboard_valid_json); TabCtrl_SetCurSel(state->tabs,1);
+            state->detail_grid.sort_descending=!state->detail_grid.sort_descending;
+            update_metadata_table(*state);
+            native_copy_audit_text_to_clipboard(dialog,clipboard_valid_json); clipboard_impact_command();
+            require(from_utf8(read_manual_clipboard_text(dialog))==clipboard_impact_report &&
+                    state->captured_rules.json==correction_rules_before &&
+                    state->entries[0].staged==correction_staged_before &&
+                    state->analyses[0].proposals==correction_proposals_before);
+            state->review_decisions[0][0]=clipboard_manual_before;
+            correction_select_manual();
             const auto correction_blocked=[&] {
                 native_copy_audit_text_to_clipboard(dialog,L"Correction draft marker");
                 correction_command();
@@ -882,13 +938,14 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
             require(read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
             const HMENU copy_probe_menu=create_normalization_review_copy_menu(true);
-            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==5 &&
+            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==6 &&
                     GetMenuItemID(copy_probe_menu,0)==kNativeReviewReceiptCommand &&
                     GetMenuItemID(copy_probe_menu,1)==kNativeReviewSelectVisibleCommand);
             DestroyMenu(copy_probe_menu);
             const HMENU copy_disabled_menu=create_normalization_review_copy_menu(false);
             require(copy_disabled_menu && (GetMenuState(copy_disabled_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0);
-            require((GetMenuState(copy_disabled_menu,4,MF_BYPOSITION)&MF_GRAYED)!=0);
+            require((GetMenuState(copy_disabled_menu,4,MF_BYPOSITION)&MF_GRAYED)!=0 &&
+                    (GetMenuState(copy_disabled_menu,5,MF_BYPOSITION)&MF_GRAYED)!=0);
             DestroyMenu(copy_disabled_menu);
             wchar_t copy_tooltip[2048]{};
             NMLVGETINFOTIPW copy_help{};
@@ -901,7 +958,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     std::wstring(copy_tooltip).find(L"never accepts")!=std::wstring::npos &&
                     std::wstring(copy_tooltip).find(L"Create rule from my correction")!=std::wstring::npos &&
                     std::wstring(copy_tooltip).find(L"Copy correction rule JSON")!=std::wstring::npos &&
-                    std::wstring(copy_tooltip).find(L"per-source original/active/draft values")!=std::wstring::npos);
+                    std::wstring(copy_tooltip).find(L"per-source original/active/draft values")!=std::wstring::npos &&
+                    std::wstring(copy_tooltip).find(L"Copy impact of clipboard rule draft")!=std::wstring::npos);
             // Same original ListView -> Ctrl+A / context command. Validate
             // complete visible identities before changing any selection.
             const auto select_rows_read=[&] {
@@ -975,7 +1033,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&foreign_select));
             require(select_rows_read()==selection_before);
             const HMENU select_menu=create_normalization_review_copy_menu(false,true);
-            require(select_menu && GetMenuItemCount(select_menu)==5 &&
+            require(select_menu && GetMenuItemCount(select_menu)==6 &&
                     GetMenuItemID(select_menu,1)==kNativeReviewSelectVisibleCommand &&
                     (GetMenuState(select_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0 &&
                     (GetMenuState(select_menu,1,MF_BYPOSITION)&MF_GRAYED)==0);
@@ -1000,7 +1058,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->review_decisions[0][0].manual_value=="Manual Ω value");
             require(read_control(dialog,IDC_BATCH_HINT).find(L"Pending only (display)")==0);
             const HMENU pending_empty_menu=create_normalization_review_copy_menu(false,false,true,true);
-            require(pending_empty_menu && GetMenuItemCount(pending_empty_menu)==5 &&
+            require(pending_empty_menu && GetMenuItemCount(pending_empty_menu)==6 &&
                     GetMenuItemID(pending_empty_menu,2)==kNativeReviewPendingFilterCommand &&
                     (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_CHECKED)!=0 &&
                     (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_GRAYED)==0);

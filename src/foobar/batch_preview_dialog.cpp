@@ -7857,9 +7857,12 @@ djmeta::Rule capture_correction_rule(const PreviewState& state,const std::vector
         state.analyses[source],state.review_decisions[source],proposal,active);
 }
 
-std::wstring capture_correction_rule_report(const PreviewState& state) {
+std::wstring capture_correction_rule_impact_report(const PreviewState& state,
+    const djmeta::Rule& draft,bool imported) {
+    (void)current_normalization_review_analysis(state);
+    if(state.entries.empty() || state.entries.size()>128)
+        throw std::invalid_argument("Rule impact requires 1-128 captured sources.");
     const auto rules=djmeta::parse_ruleset_json(state.captured_rules.json);
-    const auto draft=capture_correction_rule(state,rules.rules);
     std::vector<djmeta::CorrectionRuleSample> samples;
     samples.reserve(state.entries.size());
     for(const auto& entry:state.entries) {
@@ -7885,9 +7888,12 @@ std::wstring capture_correction_rule_report(const PreviewState& state) {
     line(L"Replacement: ",from_utf8(draft.replacement));
     line(L"Priority (after active rules): ",std::to_wstring(draft.priority));
     line(L"Reason: ",from_utf8(draft.rationale));
-    line(L"Source: ",L"user_correction; explicitly requested in Studio");
+    line(L"Source: ",imported
+        ? L"Clipboard correction draft; origin unverified, not installed"
+        : L"user_correction; explicitly requested in Studio");
+    line(L"Origin reference (unverified): ",from_utf8(draft.source_reference));
     line(L"Active ruleset revision (unchanged): ",from_utf8(rules.revision));
-    line(L"Correction source #: ",std::to_wstring(state.selected_track_index+1));
+    if(!imported) line(L"Correction source #: ",std::to_wstring(state.selected_track_index+1));
     line(L"Impact scope: ",L"All captured sources, including tracks hidden by display filters; scalar physical field only");
     line(L"Captured sources: ",std::to_wstring(samples.size()));
     line(L"Eligible scalar sources: ",std::to_wstring(impact.examined));
@@ -7916,6 +7922,12 @@ std::wstring capture_correction_rule_report(const PreviewState& state) {
         L"and no tags, CUE or files were written.\r\n";
     if(out.size()>256u*1024u) throw std::length_error("Correction draft report too large.");
     return out;
+}
+
+std::wstring capture_correction_rule_report(const PreviewState& state) {
+    const auto rules=djmeta::parse_ruleset_json(state.captured_rules.json);
+    const auto draft=capture_correction_rule(state,rules.rules);
+    return capture_correction_rule_impact_report(state,draft,false);
 }
 
 void copy_correction_rule_draft(HWND dialog,PreviewState& state,bool json_transfer=false) {
@@ -7947,8 +7959,37 @@ void copy_correction_rule_draft(HWND dialog,PreviewState& state,bool json_transf
         : L"Disabled REVIEW rule draft and captured-batch impact copied. No rule installed; active rules and decisions unchanged.");
 }
 
+void copy_clipboard_rule_impact(HWND dialog,PreviewState& state) {
+    // This scope is the captured batch, independent of proposal selection or
+    // Manual decisions. The clipboard is read only after an explicit command.
+    (void)current_normalization_review_analysis(state);
+    if(state.entries.empty() || state.entries.size()>128)
+        throw std::invalid_argument("Clipboard rule impact requires 1-128 captured sources.");
+    const auto input=read_manual_clipboard_text(dialog,65536);
+    const auto draft=djmeta::parse_correction_rule_draft_transfer(input);
+    const auto expected_text=from_utf8(input);
+    const auto generation=state.workspace_generation;
+    const auto source=state.selected_track_index;
+    const auto handle=state.entries[source].handle;
+    SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Checking clipboard draft and fresh captured-batch impact...");
+    UpdateWindow(dialog);
+    revalidate_workspace(state,true);
+    const auto report=capture_correction_rule_impact_report(state,draft,true);
+    revalidate_workspace(state,true);
+    if(state.workspace_generation!=generation || state.selected_track_index!=source ||
+       source>=state.entries.size() || state.entries[source].handle!=handle ||
+       report!=capture_correction_rule_impact_report(state,draft,true) ||
+       input!=read_manual_clipboard_text(dialog,65536))
+        throw std::invalid_argument("Clipboard draft, review context or captured sources changed during recheck.");
+    native_copy_audit_text_to_clipboard(dialog,report,std::wstring_view(expected_text));
+    console::print("Music Metadata Studio: clipboard draft impact copied; no rule installed, active rules and media unchanged.");
+    SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+        L"Clipboard draft impact copied. Input JSON replaced by a read-only batch report; no rule installed or decisions changed.");
+}
+
 HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=false,
-    bool pending_allowed=false,bool pending_only=false,bool draft_allowed=false) {
+    bool pending_allowed=false,bool pending_only=false,bool draft_allowed=false,
+    bool clipboard_impact_allowed=false) {
     const HMENU menu=CreatePopupMenu();
     if(menu && !AppendMenuW(menu,MF_STRING|(allowed?MF_ENABLED:MF_GRAYED),kNativeReviewReceiptCommand,
                             L"Copy selected normalization review (Ctrl+C, read-only)")) {
@@ -7971,6 +8012,11 @@ HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=fal
     if(menu && !AppendMenuW(menu,MF_STRING|(draft_allowed?MF_ENABLED:MF_GRAYED),
                             kNativeCorrectionRuleJsonCommand,
                             L"Copy correction rule JSON (disabled REVIEW rule; transfer only)")) {
+        DestroyMenu(menu); return nullptr;
+    }
+    if(menu && !AppendMenuW(menu,MF_STRING|(clipboard_impact_allowed?MF_ENABLED:MF_GRAYED),
+                            kNativeClipboardRuleImpactCommand,
+                            L"Copy impact of clipboard rule draft (replaces clipboard; read-only)")) {
         DestroyMenu(menu); return nullptr;
     }
     return menu;
@@ -9338,6 +9384,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                             "\nRight-click Show pending proposals only to hide decided fields; track/batch action scopes still include all their proposals. "
                             "For one Manual scalar correction, Create rule from my correction copies a disabled REVIEW draft with per-source original/active/draft values and exclusion reasons; never installs rules. "
                             "Copy correction rule JSON transfers one disabled rule in the shared schema; never installs it or replaces active rules. "
+                            "Copy impact of clipboard rule draft reads one disabled JSON rule and replaces the clipboard with fresh batch impact; no local Manual decision or installation. "
                             "Ctrl+A selects visible proposals for this track, excluding group headers and collapsed values. "
                             "Ctrl+C or right-click copies "
                             "normalization review evidence. Copy never accepts or writes metadata.");
@@ -9493,7 +9540,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             bool draft_allowed=false;
             try { (void)capture_correction_rule(*state,{}); draft_allowed=true; } catch(...) {}
             const HMENU menu=create_normalization_review_copy_menu(allowed,select_allowed,
-                pending_allowed,state->review_pending_only,draft_allowed);
+                pending_allowed,state->review_pending_only,draft_allowed,
+                pending_allowed && !state->entries.empty() && state->entries.size()<=128);
             if(!menu) return TRUE;
             POINT point{};
             if(lp==static_cast<LPARAM>(-1)) {
@@ -9504,7 +9552,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             DestroyMenu(menu);
             if(command==kNativeReviewReceiptCommand || command==kNativeReviewSelectVisibleCommand ||
                command==kNativeReviewPendingFilterCommand || command==kNativeCorrectionRuleDraftCommand ||
-               command==kNativeCorrectionRuleJsonCommand)
+               command==kNativeCorrectionRuleJsonCommand || command==kNativeClipboardRuleImpactCommand)
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
             return TRUE;
         }
@@ -10875,6 +10923,15 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 else select_original_tag_inventory(*state);
             } catch(const std::exception& error) {
                 const auto hint=L"Original tag action blocked: "+from_utf8(error.what());
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+            }
+            return TRUE;
+        }
+        if(id==kNativeClipboardRuleImpactCommand) {
+            try { copy_clipboard_rule_impact(dialog,*state); }
+            catch(const std::exception& error) {
+                console::print("Music Metadata Studio: clipboard rule impact failed or blocked; no rule installed or media written.");
+                const auto hint=L"Clipboard rule impact blocked: "+from_utf8(error.what());
                 SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
             }
             return TRUE;

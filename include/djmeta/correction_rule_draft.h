@@ -102,6 +102,19 @@ inline std::string serialize_correction_rule_draft(const Rule& draft) {
     return json;
 }
 
+// A detached transfer is untrusted input, never a request to activate rules.
+// Keep the canonical parser and admit only the one-rule preview envelope.
+inline Rule parse_correction_rule_draft_transfer(std::string_view json) {
+    if(json.empty() || json.size()>16384)
+        throw std::invalid_argument("Correction draft JSON must contain 1-16384 UTF-8 bytes.");
+    const auto parsed=parse_ruleset_json(json);
+    if(parsed.schema_version!=1 || parsed.id!="studio.detached-correction-draft" ||
+       parsed.revision!="draft-only-v1" || parsed.rules.size()!=1)
+        throw std::invalid_argument("Use one disabled Studio correction draft in the supported transfer version.");
+    require_detached_correction_rule(parsed.rules[0]);
+    return parsed.rules[0];
+}
+
 struct CorrectionRuleSample { MetadataDocument original; bool physical=false; };
 enum class CorrectionRuleImpactStatus {
     UnqualifiedSource, TooManyFields, MissingField, DuplicateField, NonScalarField,

@@ -226,6 +226,55 @@ int main() {
     transfer_bad=transfer_draft; transfer_bad.rationale=std::string(513,'x');
     should_reject([&]{(void)serialize_correction_rule_draft(transfer_bad);},"unbounded provenance cannot be transferred");
 
+    // Explicit transfer intake accepts exactly the existing detached envelope.
+    const auto imported_draft=parse_correction_rule_draft_transfer(transfer_json);
+    check(!imported_draft.enabled && imported_draft.safety==SafetyClass::Review &&
+          serialize_correction_rule_draft(imported_draft)==transfer_json,
+          "clipboard preview round-trips the producer without activating or rewriting its rule");
+    const auto mutate_transfer=[&](std::string_view from,std::string_view to) {
+        auto text=transfer_json; const auto at=text.find(from);
+        check(at!=std::string::npos,"transfer mutation must target a real property");
+        text.replace(at,from.size(),to); return text;
+    };
+    const std::vector<std::string> rejected_transfers{
+        std::string{},std::string(16385,' '),transfer_json+"{}",
+        mutate_transfer("draft-only-v1","draft-only-v2"),
+        mutate_transfer("studio.detached-correction-draft","other.ruleset"),
+        mutate_transfer("\"schema_version\": 1","\"schema_version\": 2"),
+        mutate_transfer("\"enabled\": false","\"enabled\": true"),
+        mutate_transfer("\"safety\": \"REVIEW\"","\"safety\": \"SAFE\""),
+        mutate_transfer("user.correction.","foreign.correction."),
+        mutate_transfer("\"fields\": [\"ARTIST\"]","\"fields\": [\"ARTIST\",\"TITLE\"]"),
+        mutate_transfer("\"case_sensitive\": true","\"case_sensitive\": false"),
+        mutate_transfer("\"enabled\": false","\"enabled\": false, \"enabled\": false")};
+    for(const auto& text:rejected_transfers)
+        should_reject([&]{(void)parse_correction_rule_draft_transfer(text);},
+                      "foreign, unsafe, ambiguous, stale-version or oversized transfer cannot enter preview");
+    const auto rule_block=[](const std::string& json) {
+        const std::string marker="\"rules\": [";
+        const auto begin=json.find(marker)+marker.size();
+        return json.substr(begin,json.rfind(']')-begin);
+    };
+    auto second_draft=transfer_draft; second_draft.replacement+=" other";
+    second_draft.id=correction_rule_draft_id(second_draft.fields[0],second_draft.match_value,second_draft.replacement);
+    const auto second_json=serialize_correction_rule_draft(second_draft);
+    const auto first_block=rule_block(transfer_json);
+    const auto two_rules=mutate_transfer(first_block,first_block+","+rule_block(second_json));
+    check(parse_ruleset_json(two_rules).rules.size()==2,
+          "multiple-rule negative fixture must be a valid canonical ruleset with distinct IDs");
+    should_reject([&]{(void)parse_correction_rule_draft_transfer(two_rules);},
+                  "a multi-rule profile cannot impersonate one detached correction");
+    const auto no_rules=mutate_transfer(first_block,"");
+    should_reject([&]{(void)parse_correction_rule_draft_transfer(no_rules);},
+                  "empty transfer cannot produce a success report");
+    const std::vector<Rule> imported_collision{imported_draft};
+    should_reject([&]{(void)preview_correction_rule_impact(imported_draft,imported_collision,alias_samples);},
+                  "imported stable ID cannot replace an existing active rule");
+    auto imported_priority_collision=alias_rules;
+    imported_priority_collision[0].priority=imported_draft.priority;
+    should_reject([&]{(void)preview_correction_rule_impact(imported_draft,imported_priority_collision,alias_samples);},
+                  "imported priority cannot be silently changed to fit new active rules");
+
     // Collapsed headers are not proposal rows. Expansion preserves the
     // original sorted identities within each safety class.
     std::vector<MetadataDiffRow> grouped_rows(4);

@@ -633,18 +633,34 @@ inline constexpr NativeWorkspaceCheckScope native_workspace_command_check_scope(
     }
 }
 
-// The local audit export contains no music paths, tags or credentials.
+// Bounded read-only text exports; content depends on the explicit caller.
 inline bool native_audit_clipboard_text_is_safe(std::wstring_view text) noexcept {
     return !text.empty() && text.size()<=16u*1024u*1024u &&
            text.find(L'\0')==std::wstring_view::npos;
 }
 inline void native_copy_audit_text_to_clipboard(HWND owner,
-                                                std::wstring_view text) {
-    if(!native_audit_clipboard_text_is_safe(text))
+    std::wstring_view text,std::optional<std::wstring_view> expected=std::nullopt) {
+    if(!native_audit_clipboard_text_is_safe(text) ||
+       (expected && !native_audit_clipboard_text_is_safe(*expected)))
         throw std::invalid_argument("Audit clipboard payload invalid or too large");
     if(!OpenClipboard(owner))
         throw std::runtime_error("Cannot open clipboard for batch audit");
     struct Close { ~Close(){CloseClipboard();} } closer;
+    if(expected) {
+        // Compare and replace under one Windows clipboard lock, so another
+        // application cannot substitute new text between intake and output.
+        const auto current=GetClipboardData(CF_UNICODETEXT);
+        const auto bytes=current?GlobalSize(current):0;
+        if(!current || expected->size()>32767 || bytes>65536 || bytes%sizeof(wchar_t)!=0 ||
+           bytes/sizeof(wchar_t)<=expected->size())
+            throw std::runtime_error("Clipboard input changed; copy the draft again.");
+        const auto* current_text=static_cast<const wchar_t*>(GlobalLock(current));
+        if(!current_text) throw std::runtime_error("Cannot verify current clipboard input.");
+        struct Unlock { HANDLE value; ~Unlock(){GlobalUnlock(value);} } unlock{current};
+        if(!std::equal(expected->begin(),expected->end(),current_text) ||
+           current_text[expected->size()]!=L'\0')
+            throw std::runtime_error("Clipboard input changed; copy the draft again.");
+    }
     HGLOBAL handle=GlobalAlloc(GMEM_MOVEABLE,(text.size()+1)*sizeof(wchar_t));
     if(!handle) throw std::bad_alloc();
     auto* memory=static_cast<wchar_t*>(GlobalLock(handle));

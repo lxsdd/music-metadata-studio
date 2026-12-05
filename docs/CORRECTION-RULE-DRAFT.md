@@ -36,6 +36,19 @@ installation, automatic enabling or profile setting mutation is performed.
 The report and JSON are separate explicit clipboard actions, never background
 learning or a persisted approval.
 
+To check a transferred draft against a fresh batch, explicitly choose **Copy
+impact of clipboard rule draft** from the Review context menu. This reads the
+supported single-rule JSON envelope and replaces the clipboard with its fresh
+per-source impact report. It works without a selected proposal or a local Manual
+decision. The report marks the clipboard origin as unverified and does not claim
+that the current track was the source of the correction. Active rule-ID or
+priority conflicts block the preview; the rule is never silently reprioritized.
+Foreign versions/profiles, enabled/non-REVIEW rules, multi-rule payloads, malformed
+or oversized input are rejected. Intake is limited to 16 KiB UTF-8. Captured
+sources, rules, Review context and clipboard input are rechecked before output;
+the final clipboard comparison and replacement share one Windows clipboard lock.
+No rule or profile is imported, installed, enabled or staged by this action.
+
 Portable regression covers immutable originals, REVIEW/disabled defaults,
 exact Unicode values, multivalue/duplicate exclusion, ordering in both
 directions, ID collisions, no-ops and bounds. Original foobar dialog QA dispatches
@@ -55,7 +68,8 @@ synthetic in-memory QA copy proves the fixture can produce a REVIEW proposal,
 and an unsupported schema returns an ABI error. This is ABI compatibility
 coverage, not an installed DJ Library application acceptance claim.
 
-This advances MMS-NRM-07 only for explicit detached drafting and impact review.
+This advances MMS-NRM-07 and the read-only staged-validation portion of MMS-CFG-08
+for explicit detached drafting, transfer intake and impact review.
 The graphical editor, validated installation/import and complete requirement
 remain open. Installed-owner visual acceptance is separate from exact-source
 CI. Productive writers remain disabled.

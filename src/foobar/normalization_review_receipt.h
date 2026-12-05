@@ -10,6 +10,7 @@ inline constexpr unsigned kNativeReviewSelectVisibleCommand=41543u;
 inline constexpr unsigned kNativeReviewPendingFilterCommand=41544u;
 inline constexpr unsigned kNativeCorrectionRuleDraftCommand=41547u;
 inline constexpr unsigned kNativeCorrectionRuleJsonCommand=41548u;
+inline constexpr unsigned kNativeClipboardRuleImpactCommand=41549u;
 struct NativeReviewReceiptRow {
     std::size_t proposal=0,field_index=0,value_index=0;
     std::wstring field,original,proposed,effective;
