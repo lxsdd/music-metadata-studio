@@ -1,4 +1,5 @@
 #include "djmeta/review_decisions.h"
+#include "djmeta/correction_rule_draft.h"
 #include "djmeta/review_display.h"
 #include "../src/foobar/original_tag_receipt.h"
 
@@ -29,6 +30,88 @@ template<typename F> void should_reject(F action, const char* msg) {
 
 int main() {
     using namespace djmeta;
+    // Explicit correction drafts are detached and always disabled REVIEW.
+    const MetadataDocument alias_original{{{"ARTIST",{"Alias "}},{"CUSTOM",{"keep","ordered"}}}};
+    Rule alias_trim; alias_trim.id="qa.alias.trim"; alias_trim.fields={"ARTIST"};
+    const std::vector<Rule> alias_rules{alias_trim};
+    const auto alias_analysis=Engine{}.analyze(alias_original,alias_rules,"unchanged-revision");
+    const std::vector<ReviewDecision> alias_manual{{ReviewAction::ManualValue,"Artist Ω"}};
+    const std::vector<Rule> no_alias_rules;
+    const auto alias_draft=draft_rule_from_correction(alias_original,alias_analysis,alias_manual,0,no_alias_rules);
+    check(!alias_draft.enabled && alias_draft.safety==SafetyClass::Review &&
+          alias_draft.match==MatchKind::Exact && alias_draft.case_sensitive &&
+          alias_draft.fields==std::vector<std::string>{"ARTIST"} &&
+          alias_draft.match_value=="Alias " && alias_draft.replacement=="Artist Ω" &&
+          alias_draft.source_kind=="user_correction",
+          "explicit scalar correction creates disabled exact REVIEW draft");
+    check(draft_rule_from_correction(alias_original,alias_analysis,alias_manual,0,no_alias_rules).id==alias_draft.id,
+          "draft IDs are stable and never use a display row number");
+    const std::vector<CorrectionRuleSample> alias_samples{
+        {alias_original,true}, {{{{"artist",{"Alias "}}}},true},
+        {{{{"ARTIST",{"alias "}}}},true}, // exact value is case-sensitive
+        {{{{"ARTIST",{"Alias ","Other"}}}},true},
+        {{{{"ARTIST",{"Alias "}},{"artist",{"Alias "}}}},true},
+        {alias_original,false}, {{{{"TITLE",{"Alias "}}}},true}};
+    const auto alias_impact=preview_correction_rule_impact(alias_draft,no_alias_rules,alias_samples);
+    check(alias_impact.examined==3 && alias_impact.excluded==4 && alias_impact.exact_matches==2 &&
+          alias_impact.effective_changes==2 && alias_impact.shadowed==0 &&
+          alias_impact.matching_sources==std::vector<std::size_t>{0,1} &&
+          alias_original.fields[1].values==std::vector<std::string>{"keep","ordered"} &&
+          alias_analysis.ruleset_revision=="unchanged-revision" && !alias_draft.enabled,
+          "same engine impact preserves originals, case, source order and excluded multivalues");
+    const auto ordered_draft=draft_rule_from_correction(alias_original,alias_analysis,alias_manual,0,alias_rules);
+    const auto shadowed=preview_correction_rule_impact(ordered_draft,alias_rules,alias_samples);
+    check(shadowed.exact_matches==2 && shadowed.effective_changes==0 && shadowed.shadowed==2,
+          "prior whitespace rule prevents exact alias; impact never claims a correction happened");
+    auto alias_chain_rules=alias_rules;
+    alias_chain_rules[0].transform=TransformKind::ReplaceWith;
+    alias_chain_rules[0].replacement="Alias ";
+    const auto alias_chain_draft=draft_rule_from_correction(alias_original,alias_analysis,alias_manual,0,alias_chain_rules);
+    const auto alias_chain_impact=preview_correction_rule_impact(alias_chain_draft,alias_chain_rules,alias_samples);
+    check(alias_chain_impact.exact_matches==2 && alias_chain_impact.effective_changes==3 &&
+          alias_chain_impact.indirect_matches==1 && alias_chain_impact.affected_sources==std::vector<std::size_t>{0,1,2},
+          "impact includes aliases reached only after existing transforms, not just original matches");
+    const MetadataDocument alias_multi{{{"ARTIST",{"Alias ","Other"}}}};
+    const auto alias_multi_analysis=Engine{}.analyze(alias_multi,alias_rules,"same");
+    const std::vector<ReviewDecision> alias_multi_decisions(alias_multi_analysis.proposals.size(),alias_manual[0]);
+    should_reject([&]{(void)draft_rule_from_correction(alias_multi,alias_multi_analysis,alias_multi_decisions,0,no_alias_rules);},
+                  "a selected multivalue proposal cannot become a scalar alias rule");
+    const MetadataDocument alias_duplicate{{{"ARTIST",{"Alias "}},{"artist",{"Alias "}}}};
+    const auto alias_duplicate_analysis=Engine{}.analyze(alias_duplicate,alias_rules,"same");
+    const std::vector<ReviewDecision> alias_duplicate_decisions(alias_duplicate_analysis.proposals.size(),alias_manual[0]);
+    should_reject([&]{(void)draft_rule_from_correction(alias_duplicate,alias_duplicate_analysis,alias_duplicate_decisions,0,no_alias_rules);},
+                  "duplicate field names cannot become an alias rule");
+    auto alias_bad_manual=alias_manual; alias_bad_manual[0].action=ReviewAction::Accept;
+    should_reject([&]{(void)draft_rule_from_correction(alias_original,alias_analysis,alias_bad_manual,0,no_alias_rules);},
+                  "Accept is not a request to learn a rule");
+    alias_bad_manual=alias_manual; alias_bad_manual[0].manual_value="Alias ";
+    should_reject([&]{(void)draft_rule_from_correction(alias_original,alias_analysis,alias_bad_manual,0,no_alias_rules);},
+                  "manual original-value no-op cannot create a rule");
+    alias_bad_manual[0].manual_value="line\nunsafe";
+    should_reject([&]{(void)draft_rule_from_correction(alias_original,alias_analysis,alias_bad_manual,0,no_alias_rules);},
+                  "unsafe replacement cannot create a rule");
+    alias_bad_manual[0].manual_value=std::string(513,'x');
+    should_reject([&]{(void)draft_rule_from_correction(alias_original,alias_analysis,alias_bad_manual,0,no_alias_rules);},
+                  "draft replacement bound is enforced");
+    auto alias_stale=alias_original; alias_stale.fields[0].values[0]="changed";
+    should_reject([&]{(void)draft_rule_from_correction(alias_stale,alias_analysis,alias_manual,0,no_alias_rules);},
+                  "stale original cannot create draft");
+    auto alias_collision_rules=no_alias_rules; alias_collision_rules.push_back(alias_draft);
+    should_reject([&]{(void)draft_rule_from_correction(alias_original,alias_analysis,alias_manual,0,alias_collision_rules);},
+                  "existing stable rule ID cannot be overwritten");
+    auto alias_limit_rules=alias_rules; alias_limit_rules[0].priority=(std::numeric_limits<int>::max)();
+    should_reject([&]{(void)draft_rule_from_correction(alias_original,alias_analysis,alias_manual,0,alias_limit_rules);},
+                  "rule priority overflow is blocked");
+    auto alias_bad_draft=alias_draft; alias_bad_draft.enabled=true;
+    should_reject([&]{(void)preview_correction_rule_impact(alias_bad_draft,no_alias_rules,alias_samples);},
+                  "impact never accepts an installed/enabled draft");
+    alias_bad_draft=alias_draft; alias_bad_draft.fields={"*"};
+    should_reject([&]{(void)preview_correction_rule_impact(alias_bad_draft,no_alias_rules,alias_samples);},
+                  "wildcard field cannot broaden exact scalar scope");
+    const std::vector<CorrectionRuleSample> alias_oversize(129,alias_samples[0]);
+    should_reject([&]{(void)preview_correction_rule_impact(alias_draft,no_alias_rules,alias_oversize);},
+                  "impact fails closed rather than truncating a large batch");
+
     // Collapsed headers are not proposal rows. Expansion preserves the
     // original sorted identities within each safety class.
     std::vector<MetadataDiffRow> grouped_rows(4);

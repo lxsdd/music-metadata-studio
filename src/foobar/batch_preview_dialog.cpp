@@ -72,6 +72,7 @@
 #include "djmeta/physical_write_confirmation.h"
 #endif
 #include "djmeta/review_decisions.h"
+#include "djmeta/correction_rule_draft.h"
 #include "djmeta/workflow_preview_audit.h"
 #include "djmeta/workflow_file_action_audit.h"
 #include "djmeta/review_physical_postimage.h"
@@ -7837,8 +7838,98 @@ std::wstring capture_normalization_review_receipt(const PreviewState& state) {
     return *receipt;
 }
 
+// Explicit draft only: neither rules_runtime nor review decisions are modified.
+std::size_t selected_correction_proposal(const PreviewState& state) {
+    const auto& analysis=current_normalization_review_analysis(state);
+    if(state.entries.size()>128 || ListView_GetSelectedCount(state.metadata_list)!=1)
+        throw std::invalid_argument("Select one manual scalar correction in a batch of at most 128 sources.");
+    const auto selected=ListView_GetNextItem(state.metadata_list,-1,LVNI_SELECTED);
+    if(selected<0) throw std::invalid_argument("Select one manual correction first.");
+    (void)normalization_review_proposal_at(state,analysis,static_cast<std::size_t>(selected));
+    return state.focused_metadata_rows[state.metadata_view_order[static_cast<std::size_t>(selected)]].proposal_index;
+}
+
+djmeta::Rule capture_correction_rule(const PreviewState& state,const std::vector<djmeta::Rule>& active) {
+    const auto proposal=selected_correction_proposal(state);
+    const auto source=state.selected_track_index;
+    return djmeta::draft_rule_from_correction(
+        metadata_from_file_info(state.entries[source].handle->get_info_ref()->info()),
+        state.analyses[source],state.review_decisions[source],proposal,active);
+}
+
+std::wstring capture_correction_rule_report(const PreviewState& state) {
+    const auto rules=djmeta::parse_ruleset_json(state.captured_rules.json);
+    const auto draft=capture_correction_rule(state,rules.rules);
+    std::vector<djmeta::CorrectionRuleSample> samples;
+    samples.reserve(state.entries.size());
+    for(const auto& entry:state.entries) {
+        const bool physical=entry.handle && entry.input.physical_source_qualified &&
+            entry.handle->get_subsong_index()==0 && !is_external_cue_locator(entry.input.source_path) &&
+            !entry.observed_physical_key.empty() && !entry.observed_source_guard.empty();
+        auto original=physical?metadata_from_file_info(entry.handle->get_info_ref()->info()):djmeta::MetadataDocument{};
+        if(physical && djmeta::fingerprint(original)!=entry.input_fingerprint)
+            throw std::invalid_argument("A rule-impact source changed; refresh the workspace.");
+        samples.push_back({std::move(original),physical});
+    }
+    const auto impact=djmeta::preview_correction_rule_impact(draft,rules.rules,samples);
+    std::wstring out=L"Music Metadata Studio - detached correction rule draft\r\n";
+    const auto line=[&](std::wstring_view label,std::wstring_view value) {
+        out.append(label); out+=native_evidence_receipt_escape(value); out+=L"\r\n";
+        if(out.size()>65536) throw std::length_error("Correction draft report too large.");
+    };
+    line(L"Rule ID: ",from_utf8(draft.id));
+    line(L"Enabled: ",L"false (not installed)"); line(L"Safety: ",L"REVIEW");
+    line(L"Field (case-insensitive name): ",from_utf8(draft.fields[0]));
+    line(L"Match: ",L"Exact, case-sensitive original value");
+    line(L"Original: ",from_utf8(draft.match_value));
+    line(L"Replacement: ",from_utf8(draft.replacement));
+    line(L"Priority (after active rules): ",std::to_wstring(draft.priority));
+    line(L"Reason: ",from_utf8(draft.rationale));
+    line(L"Source: ",L"user_correction; explicitly requested in Studio");
+    line(L"Active ruleset revision (unchanged): ",from_utf8(rules.revision));
+    line(L"Correction source #: ",std::to_wstring(state.selected_track_index+1));
+    line(L"Impact scope: ",L"All captured sources, including tracks hidden by display filters; scalar physical field only");
+    line(L"Captured sources: ",std::to_wstring(samples.size()));
+    line(L"Eligible scalar sources: ",std::to_wstring(impact.examined));
+    line(L"Excluded missing/duplicate/multivalue/unsafe/nonphysical fields: ",std::to_wstring(impact.excluded));
+    line(L"Exact original matches: ",std::to_wstring(impact.exact_matches));
+    line(L"Effective changes versus current rules (not staged decisions): ",std::to_wstring(impact.effective_changes));
+    line(L"Additional changes matched only after existing transformations: ",std::to_wstring(impact.indirect_matches));
+    line(L"Matches not reaching replacement due to existing rule ordering: ",std::to_wstring(impact.shadowed));
+    for(const auto source:impact.matching_sources) line(L"Exact-match source #: ",std::to_wstring(source+1));
+    for(const auto source:impact.affected_sources) line(L"Effective-change source #: ",std::to_wstring(source+1));
+    out+=L"\r\nThis is a human-readable draft, not an importable ruleset or approval. "
+        L"Impact uses the shared engine with a temporary enabled copy after the active rules. "
+        L"Existing rules may prevent an exact original match from reaching this alias. "
+        L"Excluded sources are not covered. No rule was installed, no revision or review decision changed, "
+        L"and no tags, CUE or files were written.\r\n";
+    return out;
+}
+
+void copy_correction_rule_draft(HWND dialog,PreviewState& state) {
+    // Reject invalid selection before any expensive source work or clipboard mutation.
+    (void)capture_correction_rule(state,{});
+    const auto generation=state.workspace_generation;
+    const auto source=state.selected_track_index;
+    const auto proposal=selected_correction_proposal(state);
+    const auto handle=state.entries[source].handle;
+    SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Checking correction rule draft and captured-source impact...");
+    UpdateWindow(dialog);
+    revalidate_workspace(state,true);
+    const auto report=capture_correction_rule_report(state);
+    revalidate_workspace(state,true);
+    if(state.workspace_generation!=generation || state.selected_track_index!=source ||
+       source>=state.entries.size() || state.entries[source].handle!=handle ||
+       selected_correction_proposal(state)!=proposal || report!=capture_correction_rule_report(state))
+        throw std::invalid_argument("Correction, selection or impact scope changed during recheck.");
+    native_copy_audit_text_to_clipboard(dialog,report);
+    console::print("Music Metadata Studio: detached disabled REVIEW correction draft copied; no rule installed or media written.");
+    SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+        L"Disabled REVIEW rule draft and captured-batch impact copied. No rule installed; active rules and decisions unchanged.");
+}
+
 HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=false,
-    bool pending_allowed=false,bool pending_only=false) {
+    bool pending_allowed=false,bool pending_only=false,bool draft_allowed=false) {
     const HMENU menu=CreatePopupMenu();
     if(menu && !AppendMenuW(menu,MF_STRING|(allowed?MF_ENABLED:MF_GRAYED),kNativeReviewReceiptCommand,
                             L"Copy selected normalization review (Ctrl+C, read-only)")) {
@@ -7851,6 +7942,11 @@ HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=fal
     if(menu && !AppendMenuW(menu,MF_STRING|(pending_allowed?MF_ENABLED:MF_GRAYED)|
                             (pending_only?MF_CHECKED:MF_UNCHECKED),kNativeReviewPendingFilterCommand,
                             L"Show pending proposals only (display filter)")) {
+        DestroyMenu(menu); return nullptr;
+    }
+    if(menu && !AppendMenuW(menu,MF_STRING|(draft_allowed?MF_ENABLED:MF_GRAYED),
+                            kNativeCorrectionRuleDraftCommand,
+                            L"Create rule from my correction (copy disabled REVIEW draft + impact)")) {
         DestroyMenu(menu); return nullptr;
     }
     return menu;
@@ -9216,6 +9312,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                             entry.rationales + "\nOriginal: " + entry.original +
                             "\nRule proposal: " + entry.proposed + manual_info+
                             "\nRight-click Show pending proposals only to hide decided fields; track/batch action scopes still include all their proposals. "
+                            "For one Manual scalar correction, Create rule from my correction copies a disabled REVIEW draft and batch impact; never installs rules. "
                             "Ctrl+A selects visible proposals for this track, excluding group headers and collapsed values. "
                             "Ctrl+C or right-click copies "
                             "normalization review evidence. Copy never accepts or writes metadata.");
@@ -9368,8 +9465,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             try { (void)capture_visible_normalization_review_rows(*state); select_allowed=true; } catch(...) {}
             bool pending_allowed=false;
             try { (void)current_normalization_review_analysis(*state); pending_allowed=true; } catch(...) {}
+            bool draft_allowed=false;
+            try { (void)capture_correction_rule(*state,{}); draft_allowed=true; } catch(...) {}
             const HMENU menu=create_normalization_review_copy_menu(allowed,select_allowed,
-                pending_allowed,state->review_pending_only);
+                pending_allowed,state->review_pending_only,draft_allowed);
             if(!menu) return TRUE;
             POINT point{};
             if(lp==static_cast<LPARAM>(-1)) {
@@ -9379,7 +9478,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 point.x,point.y,0,dialog,nullptr);
             DestroyMenu(menu);
             if(command==kNativeReviewReceiptCommand || command==kNativeReviewSelectVisibleCommand ||
-               command==kNativeReviewPendingFilterCommand)
+               command==kNativeReviewPendingFilterCommand || command==kNativeCorrectionRuleDraftCommand)
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
             return TRUE;
         }
@@ -10750,6 +10849,15 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 else select_original_tag_inventory(*state);
             } catch(const std::exception& error) {
                 const auto hint=L"Original tag action blocked: "+from_utf8(error.what());
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+            }
+            return TRUE;
+        }
+        if(id==kNativeCorrectionRuleDraftCommand) {
+            try { copy_correction_rule_draft(dialog,*state); }
+            catch(const std::exception& error) {
+                console::print("Music Metadata Studio: correction rule draft blocked; active rules and media unchanged.");
+                const auto hint=L"Correction rule draft blocked: "+from_utf8(error.what());
                 SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
             }
             return TRUE;
