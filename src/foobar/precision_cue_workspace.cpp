@@ -1161,10 +1161,10 @@ void show_disc_assignment_summary(Workspace& state) {
         L"Choices below are not assignments or edition confirmation.\r\n";
     for(std::size_t d=0;d<state.reviewed_mapping.size();++d) {
         const auto choices=djmeta::inspect_precision_cue_disc_choices(totals,physicals,state.reviewed_mapping,d);
-        summary+=L"\r\nDisc "+std::to_wstring(d+1)+L"; catalog total: "+std::to_wstring(totals[d])+L" ms\r\nAssigned: ";
+        summary+=L"\r\nDisc "+std::to_wstring(d+1)+L": ";
         const auto index=state.reviewed_mapping[d];
         summary+=index<state.files.size()?from_utf8(state.files[index].basename):L"(choose an MP3)";
-        summary+=L"\r\n";
+        summary+=L"\r\n  catalog total: "+std::to_wstring(totals[d])+L" ms\r\n";
         for(const auto& choice:choices) {
             const auto& file=state.files[choice.physical_index];
             summary+=L"  MP3 #"+std::to_wstring(choice.physical_index+1)+L" "+from_utf8(file.basename)+
