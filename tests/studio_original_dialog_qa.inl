@@ -1,0 +1,1234 @@
+// Compiled only into the disposable real-foobar QA component. Deliberately
+// included in the production TU: messages reach batch_dialog_proc itself.
+void run_studio_original_dialog_qa(HWND dialog) {
+    auto* state=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
+    // Each original HWND assertion gets a stable ordinal in the failure
+    // title. The host-smoke runner can identify the failing native check
+    // without uploading logs, binaries, or test artifacts.
+    std::size_t assertion_number=0;
+    const auto require=[&](bool ok,
+        const std::source_location where=std::source_location::current()) {
+        ++assertion_number;
+        if(!ok) throw std::runtime_error(
+            "Studio QA assertion "+std::to_string(assertion_number)+
+            " at line "+std::to_string(where.line()));
+    };
+    require(state && !state->entries.empty() && !state->stale);
+    const auto seed=[&] {
+        state->online_raw_route_valid=true;
+        state->online_raw_route_before="synthetic-before";
+        state->online_raw_route_after="synthetic-after";
+        state->cue_postimage_snapshot.emplace();
+        state->cue_value_preview.emplace();
+        state->cue_value_preview_indices={0};
+        // Detect a missing actual owner-data refresh, not just helper calls.
+        ListView_SetItemCountEx(state->list,777,LVSICF_NOSCROLL);
+    };
+    seed();
+    auto version=state->online_context_version.current();
+    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_MB_QUERY,EN_SETFOCUS),0);
+    require(state->online_context_version.matches(version) && state->online_raw_route_valid);
+    SetDlgItemTextW(dialog,IDC_METADATA_MB_QUERY,L"Synthetic original query edit");
+    require(!state->online_context_version.matches(version));
+    require(!state->online_raw_route_valid && state->online_raw_route_after.empty());
+    require(!state->cue_postimage_snapshot && !state->cue_value_preview &&
+            state->cue_value_preview_indices.empty());
+    require(ListView_GetItemCount(state->list)==static_cast<int>(state->view_order.size()));
+    require(state->table.rows.size()==state->entries.size() && !state->stale);
+    // Editing back cannot re-authorize a response captured before the edit.
+    SetDlgItemTextW(dialog,IDC_METADATA_MB_QUERY,L"");
+    require(!state->online_context_version.matches(version));
+    seed();
+    version=state->online_context_version.current();
+    SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,CB_SETCURSEL,1,0);
+    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_ONLINE_PROVIDER,CBN_SELCHANGE),
+        reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_METADATA_ONLINE_PROVIDER)));
+    require(state->discogs_provider_selected && !state->online_context_version.matches(version));
+    require(!state->online_raw_route_valid && !state->cue_postimage_snapshot &&
+            !state->cue_value_preview && state->cue_value_preview_indices.empty());
+    require(ListView_GetItemCount(state->list)==static_cast<int>(state->view_order.size()));
+    require(!state->stale);
+    // This gate is mandatory: a hidden/non-Find grid must not skip scope QA.
+    require(state->metadata_track_list != nullptr);
+    const auto original_entries=state->entries;
+    const auto original_order=state->track_view_order;
+    const auto original_summaries=state->track_summaries;
+    const auto original_labels=state->cached_track_sort_labels;
+    const auto original_ascending=state->cached_name_order_ascending;
+    const auto original_descending=state->cached_name_order_descending;
+    const auto original_discovery=state->track_discovery;
+    const auto original_grid=state->track_grid;
+    const auto original_detail=state->selected_track_index;
+    const auto original_selected=selected_native_view_ids(
+        state->metadata_track_list,state->track_view_order);
+    const bool original_candidate=state->show_candidate;
+    const bool original_updating=state->updating_track_selection;
+    const auto restore=[&] {
+        state->updating_track_selection=true;
+        state->entries=original_entries;
+        state->track_view_order=original_order;
+        state->track_summaries=original_summaries;
+        state->cached_track_sort_labels=original_labels;
+        state->cached_name_order_ascending=original_ascending;
+        state->cached_name_order_descending=original_descending;
+        state->track_discovery=original_discovery;
+        state->track_grid=original_grid;
+        state->selected_track_index=original_detail;
+        state->show_candidate=original_candidate;
+        state->stale=false;
+        ListView_SetItemCountEx(state->metadata_track_list,
+            static_cast<int>(original_order.size()),LVSICF_NOSCROLL);
+        restore_native_view_selection(state->metadata_track_list,original_order,
+            original_selected,state->selected_track_index);
+        state->updating_track_selection=original_updating;
+    };
+    try {
+        // Synthetic captured records only. SDK handles are identities; no
+        // files are created/read, no Generate handler or writer is invoked.
+        state->updating_track_selection=true;
+        state->show_candidate=true;
+        state->entries.resize(12);
+        for(std::size_t i=0;i<state->entries.size();++i) {
+            auto& entry=state->entries[i];
+            entry.input.source_path="file://C:/mms-synthetic-scope/track-"+
+                std::to_string(i)+".mp3";
+            metadb::get()->handle_create(entry.handle,
+                make_playable_location(entry.input.source_path.c_str(),0));
+            entry.input.physical_source_qualified=true;
+            entry.observed_physical_key="synthetic-id-"+std::to_string(i);
+            entry.observed_source_guard="synthetic-guard-"+std::to_string(i);
+        }
+        const auto project=[&](std::vector<std::size_t> order,
+                               std::vector<std::size_t> selected) {
+            state->track_view_order=std::move(order);
+            ListView_SetItemCountEx(state->metadata_track_list,
+                static_cast<int>(state->track_view_order.size()),LVSICF_NOSCROLL);
+            // Synthetic source identities are not a live foobar snapshot.
+            // Suppress selection-triggered revalidation while constructing the
+            // owner-data projection; real user notifications remain exercised
+            // below, after the projection has reached a consistent state.
+            const bool was_updating=state->updating_track_selection;
+            state->updating_track_selection=true;
+            restore_native_view_selection(state->metadata_track_list,
+                state->track_view_order,selected,state->selected_track_index);
+            state->updating_track_selection=was_updating;
+            // Exercise the original notification handler even when a projection
+            // has the same row count and Windows emits no item change event.
+            NMLISTVIEW changed{};
+            changed.hdr.hwndFrom=state->metadata_track_list;
+            changed.hdr.idFrom=IDC_METADATA_TRACK_LIST;
+            changed.hdr.code=LVN_ITEMCHANGED;
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_TRACK_LIST,
+                reinterpret_cast<LPARAM>(&changed));
+        };
+        const auto accepted=[&](std::vector<std::size_t> expected) {
+            // A failed host gate must identify the scenario and exact state,
+            // rather than being mistaken for a source-identity regression.
+            std::vector<std::size_t> actual;
+            try { actual=marked_precision_cue_sources(*state); }
+            catch(const std::invalid_argument& error) {
+                throw std::runtime_error(
+                    "Studio QA accepted #"+std::to_string(assertion_number+1)+
+                    " stale="+std::to_string(state->stale)+
+                    " refreshing="+std::to_string(state->refreshing)+
+                    " grid="+std::to_string(state->metadata_track_list!=nullptr)+
+                    " candidate="+std::to_string(state->show_candidate)+
+                    ": "+error.what());
+            }
+            require(actual==expected);
+            require(IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE))!=FALSE);
+        };
+        const auto rejected=[&] {
+            bool blocked=false;
+            try { (void)marked_precision_cue_sources(*state); }
+            catch(const std::invalid_argument&) { blocked=true; }
+            require(blocked && !marked_precision_cue_ready(*state));
+        };
+        // More than eight captured records, exactly two marked. The returned
+        // identities follow the visible projection, never the entire batch.
+        project({0,1,2,3,4,5,6,7,8,9,10,11},{2,10}); accepted({2,10});
+        project({11,10,9,8,7,6,5,4,3,2,1,0},{2,10}); accepted({10,2});
+        project({10,7,2},{2,10}); accepted({10,2});
+        project({7,2},{2,10}); accepted({2}); // hidden identity 10 excluded
+        project({7,2},{}); rejected();
+        require(!IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE)));
+        project({0,1,2,3,4,5,6,7,8},{0,1,2,3,4,5,6,7,8}); rejected();
+        project({2,2},{2}); rejected(); // ambiguous row-to-source mapping
+        project({2,10},{2,10}); accepted({2,10});
+        state->entries[10].observed_physical_key=state->entries[2].observed_physical_key;
+        rejected();
+        state->entries[10].observed_physical_key="synthetic-id-10";
+        state->entries[10].observed_source_guard.clear(); rejected();
+        state->entries[10].observed_source_guard="synthetic-guard-10";
+        state->entries[10].input.source_path="file://C:/mms-synthetic-scope/not-mp3.flac";
+        rejected();
+        state->entries[10].input.source_path="file://C:/mms-synthetic-scope/track-10.mp3";
+        metadb::get()->handle_create(state->entries[10].handle,
+            make_playable_location(state->entries[10].input.source_path.c_str(),1));
+        rejected(); // a virtual subsong must never become a physical CUE input
+        metadb::get()->handle_create(state->entries[10].handle,
+            make_playable_location(state->entries[10].input.source_path.c_str(),0));
+        state->stale=true; rejected(); state->stale=false;
+        state->show_candidate=false; rejected(); state->show_candidate=true;
+        project({2,10},{2,10}); accepted({2,10});
+        // Same-count selection replacement must invalidate the captured
+        // CUE review, even though the file-plan row count is unchanged.
+        metadb_handle_list captured_handles;
+        captured_handles.add_item(state->entries[2].handle);
+        captured_handles.add_item(state->entries[10].handle);
+        const std::vector<std::size_t> captured_ids{2,10};
+        require(precision_cue_marked_identity_blocker(
+            *state,captured_ids,captured_handles).empty());
+        state->show_candidate=false;
+        require(precision_cue_marked_identity_blocker(
+            *state,captured_ids,captured_handles).empty());
+        rejected(); // opening a NEW child still requires Find
+        state->show_candidate=true;
+        project({2,3},{2,3}); accepted({2,3});
+        require(ListView_GetSelectedCount(state->metadata_track_list)==2);
+        const auto displayed=marked_precision_cue_sources(*state);
+        require(displayed==std::vector<std::size_t>({2,3}));
+        const auto replaced=precision_cue_marked_identity_blocker(
+            *state,captured_ids,captured_handles);
+        require(replaced.find(L"marked physical selection changed")!=std::wstring::npos);
+        bool replacement_denied=false;
+        try { require_precision_cue_entry_review(replaced); }
+        catch(const std::invalid_argument&) { replacement_denied=true; }
+        require(replacement_denied);
+        project({2,10},{2,10}); accepted({2,10});
+        require(precision_cue_marked_identity_blocker(
+            *state,captured_ids,captured_handles).empty());
+        // Real production table rebuild: two explicitly marked MP3s are
+        // filtered away while other qualified MP3s remain visible.
+        // A visible detail/focus fallback is NOT a new CUE selection.
+        state->track_summaries.resize(12);
+        state->cached_track_sort_labels.clear();
+        for(std::size_t i=0;i<12;++i) {
+            state->track_summaries[i].source_index=i;
+            state->track_summaries[i].music_changes=(i==2 || i==10)?0:1;
+            state->track_summaries[i].extended_changes=0;
+            state->cached_track_sort_labels.push_back(
+                "synthetic-track-"+std::to_string(100+i));
+        }
+        state->cached_name_order_ascending.clear();
+        state->cached_name_order_descending.clear();
+        state->track_grid.sort_column=0;
+        state->track_grid.sort_descending=false;
+        state->track_discovery=djmeta::TrackDiscovery::All;
+        project({0,1,2,3,4,5,6,7,8,9,10,11},{2,10});
+        update_master_table(*state);
+        accepted({2,10});
+        state->track_discovery=djmeta::TrackDiscovery::Changed;
+        update_master_table(*state);
+        require(!state->track_view_order.empty());
+        require(std::find(state->track_view_order.begin(),
+                          state->track_view_order.end(),std::size_t{2})==state->track_view_order.end());
+        require(std::find(state->track_view_order.begin(),
+                          state->track_view_order.end(),std::size_t{10})==state->track_view_order.end());
+        require(ListView_GetSelectedCount(state->metadata_track_list)==0);
+        rejected();
+        require(!IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE)));
+        // A user mark after filtering, not automatic focus, authorizes scope.
+        const auto newly_visible=state->track_view_order.front();
+        project(state->track_view_order,{newly_visible});
+        accepted({newly_visible});
+        // A partial intersection retains only the explicitly marked visible
+        // identity, including across descending sort.
+        state->track_discovery=djmeta::TrackDiscovery::All;
+        project({0,1,2,3,4,5,6,7,8,9,10,11},{2,10});
+        state->track_summaries[2].music_changes=1;
+        state->track_grid.sort_descending=true;
+        update_master_table(*state);
+        state->track_discovery=djmeta::TrackDiscovery::Changed;
+        update_master_table(*state);
+        accepted({2});
+        // Refresh-like empty mark: rebuilding must never invent selection.
+        project(state->track_view_order,{});
+        update_master_table(*state);
+        require(ListView_GetSelectedCount(state->metadata_track_list)==0);
+        rejected();
+    } catch (...) { restore(); throw; }
+    restore();
+    // Native HWND fixture: a physically qualified selected source must be
+    // revalidated by exact host identity and version, independently of the
+    // shared review/file-plan gate. No filesystem probe or writer is used.
+    {
+        const auto& entry=state->entries.at(0);
+        HostFileObservation observed;
+        observed.state=HostFileState::ExistingFile;
+        observed.host_physical_key=entry.observed_physical_key;
+        observed.source_guard=entry.observed_source_guard;
+        require(precision_cue_source_evidence_current(entry,observed));
+        observed.source_guard+="-changed";
+        require(!precision_cue_source_evidence_current(entry,observed));
+        observed.source_guard=entry.observed_source_guard;
+        observed.host_physical_key+="-replaced";
+        require(!precision_cue_source_evidence_current(entry,observed));
+        observed.host_physical_key=entry.observed_physical_key;
+        observed.state=HostFileState::Missing;
+        require(!precision_cue_source_evidence_current(entry,observed));
+        // Native original-host regression for an unexpected observation
+        // exception: no exception escapes the review callback and no
+        // source/target writer is reached.
+        const auto failed=precision_cue_recheck_source_blocker(
+            entry,[]() -> HostFileObservation {
+                throw std::runtime_error("synthetic host observation failure");
+            });
+        require(failed.find(L"could not be rechecked")!=std::wstring::npos);
+        require_precision_cue_entry_review(std::wstring{});
+        bool denied_probe=false;
+        try { require_precision_cue_entry_review(failed); }
+        catch(const std::invalid_argument& error) {
+            denied_probe=std::string(error.what()).find(to_utf8(failed))!=std::string::npos;
+        }
+        require(denied_probe);
+        observed.state=HostFileState::ExistingFile;
+        require(precision_cue_recheck_source_blocker(
+            entry,[&] { return observed; }).empty());
+    }
+    // The actual Studio callback wrapper must accept a valid decision and
+    // convert unexpected selection/owner-data failures into a dispatch blocker.
+    require(precision_cue_review_callback_blocker([] { return std::wstring{}; }).empty());
+    const auto unexpected=precision_cue_review_callback_blocker([]() -> std::wstring {
+        throw std::runtime_error("synthetic owner-data selection failure");
+    });
+    require(unexpected.find(L"could not be rechecked")!=std::wstring::npos);
+    bool unexpected_denied=false;
+    try { require_precision_cue_entry_review(unexpected); }
+    catch(const std::invalid_argument&) { unexpected_denied=true; }
+    require(unexpected_denied);
+    // The same entry gate used by the real Generate CUE command must
+    // accept a valid review and preserve the original stale-plan reason.
+    // No CUE export or media writer is invoked.
+    require_precision_cue_entry_review(std::wstring{});
+    const auto saved_collisions=state->table.raw_collision_items;
+    try {
+        ++state->table.raw_collision_items;
+        const auto blocked=current_unified_preview_decision(
+            *state,state->entries.size());
+        require(!blocked.preview_allowed && !blocked.reason.empty());
+        bool refused=false;
+        try { require_precision_cue_entry_review(blocked.reason); }
+        catch(const std::invalid_argument& error) {
+            const std::string diagnostic=error.what();
+            refused=diagnostic.find(to_utf8(blocked.reason))!=std::string::npos;
+        }
+        require(refused);
+    } catch (...) {
+        state->table.raw_collision_items=saved_collisions;
+        throw;
+    }
+    state->table.raw_collision_items=saved_collisions;
+    // Native original HWND: the Review and File plan pages must expose
+    // the exact same joint decision as the dispatch gate. Exercise the
+    // positive selection and a deliberately stale synthetic file plan.
+    const auto before_tab=TabCtrl_GetCurSel(state->tabs);
+    const auto before_metadata=state->show_metadata;
+    const auto assert_display=[&](const NativeUnifiedPreviewDecision& decision) {
+        wchar_t hint[4096]{};
+        GetDlgItemTextW(dialog,IDC_BATCH_HINT,hint,4096);
+        require(std::wstring_view(hint).find(decision.reason)!=std::wstring_view::npos);
+    };
+    try {
+        const auto ready=current_unified_preview_decision(*state,state->entries.size());
+        TabCtrl_SetCurSel(state->tabs,1);
+        show_preview_page(dialog,*state,true,false);
+        assert_display(ready);
+        // Ordinary Review repaint (selection, decisions and Undo all use
+        // this path) must not erase the joint dispatch reason.
+        update_metadata_table(*state);
+        assert_display(ready);
+        TabCtrl_SetCurSel(state->tabs,2);
+        show_preview_page(dialog,*state,false,false);
+        assert_display(ready);
+        ++state->table.raw_collision_items;
+        const auto stale=current_unified_preview_decision(*state,state->entries.size());
+        require(!stale.preview_allowed && stale.reason.find(L"file plan stale")!=std::wstring::npos);
+        update_workflow_audit_hint(*state);
+        assert_display(stale);
+        TabCtrl_SetCurSel(state->tabs,1);
+        show_preview_page(dialog,*state,true,false);
+        assert_display(stale);
+        update_metadata_table(*state);
+        assert_display(stale);
+        bool denied=false;
+        try { require_precision_cue_entry_review(stale.reason); }
+        catch(const std::invalid_argument& error) {
+            denied=std::string(error.what()).find(to_utf8(stale.reason))!=std::string::npos;
+        }
+        require(denied);
+        --state->table.raw_collision_items;
+        update_metadata_table(*state);
+        assert_display(ready);
+        // Actual native Undo command restores in-memory route state and
+        // recomputes the File plan footer. No writer is available here.
+        for(const int undo_page:{1,2}) {
+            TabCtrl_SetCurSel(state->tabs,undo_page);
+            show_preview_page(dialog,*state,undo_page==1,false);
+            PreviewUndoFrame undo;
+            undo.kind=PreviewUndoFrame::Kind::Route;
+            undo.previous_entries.emplace(0,state->entries.at(0));
+            undo.previous_choice=state->current_choice;
+            const auto original_action=state->entries.at(0).file_action;
+            state->entries.at(0).file_action=original_action==djmeta::FileAction::Copy
+                ? djmeta::FileAction::Move : djmeta::FileAction::Copy;
+            state->last_preview_undo=std::move(undo);
+            update_table(*state);
+            // A queued Undo against a stale workspace cannot consume the saved
+            // frame or restore an obsolete approval, even with an enabled HWND.
+            state->stale=true;
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_UNDO,BN_CLICKED),0);
+            require(state->last_preview_undo.has_value());
+            require(state->entries.at(0).file_action!=original_action);
+            state->stale=false;
+            EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),TRUE);
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"obsolete pre-Undo status");
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_UNDO,BN_CLICKED),0);
+            require(!state->last_preview_undo);
+            require(state->entries.at(0).file_action==original_action);
+            assert_display(current_unified_preview_decision(*state,state->entries.size()));
+        }
+        // A nonempty History must render the actual Undo rows, not just
+        // accept insertion into an otherwise blank original-host ListView.
+        TabCtrl_SetCurSel(state->tabs,3);
+        show_history_page(dialog,*state);
+        require(state->history_view_order.size()>=2);
+        require(native_history_rows_match(state->history_list,state->history_visible_sequences));
+        for(std::size_t row=0;row<state->history_view_order.size();++row) {
+            const auto& event=state->preview_history.events().at(state->history_view_order[row]);
+            const std::array<std::wstring,6> expected{
+                std::to_wstring(event.sequence),preview_history_action(event.kind),
+                preview_history_scope(event),std::to_wstring(event.sources),
+                std::to_wstring(event.items),preview_history_source_label(event,state->entries.size())};
+            for(int column=0;column<6;++column) {
+                wchar_t text[129]{};
+                LVITEMW cell{};
+                cell.mask=LVIF_TEXT;
+                cell.iItem=static_cast<int>(row);
+                cell.iSubItem=column;
+                cell.pszText=text;
+                cell.cchTextMax=129;
+                require(SendMessageW(state->history_list,LVM_GETITEMW,0,
+                    reinterpret_cast<LPARAM>(&cell))!=FALSE);
+                require(std::wstring(text)==expected[static_cast<std::size_t>(column)]);
+            }
+        }
+        // Original parent observer and native filter: no paths, metadata,
+        // consent replay or physical operation are part of a preview event.
+        const auto before_cue=state->preview_history.total_actions();
+        bool cue_scope_current=true;
+        auto cue_check=[&]() -> std::wstring {
+            return cue_scope_current?std::wstring{}:L"BLOCKED: synthetic scope changed";
+        };
+        auto notice=make_precision_history_recorder(dialog,{0},cue_check);
+        require(notice(1,2)==before_cue+1);
+        require(state->preview_history.total_actions()==before_cue+1);
+        const auto& cue_event=state->preview_history.events().back();
+        require(cue_event.kind==PreviewHistoryKind::PrecisionCuePreview &&
+                cue_event.sources==1 && cue_event.items==2 && cue_event.source_index==0);
+        state->stale=true; notice(1,2); state->stale=false;
+        cue_scope_current=false; notice(1,2); cue_scope_current=true;
+        notice(2,2); notice(1,0); notice(1,1000001);
+        make_precision_history_recorder(dialog,{0,0},cue_check)(2,2);
+        make_precision_history_recorder(dialog,{state->entries.size()},cue_check)(1,1);
+        make_precision_history_recorder(dialog,{0},[]() -> std::wstring {throw 7;})(1,1);
+        require(state->preview_history.total_actions()==before_cue+1);
+        const HWND filter=GetDlgItem(dialog,IDC_BATCH_HISTORY_FILTER);
+        require(SendMessageW(filter,CB_GETCOUNT,0,0)==9);
+        const auto cue_filter=static_cast<int>(PreviewHistoryFilter::PrecisionCue);
+        SendMessageW(filter,CB_SETCURSEL,cue_filter,0);
+        SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_HISTORY_FILTER,CBN_SELCHANGE),
+                     reinterpret_cast<LPARAM>(filter));
+        require(state->history_filter==PreviewHistoryFilter::PrecisionCue &&
+                state->history_view_order.size()==1 &&
+                native_history_rows_match(state->history_list,state->history_visible_sequences));
+        wchar_t cue_action[128]{};
+        LVITEMW cue_cell{};
+        cue_cell.mask=LVIF_TEXT; cue_cell.iItem=0; cue_cell.iSubItem=1;
+        cue_cell.pszText=cue_action; cue_cell.cchTextMax=128;
+        require(SendMessageW(state->history_list,LVM_GETITEMW,0,
+                            reinterpret_cast<LPARAM>(&cue_cell))!=FALSE);
+        require(std::wstring(cue_action)==L"Preview Precision CUE");
+        const auto receipt=preview_history_export_tsv(state->preview_history,
+            PreviewHistoryFilter::PrecisionCue,0,state->entries.size());
+        require(receipt && receipt->find(L"Reviewed disc mapping")!=std::wstring::npos &&
+                receipt->find(L"CUE preview 1")!=std::wstring::npos);
+        ListView_SetItemState(state->history_list,0,LVIS_SELECTED|LVIS_FOCUSED,
+                              LVIS_SELECTED|LVIS_FOCUSED);
+        navigate_preview_history(dialog,*state,0);
+        wchar_t cue_hint[256]{};
+        GetDlgItemTextW(dialog,IDC_BATCH_HINT,cue_hint,256);
+        require(std::wstring(cue_hint).find(L"never restores")!=std::wstring::npos &&
+                TabCtrl_GetCurSel(state->tabs)==3);
+        TOOLINFOW help{};
+        wchar_t tooltip[512]{};
+        help.cbSize=sizeof(help); help.hwnd=dialog;
+        help.uId=reinterpret_cast<UINT_PTR>(filter); help.lpszText=tooltip;
+        SendMessageW(state->help_tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&help));
+        require(std::wstring(tooltip).find(L"still-current report")!=std::wstring::npos);
+        SendMessageW(filter,CB_SETCURSEL,0,0);
+        SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_HISTORY_FILTER,CBN_SELCHANGE),0);
+        // Original HWND name-only template editing in the disposable host
+        // profile. Restore all saved UX settings; never invoke media writers.
+        {
+            struct RestoreProfiles {
+                HWND dialog;
+                PreviewState* state;
+                std::vector<djmeta::NamedRouteProfile> profiles;
+                std::wstring name,root,pattern;
+                std::optional<djmeta::NamedRouteProfile> selected;
+                ~RestoreProfiles() {
+                    store_named_routes(profiles);
+                    rebuild_route_picker(dialog,name);
+                    SetDlgItemTextW(dialog,IDC_BATCH_DESTINATION,root.c_str());
+                    SetDlgItemTextW(dialog,IDC_BATCH_PATTERN,pattern.c_str());
+                    state->selected_route_template=selected;
+                    EnableWindow(GetDlgItem(dialog,IDC_BATCH_PROFILE_RENAME),selected?TRUE:FALSE);
+                }
+            } restore_profiles{dialog,state,load_named_routes(),
+                read_control(dialog,IDC_BATCH_PROFILE_PICKER),
+                read_control(dialog,IDC_BATCH_DESTINATION),read_control(dialog,IDC_BATCH_PATTERN),
+                state->selected_route_template};
+            const std::vector<djmeta::NamedRouteProfile> fixtures{
+                {"Synthetic route A",R"(C:\Synthetic\A)","%artist% - %title%"},
+                {"Synthetic route B",R"(C:\Synthetic\B)","%album%/%title%"}};
+            const auto batch_snapshot=[&] {
+                std::vector<std::string> values{state->current_choice.display_name,
+                    state->current_choice.destination_root,state->current_choice.titleformat_expression,
+                    std::to_string(state->preview_history.total_actions()),
+                    std::to_string(state->last_preview_undo.has_value())};
+                for(const auto& entry:state->entries) {
+                    for(const auto& value:{entry.input.profile,entry.input.destination_root,
+                        entry.input.raw_relative_path,entry.input_fingerprint,
+                        entry.route_expression,djmeta::fingerprint(entry.staged)}) values.push_back(value);
+                    values.push_back(std::to_string(static_cast<int>(entry.file_action)));
+                }
+                for(const auto& row:state->review_decisions) for(const auto& decision:row) {
+                    values.push_back(std::to_string(static_cast<int>(decision.action)));
+                    values.push_back(decision.manual_value);
+                }
+                return values;
+            };
+            const auto before_batch=batch_snapshot();
+            store_named_routes(fixtures);
+            rebuild_route_picker(dialog,L"Synthetic route A");
+            TabCtrl_SetCurSel(state->tabs,2);
+            show_preview_page(dialog,*state,false,false);
+            const HWND picker=GetDlgItem(dialog,IDC_BATCH_PROFILE_PICKER);
+            const HWND rename=GetDlgItem(dialog,IDC_BATCH_PROFILE_RENAME);
+            require(rename && IsWindowVisible(rename) && !IsWindowEnabled(rename));
+            const auto choose=[&](int row) {
+                require(SendMessageW(picker,CB_SETCURSEL,row,0)==row);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_PROFILE_PICKER,CBN_SELCHANGE),
+                             reinterpret_cast<LPARAM>(picker));
+            };
+            const auto click=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_PROFILE_RENAME,BN_CLICKED),
+                             reinterpret_cast<LPARAM>(rename));
+            };
+            const auto hint=[&] { return read_control(dialog,IDC_BATCH_HINT); };
+            choose(0); // immutable built-in; a forged disabled click fails inline
+            require(!IsWindowEnabled(rename));
+            click(); require(load_named_routes()==fixtures && hint().find(L"blocked")!=std::wstring::npos);
+            store_named_routes({fixtures[1],fixtures[0]});
+            choose(static_cast<int>(legacy_move_route_count));
+            require(state->selected_route_template==fixtures[0] &&
+                    read_control(dialog,IDC_BATCH_DESTINATION)==from_utf8(fixtures[0].destination_root));
+            store_named_routes({fixtures[1]});
+            choose(static_cast<int>(legacy_move_route_count));
+            require(!state->selected_route_template && !IsWindowEnabled(rename) &&
+                    hint().find(L"selection changed")!=std::wstring::npos);
+            store_named_routes(fixtures);
+            choose(static_cast<int>(legacy_move_route_count));
+            require(IsWindowEnabled(rename) && state->selected_route_template==fixtures[0]);
+            click(); require(load_named_routes()==fixtures && hint().find(L"unchanged")!=std::wstring::npos);
+            for(const auto* name:{L"sInGlEs",L"SYNTHETIC ROUTE B",L""}) {
+                SetWindowTextW(picker,name); click();
+                require(load_named_routes()==fixtures && hint().find(L"blocked")!=std::wstring::npos);
+            }
+            auto revised=fixtures;
+            revised[0].destination_root=R"(C:\Synthetic\Changed)";
+            store_named_routes(revised);
+            SetWindowTextW(picker,L"Synthetic renamed"); click();
+            require(load_named_routes()==revised && hint().find(L"select it again")!=std::wstring::npos);
+            choose(static_cast<int>(legacy_move_route_count));
+            revised[1].titleformat_expression="%title% - unrelated new setting";
+            store_named_routes(revised); // preserve an unrelated later setting
+            SetDlgItemTextW(dialog,IDC_BATCH_DESTINATION,L"D:\\Unsaved batch destination");
+            SetWindowTextW(picker,L"Synthetic Ω renamed"); click();
+            auto expected=revised; expected[0].name="Synthetic Ω renamed";
+            require(load_named_routes()==expected);
+            require(read_control(dialog,IDC_BATCH_PROFILE_PICKER)==L"Synthetic Ω renamed");
+            require(read_control(dialog,IDC_BATCH_DESTINATION)==L"D:\\Unsaved batch destination");
+            require(hint().find(L"current batch unchanged")!=std::wstring::npos);
+            require(batch_snapshot()==before_batch && !IsWindowEnabled(rename));
+            click(); require(load_named_routes()==expected); // no inherited rename target
+            TOOLINFOW rename_help{};
+            wchar_t rename_tooltip[512]{};
+            rename_help.cbSize=sizeof(rename_help); rename_help.hwnd=dialog;
+            rename_help.uId=reinterpret_cast<UINT_PTR>(rename); rename_help.lpszText=rename_tooltip;
+            SendMessageW(state->help_tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&rename_help));
+            require(std::wstring(rename_tooltip).find(L"edit its name")!=std::wstring::npos &&
+                    std::wstring(rename_tooltip).find(L"current batch stay unchanged")!=std::wstring::npos);
+            RECT previous{};
+            require(GetWindowRect(picker,&previous)!=FALSE);
+            LONG action_top=0;
+            for(const int id:{IDC_BATCH_PROFILE_SAVE,IDC_BATCH_PROFILE_RENAME,
+                              IDC_BATCH_PROFILE_DELETE,IDC_BATCH_PROFILE_COPY,IDC_BATCH_PROFILE_PASTE}) {
+                RECT current{}; require(GetWindowRect(GetDlgItem(dialog,id),&current)!=FALSE);
+                require(current.left>=previous.right);
+                if(action_top) require(current.top==action_top);
+                action_top=current.top; previous=current;
+            }
+            // Actual route Undo replaces the picker context and retires its
+            // rename target, without renaming or restoring a saved template.
+            choose(static_cast<int>(legacy_move_route_count));
+            require(IsWindowEnabled(rename) && state->selected_route_template.has_value());
+            PreviewUndoFrame route_undo;
+            route_undo.kind=PreviewUndoFrame::Kind::Route;
+            route_undo.previous_entries.emplace(0,state->entries.at(0));
+            route_undo.previous_choice=state->current_choice;
+            state->entries.at(0).file_action=state->entries.at(0).file_action==djmeta::FileAction::Copy
+                ? djmeta::FileAction::Move:djmeta::FileAction::Copy;
+            state->last_preview_undo=std::move(route_undo);
+            update_table(*state);
+            EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),TRUE);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_UNDO,BN_CLICKED),0);
+            require(!state->last_preview_undo && !state->selected_route_template &&
+                    !IsWindowEnabled(rename) && load_named_routes()==expected);
+            TabCtrl_SetCurSel(state->tabs,1); show_preview_page(dialog,*state,true,false);
+            require(!IsWindowVisible(rename));
+            TabCtrl_SetCurSel(state->tabs,3); show_history_page(dialog,*state);
+            require(!IsWindowVisible(rename));
+        }
+        // Original Review HWND -> current proposal IDs -> real Unicode
+        // clipboard. The isolated host source stays unchanged; only synthetic
+        // analysis/decision fixtures and a separately generated tagged WAV are restored.
+        {
+            struct RestoreReviewCopy {
+                PreviewState* model;
+                std::vector<PreviewEntry> entries;
+                std::filesystem::path temporary_directory;
+                std::vector<djmeta::AnalysisResult> analyses;
+                std::vector<std::vector<djmeta::ReviewDecision>> decisions;
+                std::vector<djmeta::MetadataDiffRow> rows;
+                djmeta::TrackDiffIndex index;
+                djmeta::ReviewGridLayout<5> layout;
+                djmeta::MetadataFocus focus;
+                std::array<bool,3> expanded;
+                std::size_t source;
+                bool inventory;
+                bool pending_only;
+                bool saved_pending_only;
+                std::vector<djmeta::TrackReviewSummary> summaries;
+                djmeta::BatchPreviewTable table;
+                std::vector<std::size_t> file_order;
+                SessionPreviewHistory history;
+                std::optional<PreviewUndoFrame> undo;
+                BYTE keys[256]{};
+                ~RestoreReviewCopy() {
+                    SetKeyboardState(keys);
+                    model->entries=std::move(entries);
+                    model->analyses=std::move(analyses); model->review_decisions=std::move(decisions);
+                    model->metadata_rows=std::move(rows); model->metadata_row_index=std::move(index);
+                    model->detail_grid=layout; model->metadata_focus=focus; model->review_group_expanded=expanded;
+                    model->selected_track_index=source; model->existing_tags_view=inventory;
+                    model->review_pending_only=pending_only;
+                    store_review_pending_only(saved_pending_only);
+                    model->track_summaries=std::move(summaries); model->table=std::move(table);
+                    model->view_order=std::move(file_order); model->preview_history=std::move(history);
+                    model->last_preview_undo=std::move(undo);
+                    refresh_preview_history_list(*model);
+                    update_master_table(*model);
+                    SendDlgItemMessageW(model->dialog,IDC_METADATA_FILTER,CB_SETCURSEL,
+                        inventory?3:static_cast<WPARAM>(focus),0);
+                    model->focused_track_index=static_cast<std::size_t>(-1);
+                    update_metadata_table(*model);
+                    std::error_code cleanup_error;
+                    std::filesystem::remove_all(temporary_directory,cleanup_error);
+                }
+            } restore_review_copy{state,state->entries,{},state->analyses,state->review_decisions,state->metadata_rows,
+                state->metadata_row_index,state->detail_grid,state->metadata_focus,state->review_group_expanded,
+                state->selected_track_index,state->existing_tags_view,state->review_pending_only,
+                load_review_pending_only(),state->track_summaries,state->table,state->view_order,
+                state->preview_history,state->last_preview_undo};
+            require(GetKeyboardState(restore_review_copy.keys)!=FALSE);
+            state->review_pending_only=false;
+            // Generate initial fixture bytes; never write tags to a selected host source.
+            const auto copy_directory=std::filesystem::temp_directory_path()/
+                (L"studio-review-receipt-"+std::to_wstring(GetCurrentProcessId())+L"-"+
+                    std::to_wstring(GetTickCount64()));
+            require(std::filesystem::create_directory(copy_directory));
+            restore_review_copy.temporary_directory=copy_directory;
+            const auto copy_path=copy_directory/L"Synthetic-review.wav";
+            std::string copy_wave;
+            const auto copy_append_number=[&](std::uint32_t value,unsigned width) {
+                for(unsigned byte=0;byte<width;++byte) copy_wave.push_back(static_cast<char>((value>>(8*byte))&255u));
+            };
+            copy_wave="RIFF"; copy_append_number(0,4); copy_wave+="WAVEfmt "; copy_append_number(16,4);
+            copy_append_number(1,2); copy_append_number(1,2); copy_append_number(8000,4);
+            copy_append_number(16000,4); copy_append_number(2,2); copy_append_number(16,2);
+            copy_wave+="data"; copy_append_number(16000,4); copy_wave.append(16000,'\0');
+            std::string copy_info="INFO";
+            for(const auto& copy_tag:std::array<std::pair<std::string,std::string>,2>{{
+                {"INAM","Synthetic review title"},{"IART","Synthetic review artist"}}}) {
+                copy_info+=copy_tag.first;
+                const auto copy_length=static_cast<std::uint32_t>(copy_tag.second.size()+1);
+                for(unsigned byte=0;byte<4;++byte) copy_info.push_back(static_cast<char>((copy_length>>(8*byte))&255u));
+                copy_info+=copy_tag.second; copy_info.push_back('\0');
+                if(copy_length%2) copy_info.push_back('\0');
+            }
+            copy_wave+="LIST"; copy_append_number(static_cast<std::uint32_t>(copy_info.size()),4); copy_wave+=copy_info;
+            const auto copy_riff_size=static_cast<std::uint32_t>(copy_wave.size()-8);
+            for(unsigned byte=0;byte<4;++byte) copy_wave[4+byte]=static_cast<char>((copy_riff_size>>(8*byte))&255u);
+            { std::ofstream copy_output(copy_path,std::ios::binary);
+              copy_output.write(copy_wave.data(),static_cast<std::streamsize>(copy_wave.size()));
+              require(copy_output.good()); }
+            const auto copy_path_u8=copy_path.u8string();
+            const std::string copy_raw_path(reinterpret_cast<const char*>(copy_path_u8.data()),copy_path_u8.size());
+            pfc::string8 copy_canonical;
+            filesystem::g_get_canonical_path(copy_raw_path.c_str(),copy_canonical);
+            const std::string copy_url=copy_canonical.c_str();
+            metadb_handle_ptr copy_handle;
+            metadb::get()->handle_create(copy_handle,make_playable_location(copy_url.c_str(),0));
+            // Cache only original decoder results; finalize actual SDK hints on the UI thread.
+            auto copy_hints=std::async(std::launch::async,[copy_url] {
+                input_info_reader::ptr copy_reader;
+                input_entry::g_open_for_info_read(copy_reader,nullptr,copy_url.c_str(),fb2k::noAbort);
+                auto copy_result=metadb_hint_list::create();
+                copy_result->add_hint_reader(copy_url.c_str(),copy_reader,fb2k::noAbort);
+                return copy_result;
+            }).get();
+            copy_hints->on_done();
+            const auto copy_observation=probe_host_file_readonly(copy_url);
+            require(copy_observation.state==HostFileState::ExistingFile);
+            auto& copy_entry=state->entries.at(0);
+            copy_entry.handle=copy_handle;
+            copy_entry.input.source_path=copy_url; copy_entry.input.physical_id=copy_url;
+            copy_entry.observed_physical_key=copy_observation.host_physical_key;
+            copy_entry.observed_source_guard=copy_observation.source_guard;
+            copy_entry.input.source_physical_key=copy_observation.host_physical_key;
+            copy_entry.input.physical_source_qualified=true;
+            const auto copy_original_doc=metadata_from_file_info(copy_handle->get_info_ref()->info());
+            copy_entry.input_fingerprint=djmeta::fingerprint(copy_original_doc);
+            copy_entry.staged=copy_original_doc;
+            std::vector<djmeta::Rule> copy_rules;
+            for(const auto& copy_field:copy_original_doc.fields) {
+                if(copy_field.values.empty() || (_stricmp(copy_field.name.c_str(),"TITLE")!=0 &&
+                    _stricmp(copy_field.name.c_str(),"ARTIST")!=0)) continue;
+                djmeta::Rule copy_rule;
+                copy_rule.id="qa.review-receipt."+std::to_string(copy_rules.size());
+                copy_rule.fields={copy_field.name}; copy_rule.transform=djmeta::TransformKind::ReplaceWith;
+                copy_rule.replacement="Synthetic proposal "+std::to_string(copy_rules.size());
+                copy_rule.safety=copy_rules.empty()?djmeta::SafetyClass::Review:djmeta::SafetyClass::Confident;
+                copy_rule.rationale="Synthetic original-dialog evidence";
+                copy_rules.push_back(copy_rule);
+                if(copy_rules.size()==2) break;
+            }
+            if(copy_rules.size()!=2) {
+                std::string copy_fields;
+                for(const auto& copy_field:copy_original_doc.fields) copy_fields+=" ["+copy_field.name+"]";
+                throw std::runtime_error("Synthetic WAV decoder must expose TITLE and ARTIST; actual fields:"+copy_fields);
+            }
+            require(copy_rules.size()==2);
+            state->analyses[0]=djmeta::Engine{}.analyze(copy_original_doc,copy_rules,"qa-review-receipt");
+            require(state->analyses[0].proposals.size()>=2);
+            state->review_decisions[0].assign(state->analyses[0].proposals.size(),{});
+            state->review_decisions[0][0]={djmeta::ReviewAction::ManualValue,"Manual Ω value"};
+            state->review_decisions[0][1]={djmeta::ReviewAction::Reject,{}};
+            state->metadata_rows=djmeta::describe_metadata_diffs(state->analyses);
+            state->metadata_row_index=djmeta::index_track_diffs(state->metadata_rows,state->entries.size());
+            state->selected_track_index=0; state->focused_track_index=static_cast<std::size_t>(-1);
+            state->existing_tags_view=false; state->metadata_focus=djmeta::MetadataFocus::All;
+            state->review_group_expanded={true,true,true};
+            TabCtrl_SetCurSel(state->tabs,1); show_preview_page(dialog,*state,true,false);
+            SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_SETCURSEL,2,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_FILTER,CBN_SELCHANGE),0);
+            const auto select_copy_proposals=[&] {
+                ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                int copy_selected=0;
+                for(std::size_t copy_row=0;copy_row<state->metadata_view_order.size();++copy_row) {
+                    if(state->metadata_view_group[copy_row]!=-1) continue;
+                    const auto copy_index=state->metadata_view_order[copy_row];
+                    if(state->focused_metadata_rows[copy_index].proposal_index>=2) continue;
+                    ListView_SetItemState(state->metadata_list,static_cast<int>(copy_row),LVIS_SELECTED,LVIS_SELECTED);
+                    ++copy_selected;
+                }
+                require(copy_selected==2);
+            };
+            select_copy_proposals();
+            // Original Review command: explicit manual correction -> detached
+            // disabled REVIEW draft + full captured-batch impact on clipboard.
+            const auto correction_rules_before=state->captured_rules.json;
+            const auto correction_staged_before=state->entries[0].staged;
+            const auto correction_proposals_before=state->analyses[0].proposals;
+            const auto correction_select_manual=[&] {
+                ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                for(std::size_t row=0;row<state->metadata_view_order.size();++row) {
+                    if(state->metadata_view_group[row]!=-1) continue;
+                    if(state->focused_metadata_rows[state->metadata_view_order[row]].proposal_index==0)
+                        ListView_SetItemState(state->metadata_list,static_cast<int>(row),
+                            LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+                }
+                require(ListView_GetSelectedCount(state->metadata_list)==1);
+            };
+            const auto correction_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeCorrectionRuleDraftCommand,0),0);
+            };
+            correction_select_manual();
+            correction_command();
+            const auto correction_report=from_utf8(read_manual_clipboard_text(dialog));
+            require(correction_report==capture_correction_rule_report(*state) &&
+                    correction_report.find(L"Safety: REVIEW")!=std::wstring::npos &&
+                    correction_report.find(L"Enabled: false (not installed)")!=std::wstring::npos &&
+                    correction_report.find(L"Manual Ω value")!=std::wstring::npos &&
+                    correction_report.find(L"Exact original matches: 1")!=std::wstring::npos &&
+                    correction_report.find(L"Source #: 1\r\nImpact: Exact original match: draft changes active preview")!=std::wstring::npos &&
+                    correction_report.find(L"Original value: "+from_utf8(state->analyses[0].proposals[0].original_value))!=std::wstring::npos &&
+                    correction_report.find(L"Active rules: "+from_utf8(state->analyses[0].proposals[0].original_value))!=std::wstring::npos &&
+                    correction_report.find(L"With draft: Manual Ω value")!=std::wstring::npos &&
+                    read_control(dialog,IDC_BATCH_HINT).find(L"Disabled REVIEW rule draft")==0);
+            const HMENU correction_menu=create_normalization_review_copy_menu(false,false,false,false,true);
+            require(correction_menu && GetMenuItemCount(correction_menu)==6 &&
+                    GetMenuItemID(correction_menu,3)==kNativeCorrectionRuleDraftCommand &&
+                    (GetMenuState(correction_menu,3,MF_BYPOSITION)&MF_GRAYED)==0);
+            require(GetMenuItemID(correction_menu,4)==kNativeCorrectionRuleJsonCommand &&
+                    (GetMenuState(correction_menu,4,MF_BYPOSITION)&MF_GRAYED)==0);
+            DestroyMenu(correction_menu);
+            const auto correction_transfer_expected=djmeta::serialize_correction_rule_draft(capture_correction_rule(
+                *state,djmeta::parse_ruleset_json(state->captured_rules.json).rules));
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeCorrectionRuleJsonCommand,0),0);
+            const auto correction_transfer=read_manual_clipboard_text(dialog);
+            require(correction_transfer==correction_transfer_expected &&
+                    read_control(dialog,IDC_BATCH_HINT).find(L"Disabled REVIEW rule JSON copied")==0);
+            const auto correction_parsed=djmeta::parse_ruleset_json(correction_transfer);
+            require(correction_parsed.schema_version==1 && correction_parsed.rules.size()==1 &&
+                    !correction_parsed.rules[0].enabled && correction_parsed.rules[0].safety==djmeta::SafetyClass::Review &&
+                    correction_parsed.rules[0].replacement=="Manual Ω value");
+            // Clipboard transfer intake is independent of Manual decisions
+            // and selected proposal rows. It replaces JSON only on success.
+            const auto clipboard_impact_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeClipboardRuleImpactCommand,0),0);
+            };
+            const auto clipboard_manual_before=state->review_decisions[0][0];
+            state->review_decisions[0][0]={djmeta::ReviewAction::Pending,{}};
+            ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+            native_copy_audit_text_to_clipboard(dialog,from_utf8(correction_transfer_expected));
+            clipboard_impact_command();
+            const auto clipboard_impact_report=from_utf8(read_manual_clipboard_text(dialog));
+            require(clipboard_impact_report.find(L"Clipboard correction draft; origin unverified, not installed")!=std::wstring::npos &&
+                    clipboard_impact_report.find(L"Correction source #:")==std::wstring::npos &&
+                    clipboard_impact_report.find(L"With draft: Manual Ω value")!=std::wstring::npos &&
+                    read_control(dialog,IDC_BATCH_HINT).find(L"Clipboard draft impact copied.")==0 &&
+                    state->review_decisions[0][0].action==djmeta::ReviewAction::Pending &&
+                    state->review_decisions[0][0].manual_value.empty());
+            const HMENU clipboard_impact_menu=create_normalization_review_copy_menu(false,false,true,false,false,true);
+            require(clipboard_impact_menu && GetMenuItemCount(clipboard_impact_menu)==6 &&
+                    GetMenuItemID(clipboard_impact_menu,5)==kNativeClipboardRuleImpactCommand &&
+                    (GetMenuState(clipboard_impact_menu,5,MF_BYPOSITION)&MF_GRAYED)==0 &&
+                    (GetMenuState(clipboard_impact_menu,3,MF_BYPOSITION)&MF_GRAYED)!=0);
+            DestroyMenu(clipboard_impact_menu);
+            const auto clipboard_impact_blocked=[&](const std::wstring& input) {
+                native_copy_audit_text_to_clipboard(dialog,input);
+                clipboard_impact_command();
+                require(from_utf8(read_manual_clipboard_text(dialog))==input &&
+                        read_control(dialog,IDC_BATCH_HINT).find(L"Clipboard rule impact blocked:")==0);
+            };
+            const auto clipboard_valid_json=from_utf8(correction_transfer_expected);
+            native_copy_audit_text_to_clipboard(dialog,L"New clipboard text");
+            bool clipboard_compare_blocked=false;
+            try {
+                native_copy_audit_text_to_clipboard(dialog,L"Unexpected replacement",std::wstring_view(L"Old clipboard text"));
+            } catch(const std::runtime_error&) { clipboard_compare_blocked=true; }
+            require(clipboard_compare_blocked && read_manual_clipboard_text(dialog)=="New clipboard text");
+            clipboard_impact_blocked(L"Not a correction draft");
+            clipboard_impact_blocked(std::wstring(16385,L'x'));
+            auto clipboard_enabled_json=clipboard_valid_json;
+            const auto clipboard_enabled_at=clipboard_enabled_json.find(L"\"enabled\": false");
+            require(clipboard_enabled_at!=std::wstring::npos);
+            clipboard_enabled_json.replace(clipboard_enabled_at,std::wstring(L"\"enabled\": false").size(),L"\"enabled\": true");
+            clipboard_impact_blocked(clipboard_enabled_json);
+            state->stale=true; clipboard_impact_blocked(clipboard_valid_json); state->stale=false;
+            state->existing_tags_view=true; clipboard_impact_blocked(clipboard_valid_json); state->existing_tags_view=false;
+            state->checking_snapshot=true; clipboard_impact_blocked(clipboard_valid_json); state->checking_snapshot=false;
+            TabCtrl_SetCurSel(state->tabs,0); clipboard_impact_blocked(clipboard_valid_json); TabCtrl_SetCurSel(state->tabs,1);
+            state->detail_grid.sort_descending=!state->detail_grid.sort_descending;
+            update_metadata_table(*state);
+            native_copy_audit_text_to_clipboard(dialog,clipboard_valid_json); clipboard_impact_command();
+            require(from_utf8(read_manual_clipboard_text(dialog))==clipboard_impact_report &&
+                    state->captured_rules.json==correction_rules_before &&
+                    state->entries[0].staged==correction_staged_before &&
+                    state->analyses[0].proposals==correction_proposals_before);
+            state->review_decisions[0][0]=clipboard_manual_before;
+            correction_select_manual();
+            const auto correction_blocked=[&] {
+                native_copy_audit_text_to_clipboard(dialog,L"Correction draft marker");
+                correction_command();
+                require(read_manual_clipboard_text(dialog)=="Correction draft marker" &&
+                        read_control(dialog,IDC_BATCH_HINT).find(L"Correction rule draft blocked:")==0);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeCorrectionRuleJsonCommand,0),0);
+                require(read_manual_clipboard_text(dialog)=="Correction draft marker" &&
+                        read_control(dialog,IDC_BATCH_HINT).find(L"Correction rule draft blocked:")==0);
+            };
+            state->stale=true; correction_blocked(); state->stale=false;
+            state->existing_tags_view=true; correction_blocked(); state->existing_tags_view=false;
+            TabCtrl_SetCurSel(state->tabs,0); correction_blocked(); TabCtrl_SetCurSel(state->tabs,1);
+            state->review_decisions[0][0].action=djmeta::ReviewAction::Accept;
+            correction_blocked(); state->review_decisions[0][0].action=djmeta::ReviewAction::ManualValue;
+            select_copy_proposals(); correction_blocked(); correction_select_manual();
+            const auto correction_fingerprint=state->entries[0].input_fingerprint;
+            state->entries[0].input_fingerprint="stale";
+            correction_blocked(); state->entries[0].input_fingerprint=correction_fingerprint;
+            const auto correction_row=static_cast<std::size_t>(ListView_GetNextItem(state->metadata_list,-1,LVNI_SELECTED));
+            const auto correction_old_map=state->metadata_view_order[correction_row];
+            state->metadata_view_order[correction_row]=state->focused_metadata_rows.size();
+            correction_blocked(); state->metadata_view_order[correction_row]=correction_old_map;
+            state->detail_grid.sort_descending=!state->detail_grid.sort_descending;
+            update_metadata_table(*state); correction_select_manual();
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeCorrectionRuleJsonCommand,0),0);
+            require(read_manual_clipboard_text(dialog)==correction_transfer_expected);
+            correction_command();
+            require(from_utf8(read_manual_clipboard_text(dialog))==correction_report &&
+                    state->captured_rules.json==correction_rules_before &&
+                    state->entries[0].staged==correction_staged_before &&
+                    state->analyses[0].proposals==correction_proposals_before &&
+                    state->review_decisions[0][0].action==djmeta::ReviewAction::ManualValue &&
+                    state->review_decisions[0][0].manual_value=="Manual Ω value");
+            select_copy_proposals();
+            const auto copy_expected=capture_normalization_review_receipt(*state);
+            const auto copy_proposals_before=state->analyses[0].proposals;
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeReviewReceiptCommand,0),0);
+            require(from_utf8(read_manual_clipboard_text(dialog))==copy_expected);
+            require(copy_expected.find(L"Manual Ω value")!=std::wstring::npos &&
+                    copy_expected.find(L"Reject / keep original")!=std::wstring::npos &&
+                    copy_expected.find(L"qa.review-receipt.")!=std::wstring::npos);
+            state->detail_grid.sort_descending=!state->detail_grid.sort_descending;
+            update_metadata_table(*state); select_copy_proposals();
+            const auto copy_sorted=capture_normalization_review_receipt(*state);
+            BYTE copy_keys[256]{}; copy_keys[VK_CONTROL]=0x80;
+            require(SetKeyboardState(copy_keys)!=FALSE);
+            NMLVKEYDOWN copy_key{};
+            copy_key.hdr={state->metadata_list,IDC_METADATA_LIST,LVN_KEYDOWN}; copy_key.wVKey='C';
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
+            require(from_utf8(read_manual_clipboard_text(dialog))==copy_sorted);
+            const auto copy_blocked=[&] {
+                native_copy_audit_text_to_clipboard(dialog,L"Synthetic clipboard marker");
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeReviewReceiptCommand,0),0);
+                require(read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
+                require(read_control(dialog,IDC_BATCH_HINT).find(L"Review copy blocked")!=std::wstring::npos);
+            };
+            state->stale=true; copy_blocked(); state->stale=false;
+            state->existing_tags_view=true; copy_blocked(); state->existing_tags_view=false;
+            state->focused_track_index=state->entries.size(); copy_blocked(); state->focused_track_index=0;
+            const auto copy_first_selected=ListView_GetNextItem(state->metadata_list,-1,LVNI_SELECTED);
+            require(copy_first_selected>=0);
+            const auto copy_old_index=state->metadata_view_order[static_cast<std::size_t>(copy_first_selected)];
+            state->metadata_view_order[static_cast<std::size_t>(copy_first_selected)]=state->focused_metadata_rows.size();
+            copy_blocked(); state->metadata_view_order[static_cast<std::size_t>(copy_first_selected)]=copy_old_index;
+            ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+            copy_blocked();
+            for(std::size_t copy_group_row=0;copy_group_row<state->metadata_view_group.size();++copy_group_row)
+                if(state->metadata_view_group[copy_group_row]>=0) {
+                    ListView_SetItemState(state->metadata_list,static_cast<int>(copy_group_row),LVIS_SELECTED,LVIS_SELECTED);
+                    break;
+                }
+            copy_blocked(); select_copy_proposals();
+            native_copy_audit_text_to_clipboard(dialog,L"Synthetic clipboard marker");
+            copy_keys[VK_SHIFT]=0x80; require(SetKeyboardState(copy_keys)!=FALSE);
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
+            require(read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
+            const HMENU copy_probe_menu=create_normalization_review_copy_menu(true);
+            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==6 &&
+                    GetMenuItemID(copy_probe_menu,0)==kNativeReviewReceiptCommand &&
+                    GetMenuItemID(copy_probe_menu,1)==kNativeReviewSelectVisibleCommand);
+            DestroyMenu(copy_probe_menu);
+            const HMENU copy_disabled_menu=create_normalization_review_copy_menu(false);
+            require(copy_disabled_menu && (GetMenuState(copy_disabled_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0);
+            require((GetMenuState(copy_disabled_menu,4,MF_BYPOSITION)&MF_GRAYED)!=0 &&
+                    (GetMenuState(copy_disabled_menu,5,MF_BYPOSITION)&MF_GRAYED)!=0);
+            DestroyMenu(copy_disabled_menu);
+            wchar_t copy_tooltip[2048]{};
+            NMLVGETINFOTIPW copy_help{};
+            copy_help.hdr={state->metadata_list,IDC_METADATA_LIST,LVN_GETINFOTIPW};
+            copy_help.iItem=ListView_GetNextItem(state->metadata_list,-1,LVNI_SELECTED);
+            copy_help.pszText=copy_tooltip; copy_help.cchTextMax=2048;
+            require(copy_help.iItem>=0);
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_help));
+            require(std::wstring(copy_tooltip).find(L"Ctrl+C")!=std::wstring::npos &&
+                    std::wstring(copy_tooltip).find(L"never accepts")!=std::wstring::npos &&
+                    std::wstring(copy_tooltip).find(L"Create rule from my correction")!=std::wstring::npos &&
+                    std::wstring(copy_tooltip).find(L"Copy correction rule JSON")!=std::wstring::npos &&
+                    std::wstring(copy_tooltip).find(L"per-source original/active/draft values")!=std::wstring::npos &&
+                    std::wstring(copy_tooltip).find(L"Copy impact of clipboard rule draft")!=std::wstring::npos);
+            // Same original ListView -> Ctrl+A / context command. Validate
+            // complete visible identities before changing any selection.
+            const auto select_rows_read=[&] {
+                std::vector<int> selected_rows;
+                int selected_row=-1;
+                while((selected_row=ListView_GetNextItem(state->metadata_list,selected_row,LVNI_SELECTED))>=0)
+                    selected_rows.push_back(selected_row);
+                return selected_rows;
+            };
+            const auto select_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeReviewSelectVisibleCommand,0),0);
+            };
+            const auto select_key=[&] {
+                NMLVKEYDOWN selection_key{};
+                selection_key.hdr={state->metadata_list,IDC_METADATA_LIST,LVN_KEYDOWN}; selection_key.wVKey='A';
+                SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&selection_key));
+            };
+            const auto all_visible_rows=capture_visible_normalization_review_rows(*state);
+            require(all_visible_rows.size()==2);
+            ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+            ListView_SetItemState(state->metadata_list,all_visible_rows.back(),LVIS_FOCUSED,LVIS_FOCUSED);
+            copy_keys[VK_SHIFT]=0; require(SetKeyboardState(copy_keys)!=FALSE);
+            select_key();
+            require(select_rows_read()==all_visible_rows && GetFocus()==state->metadata_list &&
+                    ListView_GetNextItem(state->metadata_list,-1,LVNI_FOCUSED)==all_visible_rows.back());
+            for(const auto select_row:select_rows_read())
+                require(state->metadata_view_group[static_cast<std::size_t>(select_row)]==-1);
+            state->detail_grid.sort_descending=!state->detail_grid.sort_descending;
+            update_metadata_table(*state); select_command();
+            require(select_rows_read()==capture_visible_normalization_review_rows(*state));
+            state->review_group_expanded[1]=false;
+            update_metadata_table(*state); select_key();
+            require(select_rows_read().size()==1 && select_rows_read()==capture_visible_normalization_review_rows(*state));
+            const auto selected_review_index=state->metadata_view_order[static_cast<std::size_t>(select_rows_read()[0])];
+            require(state->focused_metadata_rows[selected_review_index].safety==djmeta::SafetyClass::Review);
+            state->review_group_expanded={false,false,false}; update_metadata_table(*state);
+            require(ListView_GetItemCount(state->metadata_list)==2); // headers only
+            ListView_SetItemState(state->metadata_list,0,LVIS_SELECTED,LVIS_SELECTED);
+            select_command(); require(select_rows_read()==std::vector<int>({0}));
+            require(read_control(dialog,IDC_BATCH_HINT).find(L"Review selection blocked:")==0);
+            state->review_group_expanded={true,true,true}; update_metadata_table(*state);
+            const auto fresh_select_rows=capture_visible_normalization_review_rows(*state);
+            ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+            ListView_SetItemState(state->metadata_list,fresh_select_rows[0],LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+            const auto selection_before=select_rows_read();
+            const auto select_blocked=[&] {
+                select_command(); require(select_rows_read()==selection_before);
+                require(read_control(dialog,IDC_BATCH_HINT).find(L"Review selection blocked:")==0);
+            };
+            state->stale=true; select_blocked(); state->stale=false;
+            state->existing_tags_view=true; select_blocked(); state->existing_tags_view=false;
+            state->checking_snapshot=true; select_blocked(); state->checking_snapshot=false;
+            state->focused_track_index=state->entries.size(); select_blocked(); state->focused_track_index=0;
+            const auto select_last=static_cast<std::size_t>(fresh_select_rows.back());
+            const auto select_mapping=state->metadata_view_order[select_last];
+            state->metadata_view_order[select_last]=state->focused_metadata_rows.size();
+            select_blocked(); state->metadata_view_order[select_last]=select_mapping;
+            state->metadata_view_order[select_last]=state->metadata_view_order[static_cast<std::size_t>(fresh_select_rows.front())];
+            select_blocked(); state->metadata_view_order[select_last]=select_mapping;
+            for(const auto select_modifier:std::array<int,2>{VK_SHIFT,VK_MENU}) {
+                copy_keys[select_modifier]=0x80; require(SetKeyboardState(copy_keys)!=FALSE);
+                select_key(); require(select_rows_read()==selection_before);
+                copy_keys[select_modifier]=0;
+            }
+            require(SetKeyboardState(copy_keys)!=FALSE);
+            TabCtrl_SetCurSel(state->tabs,0); select_key(); require(select_rows_read()==selection_before);
+            TabCtrl_SetCurSel(state->tabs,1);
+            NMLVKEYDOWN foreign_select{};
+            foreign_select.hdr={GetDlgItem(dialog,IDC_METADATA_MB_QUERY),IDC_METADATA_LIST,LVN_KEYDOWN};
+            foreign_select.wVKey='A';
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&foreign_select));
+            require(select_rows_read()==selection_before);
+            const HMENU select_menu=create_normalization_review_copy_menu(false,true);
+            require(select_menu && GetMenuItemCount(select_menu)==6 &&
+                    GetMenuItemID(select_menu,1)==kNativeReviewSelectVisibleCommand &&
+                    (GetMenuState(select_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0 &&
+                    (GetMenuState(select_menu,1,MF_BYPOSITION)&MF_GRAYED)==0);
+            DestroyMenu(select_menu);
+            select_command();
+            require(select_rows_read()==capture_visible_normalization_review_rows(*state) &&
+                    read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
+            require(std::wstring(copy_tooltip).find(L"Ctrl+A")!=std::wstring::npos &&
+                    std::wstring(copy_tooltip).find(L"Show pending proposals only")!=std::wstring::npos);
+            // Original pending-only menu command, persisted display preference,
+            // empty-view escape and actual native Review Undo. No approvals persist.
+            const auto pending_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeReviewPendingFilterCommand,0),0);
+            };
+            const auto pending_original_decisions=state->review_decisions[0];
+            const auto pending_original_staged=state->entries[0].staged;
+            pending_command();
+            require(state->review_pending_only && load_review_pending_only() &&
+                    state->focused_metadata_rows.empty() && ListView_GetItemCount(state->metadata_list)==0 &&
+                    state->analyses[0].proposals==copy_proposals_before &&
+                    state->entries[0].staged==pending_original_staged &&
+                    state->review_decisions[0][0].manual_value=="Manual Ω value");
+            require(read_control(dialog,IDC_BATCH_HINT).find(L"Pending only (display)")==0);
+            const HMENU pending_empty_menu=create_normalization_review_copy_menu(false,false,true,true);
+            require(pending_empty_menu && GetMenuItemCount(pending_empty_menu)==6 &&
+                    GetMenuItemID(pending_empty_menu,2)==kNativeReviewPendingFilterCommand &&
+                    (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_CHECKED)!=0 &&
+                    (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_GRAYED)==0);
+            DestroyMenu(pending_empty_menu);
+            // Other settings saves cannot overwrite the independent filter key.
+            store_detail_grid_layout(load_detail_grid_layout());
+            require(load_review_pending_only());
+            state->stale=true; pending_command();
+            require(state->review_pending_only && load_review_pending_only()); state->stale=false;
+            state->existing_tags_view=true; pending_command();
+            require(state->review_pending_only); state->existing_tags_view=false;
+            pending_command(); // Empty pending view must always be escapable.
+            require(!state->review_pending_only && !load_review_pending_only() &&
+                    state->focused_metadata_rows.size()==2);
+            state->review_decisions[0][0]={djmeta::ReviewAction::Pending,{}};
+            state->entries[0].staged=copy_original_doc;
+            update_metadata_table(*state);
+            pending_command();
+            require(state->focused_metadata_rows.size()==1 &&
+                    state->focused_metadata_rows[0].proposal_index==0);
+            select_command();
+            require(ListView_GetSelectedCount(state->metadata_list)==1);
+            const auto pending_saved_action=state->review_decisions[0][1].action;
+            state->review_decisions[0][1].action=static_cast<djmeta::ReviewAction>(99);
+            bool pending_projection_rejected=false;
+            try { update_metadata_table(*state); }
+            catch(const std::invalid_argument&) { pending_projection_rejected=true; }
+            require(pending_projection_rejected && state->focused_metadata_rows.size()==1 &&
+                    state->focused_metadata_rows[0].proposal_index==0 &&
+                    ListView_GetSelectedCount(state->metadata_list)==1);
+            state->review_decisions[0][1].action=pending_saved_action;
+            state->detail_grid.sort_descending=!state->detail_grid.sort_descending;
+            update_metadata_table(*state);
+            require(ListView_GetSelectedCount(state->metadata_list)==1 &&
+                    state->focused_metadata_rows[0].proposal_index==0);
+            PreviewUndoFrame pending_undo;
+            pending_undo.kind=PreviewUndoFrame::Kind::Review;
+            pending_undo.previous_entries.emplace(0,state->entries[0]);
+            pending_undo.previous_decisions.emplace(0,state->review_decisions[0]);
+            state->review_decisions[0][0].action=djmeta::ReviewAction::Accept;
+            state->entries[0].staged=djmeta::project_explicit_review_decisions(
+                copy_original_doc,state->analyses[0],state->review_decisions[0]).document;
+            state->last_preview_undo=std::move(pending_undo);
+            refresh_review_summaries(*state); update_metadata_table(*state);
+            require(state->focused_metadata_rows.empty());
+            EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),TRUE);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_UNDO,BN_CLICKED),0);
+            require(!state->last_preview_undo && state->review_pending_only && load_review_pending_only() &&
+                    state->review_decisions[0][0].action==djmeta::ReviewAction::Pending &&
+                    state->focused_metadata_rows.size()==1 && state->focused_metadata_rows[0].proposal_index==0);
+            pending_command();
+            require(state->focused_metadata_rows.size()==2 && !load_review_pending_only());
+            state->review_decisions[0]=pending_original_decisions;
+            state->entries[0].staged=pending_original_staged;
+            update_metadata_table(*state);
+            // Original inventory HWND: sort/selection is bound to the SDK field
+            // vector and never to proposal indices or flattened display values.
+            const auto inventory_field_count=copy_original_doc.fields.size();
+            require(inventory_field_count>=2 && inventory_field_count<=128);
+            SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_SETCURSEL,3,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_FILTER,CBN_SELCHANGE),0);
+            require(state->existing_tags_view && state->existing_tag_document==copy_original_doc &&
+                    state->existing_tag_view_order.size()==inventory_field_count &&
+                    ListView_GetItemCount(state->metadata_list)==static_cast<int>(inventory_field_count));
+            state->detail_grid.sort_column=0;
+            update_metadata_table(*state);
+            const auto inventory_order_before=state->existing_tag_view_order;
+            const auto inventory_field=inventory_order_before[0];
+            ListView_SetItemState(state->metadata_list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+            const auto inventory_expected=capture_original_tag_receipt(*state);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeOriginalTagCopyCommand,0),0);
+            require(from_utf8(read_manual_clipboard_text(dialog))==inventory_expected &&
+                    inventory_expected.find(L"Original field #"+std::to_wstring(inventory_field+1))!=std::wstring::npos &&
+                    inventory_expected.find(L"Manual Ω")==std::wstring::npos);
+            NMLISTVIEW inventory_sort{};
+            inventory_sort.hdr={state->metadata_list,IDC_METADATA_LIST,LVN_COLUMNCLICK}; inventory_sort.iSubItem=0;
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&inventory_sort));
+            require(state->existing_tag_view_order!=inventory_order_before);
+            const auto inventory_selected=ListView_GetNextItem(state->metadata_list,-1,LVNI_SELECTED);
+            require(inventory_selected>=0 && state->existing_tag_view_order[static_cast<std::size_t>(inventory_selected)]==inventory_field);
+            require(metadata_cell_text(*state,static_cast<std::size_t>(inventory_selected),0)==
+                    from_utf8(copy_original_doc.fields[inventory_field].name));
+            copy_keys[VK_SHIFT]=0; require(SetKeyboardState(copy_keys)!=FALSE);
+            copy_key.wVKey='C';
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
+            require(from_utf8(read_manual_clipboard_text(dialog))==inventory_expected);
+            wchar_t inventory_tip[2048]{};
+            NMLVGETINFOTIPW inventory_help{};
+            inventory_help.hdr={state->metadata_list,IDC_METADATA_LIST,LVN_GETINFOTIPW};
+            inventory_help.iItem=inventory_selected; inventory_help.pszText=inventory_tip; inventory_help.cchTextMax=2048;
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&inventory_help));
+            require(std::wstring(inventory_tip).find(L"Ctrl+C")!=std::wstring::npos &&
+                    std::wstring(inventory_tip).find(from_utf8(copy_original_doc.fields[inventory_field].name))==0);
+            copy_key.wVKey='A';
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
+            require(ListView_GetSelectedCount(state->metadata_list)==static_cast<int>(inventory_field_count));
+            const auto inventory_all=capture_original_tag_receipt(*state);
+            copy_key.wVKey='C';
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
+            require(from_utf8(read_manual_clipboard_text(dialog))==inventory_all &&
+                    inventory_all.find(L"Original field #1")!=std::wstring::npos &&
+                    inventory_all.find(L"Original field #2")!=std::wstring::npos);
+            inventory_sort.iSubItem=1;
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&inventory_sort));
+            require(ListView_GetSelectedCount(state->metadata_list)==static_cast<int>(inventory_field_count));
+            const HMENU inventory_menu=create_original_tag_inventory_menu(true,true);
+            require(inventory_menu && GetMenuItemCount(inventory_menu)==2 &&
+                    GetMenuItemID(inventory_menu,0)==kNativeOriginalTagCopyCommand &&
+                    GetMenuItemID(inventory_menu,1)==kNativeOriginalTagSelectCommand);
+            DestroyMenu(inventory_menu);
+            const HMENU inventory_disabled=create_original_tag_inventory_menu(false,false);
+            require(inventory_disabled && (GetMenuState(inventory_disabled,0,MF_BYPOSITION)&MF_GRAYED)!=0 &&
+                    (GetMenuState(inventory_disabled,1,MF_BYPOSITION)&MF_GRAYED)!=0);
+            DestroyMenu(inventory_disabled);
+            const auto inventory_blocked=[&] {
+                native_copy_audit_text_to_clipboard(dialog,L"Synthetic original tag marker");
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeOriginalTagCopyCommand,0),0);
+                require(read_manual_clipboard_text(dialog)=="Synthetic original tag marker");
+                require(read_control(dialog,IDC_BATCH_HINT).find(L"Original tag action blocked:")==0);
+            };
+            state->stale=true; inventory_blocked(); state->stale=false;
+            const auto inventory_saved_id=state->existing_tag_view_order[0];
+            state->existing_tag_view_order[0]=copy_original_doc.fields.size();
+            inventory_blocked(); state->existing_tag_view_order[0]=inventory_saved_id;
+            state->existing_tag_view_order[0]=state->existing_tag_view_order[1];
+            inventory_blocked(); state->existing_tag_view_order[0]=inventory_saved_id;
+            const auto inventory_saved_label=state->existing_tag_rows[0].second;
+            state->existing_tag_rows[0].second+=L"stale display";
+            inventory_blocked(); state->existing_tag_rows[0].second=inventory_saved_label;
+            state->existing_tag_source=state->entries.size(); inventory_blocked(); state->existing_tag_source=0;
+            TabCtrl_SetCurSel(state->tabs,0); inventory_blocked(); TabCtrl_SetCurSel(state->tabs,1);
+            ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED);
+            inventory_blocked();
+            copy_keys[VK_SHIFT]=0x80; require(SetKeyboardState(copy_keys)!=FALSE);
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
+            require(read_manual_clipboard_text(dialog)=="Synthetic original tag marker");
+            copy_keys[VK_SHIFT]=0; require(SetKeyboardState(copy_keys)!=FALSE);
+            // Switching back cannot turn an inventory row selection into a
+            // normalizer proposal choice at the same virtual row number.
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeOriginalTagSelectCommand,0),0);
+            require(ListView_GetSelectedCount(state->metadata_list)==static_cast<int>(inventory_field_count));
+            SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_SETCURSEL,2,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_FILTER,CBN_SELCHANGE),0);
+            require(!state->existing_tags_view && ListView_GetSelectedCount(state->metadata_list)==0 &&
+                    state->existing_tag_source==static_cast<std::size_t>(-1));
+            require(state->analyses[0].proposals==copy_proposals_before &&
+                    state->review_decisions[0][0].action==djmeta::ReviewAction::ManualValue &&
+                    state->review_decisions[0][0].manual_value=="Manual Ω value" &&
+                    metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
+            input_info_reader::ptr copy_readback;
+            input_entry::g_open_for_info_read(copy_readback,nullptr,copy_url.c_str(),fb2k::noAbort);
+            file_info_impl copy_readback_info;
+            copy_readback->get_info(0,copy_readback_info,fb2k::noAbort);
+            require(metadata_from_file_info(copy_readback_info)==copy_original_doc);
+            copy_readback.release();
+            std::ifstream copy_input(copy_path,std::ios::binary);
+            const std::string copy_after{std::istreambuf_iterator<char>(copy_input),std::istreambuf_iterator<char>()};
+            require(copy_after==copy_wave);
+        }
+        TabCtrl_SetCurSel(state->tabs,1);
+        show_preview_page(dialog,*state,true,false);
+        update_metadata_table(*state);
+        assert_display(current_unified_preview_decision(*state,state->entries.size()));
+    } catch (...) {
+        state->table.raw_collision_items=saved_collisions;
+        TabCtrl_SetCurSel(state->tabs,before_tab);
+        show_preview_page(dialog,*state,before_metadata,false);
+        throw;
+    }
+    state->table.raw_collision_items=saved_collisions;
+    TabCtrl_SetCurSel(state->tabs,before_tab);
+    show_preview_page(dialog,*state,before_metadata,false);
+}
