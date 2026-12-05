@@ -11,8 +11,12 @@ current rules. The same normalizer engine evaluates a temporary enabled copy
 against all captured sources, including tracks hidden by display filters.
 Counts distinguish exact original matches, effective changes, aliases only
 reached after earlier transformations and original matches shadowed by those
-transformations. Missing, duplicate, multivalue, unsafe and nonphysical fields
-are explicitly excluded. Source ordinals identify matches and effects without
+transformations. Every captured source also has one source-ordered explanation
+with its original value, current-rule result and temporary-draft result. Exact
+effects, indirect effects, earlier-rule blockers, already-satisfied replacements
+and case-sensitive misses remain distinct. Missing, duplicate, empty/multivalue,
+unsafe, oversized and nonphysical fields receive concrete exclusion reasons;
+their omitted values are never presented as empty replacements or flattened. Source ordinals identify matches and effects without
 copying local paths.
 
 The operation requires fresh source/rules evidence and one explicit Manual
@@ -41,7 +45,11 @@ multiple/invalid selections without replacing the clipboard. The JSON command
 uses that same production path and rejects the same queued invalid commands.
 Portable round-trip cases include Unicode, quotes, backslashes and JSON-shaped
 literal tag text; enabled/SAFE/foreign-ID/broadened-scope/malformed/oversized
-exports are rejected. Producer output is also passed through the unchanged
+exports are rejected. Per-source regressions cover all effect/exclusion classes, exact
+three-value samples, complete 128-source coverage and atomic refusal of malformed,
+multiline or overlong existing-rule output. The copied report is bounded to
+256 Ki UTF-16 code units and fails closed rather than returning a partial report.
+Producer output is also passed through the unchanged
 shared native C ABI: a disabled draft is an exact no-op, a deliberately enabled
 synthetic in-memory QA copy proves the fixture can produce a REVIEW proposal,
 and an unsupported schema returns an ABI error. This is ABI compatibility

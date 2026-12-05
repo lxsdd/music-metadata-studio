@@ -71,6 +71,77 @@ int main() {
     check(alias_chain_impact.exact_matches==2 && alias_chain_impact.effective_changes==3 &&
           alias_chain_impact.indirect_matches==1 && alias_chain_impact.affected_sources==std::vector<std::size_t>{0,1,2},
           "impact includes aliases reached only after existing transforms, not just original matches");
+    using ImpactStatus=CorrectionRuleImpactStatus;
+    check(alias_impact.rows.size()==alias_samples.size() &&
+          alias_impact.rows[0].status==ImpactStatus::ExactChange &&
+          alias_impact.rows[0].original==std::optional<std::string>("Alias ") &&
+          alias_impact.rows[0].active_preview==std::optional<std::string>("Alias ") &&
+          alias_impact.rows[0].draft_preview==std::optional<std::string>("Artist Ω") &&
+          alias_impact.rows[2].status==ImpactStatus::NoMatch &&
+          alias_impact.rows[2].draft_preview==alias_impact.rows[2].original,
+          "impact exposes actual per-source original, active and what-if values including exact case misses");
+    const std::array<ImpactStatus,4> excluded_statuses{ImpactStatus::NonScalarField,
+        ImpactStatus::DuplicateField,ImpactStatus::UnqualifiedSource,ImpactStatus::MissingField};
+    for(std::size_t n=0;n<alias_impact.rows.size();++n) {
+        check(alias_impact.rows[n].source_index==n,"one explanation per captured source in original order");
+        if(n<3) continue;
+        check(alias_impact.rows[n].status==excluded_statuses[n-3] &&
+              !alias_impact.rows[n].original && !alias_impact.rows[n].active_preview &&
+              !alias_impact.rows[n].draft_preview,
+              "excluded values are explicitly explained, never flattened or invented");
+    }
+    check(shadowed.rows[0].status==ImpactStatus::Shadowed &&
+          shadowed.rows[0].original==std::optional<std::string>("Alias ") &&
+          shadowed.rows[0].active_preview==std::optional<std::string>("Alias") &&
+          shadowed.rows[0].draft_preview==shadowed.rows[0].active_preview &&
+          alias_chain_impact.rows[2].status==ImpactStatus::IndirectChange &&
+          alias_chain_impact.rows[2].original==std::optional<std::string>("alias ") &&
+          alias_chain_impact.rows[2].active_preview==std::optional<std::string>("Alias ") &&
+          alias_chain_impact.rows[2].draft_preview==std::optional<std::string>("Artist Ω"),
+          "explanations distinguish an earlier-rule blocker from an indirect match and retain all three values");
+    auto already_rules=alias_chain_rules; already_rules[0].replacement=alias_manual[0].manual_value;
+    const auto already_draft=draft_rule_from_correction(alias_original,alias_analysis,alias_manual,0,already_rules);
+    const auto already_impact=preview_correction_rule_impact(already_draft,already_rules,alias_samples);
+    check(already_impact.effective_changes==0 && already_impact.shadowed==0 &&
+          already_impact.rows[0].status==ImpactStatus::AlreadyDesired &&
+          already_impact.rows[0].draft_preview==already_impact.rows[0].active_preview,
+          "already satisfied replacement is explained as zero additional effect, not a blocker");
+    std::vector<CorrectionRuleSample> invalid_samples;
+    CorrectionRuleSample too_many_fields;
+    too_many_fields.physical=true;
+    too_many_fields.original.fields.assign(129,MetadataField{"CUSTOM",{"keep"}});
+    invalid_samples.push_back(too_many_fields);
+    CorrectionRuleSample unsafe_sample;
+    unsafe_sample.physical=true;
+    unsafe_sample.original.fields.push_back({"ARTIST",{std::string(1,static_cast<char>(0xC2))}});
+    invalid_samples.push_back(unsafe_sample);
+    unsafe_sample.original.fields[0].values[0]=std::string(513,'x'); invalid_samples.push_back(unsafe_sample);
+    unsafe_sample.original.fields[0].values.clear(); invalid_samples.push_back(unsafe_sample);
+    const auto invalid_impact=preview_correction_rule_impact(alias_draft,no_alias_rules,invalid_samples);
+    check(invalid_impact.rows.size()==4 && invalid_impact.excluded==4 && invalid_impact.examined==0 &&
+          invalid_impact.rows[0].status==ImpactStatus::TooManyFields &&
+          invalid_impact.rows[1].status==ImpactStatus::UnsafeValue &&
+          invalid_impact.rows[2].status==ImpactStatus::UnsafeValue &&
+          invalid_impact.rows[3].status==ImpactStatus::NonScalarField &&
+          !invalid_impact.rows[1].original,
+          "oversized, malformed and empty-field sources keep explicit source-order exclusion reasons");
+    auto unsafe_active=alias_chain_rules; unsafe_active[0].replacement="unsafe\npreview";
+    const auto unsafe_draft=draft_rule_from_correction(alias_original,alias_analysis,alias_manual,0,unsafe_active);
+    should_reject([&]{(void)preview_correction_rule_impact(unsafe_draft,unsafe_active,alias_samples);},
+                  "unsafe active rule output cannot become a plausible partial impact report");
+    unsafe_active[0].replacement=std::string(513,'x');
+    should_reject([&]{(void)preview_correction_rule_impact(unsafe_draft,unsafe_active,alias_samples);},
+                  "overlong active preview output fails atomically");
+    unsafe_active[0].replacement=std::string(1,static_cast<char>(0xC2));
+    should_reject([&]{(void)preview_correction_rule_impact(unsafe_draft,unsafe_active,alias_samples);},
+                  "malformed active preview output cannot be repaired during receipt display");
+    const std::vector<CorrectionRuleSample> maximum_samples(128,alias_samples[0]);
+    const auto maximum_impact=preview_correction_rule_impact(alias_draft,no_alias_rules,maximum_samples);
+    check(maximum_impact.rows.size()==128 && maximum_impact.rows.back().source_index==127 &&
+          maximum_impact.effective_changes==128,"maximum captured batch is complete, never silently truncated");
+    should_reject([&]{(void)correction_rule_impact_status_label(static_cast<ImpactStatus>(999));},
+                  "unknown explanation status fails closed");
+
     const MetadataDocument alias_multi{{{"ARTIST",{"Alias ","Other"}}}};
     const auto alias_multi_analysis=Engine{}.analyze(alias_multi,alias_rules,"same");
     const std::vector<ReviewDecision> alias_multi_decisions(alias_multi_analysis.proposals.size(),alias_manual[0]);

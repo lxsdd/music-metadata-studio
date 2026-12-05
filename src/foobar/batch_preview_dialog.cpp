@@ -7875,7 +7875,7 @@ std::wstring capture_correction_rule_report(const PreviewState& state) {
     std::wstring out=L"Music Metadata Studio - detached correction rule draft\r\n";
     const auto line=[&](std::wstring_view label,std::wstring_view value) {
         out.append(label); out+=native_evidence_receipt_escape(value); out+=L"\r\n";
-        if(out.size()>65536) throw std::length_error("Correction draft report too large.");
+        if(out.size()>256u*1024u) throw std::length_error("Correction draft report too large.");
     };
     line(L"Rule ID: ",from_utf8(draft.id));
     line(L"Enabled: ",L"false (not installed)"); line(L"Safety: ",L"REVIEW");
@@ -7898,11 +7898,23 @@ std::wstring capture_correction_rule_report(const PreviewState& state) {
     line(L"Matches not reaching replacement due to existing rule ordering: ",std::to_wstring(impact.shadowed));
     for(const auto source:impact.matching_sources) line(L"Exact-match source #: ",std::to_wstring(source+1));
     for(const auto source:impact.affected_sources) line(L"Effective-change source #: ",std::to_wstring(source+1));
+    line(L"Per-source comparison: ",L"Original -> active rules -> active rules plus temporary draft; never staged decisions");
+    for(const auto& row:impact.rows) {
+        out+=L"\r\n";
+        line(L"Source #: ",std::to_wstring(row.source_index+1));
+        line(L"Impact: ",from_utf8(djmeta::correction_rule_impact_status_label(row.status)));
+        if(row.original && row.active_preview && row.draft_preview) {
+            line(L"Original value: ",from_utf8(*row.original));
+            line(L"Active rules: ",from_utf8(*row.active_preview));
+            line(L"With draft: ",from_utf8(*row.draft_preview));
+        } else line(L"Values: ",L"Not simulated; excluded values omitted, not deleted or flattened");
+    }
     out+=L"\r\nThis is a human-readable draft, not an importable ruleset or approval. "
         L"Impact uses the shared engine with a temporary enabled copy after the active rules. "
         L"Existing rules may prevent an exact original match from reaching this alias. "
         L"Excluded sources are not covered. No rule was installed, no revision or review decision changed, "
         L"and no tags, CUE or files were written.\r\n";
+    if(out.size()>256u*1024u) throw std::length_error("Correction draft report too large.");
     return out;
 }
 
@@ -9324,7 +9336,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                             entry.rationales + "\nOriginal: " + entry.original +
                             "\nRule proposal: " + entry.proposed + manual_info+
                             "\nRight-click Show pending proposals only to hide decided fields; track/batch action scopes still include all their proposals. "
-                            "For one Manual scalar correction, Create rule from my correction copies a disabled REVIEW draft and batch impact; never installs rules. "
+                            "For one Manual scalar correction, Create rule from my correction copies a disabled REVIEW draft with per-source original/active/draft values and exclusion reasons; never installs rules. "
                             "Copy correction rule JSON transfers one disabled rule in the shared schema; never installs it or replaces active rules. "
                             "Ctrl+A selects visible proposals for this track, excluding group headers and collapsed values. "
                             "Ctrl+C or right-click copies "

@@ -783,6 +783,10 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     correction_report.find(L"Enabled: false (not installed)")!=std::wstring::npos &&
                     correction_report.find(L"Manual Ω value")!=std::wstring::npos &&
                     correction_report.find(L"Exact original matches: 1")!=std::wstring::npos &&
+                    correction_report.find(L"Source #: 1\r\nImpact: Exact original match: draft changes active preview")!=std::wstring::npos &&
+                    correction_report.find(L"Original value: "+from_utf8(state->analyses[0].proposals[0].original_value))!=std::wstring::npos &&
+                    correction_report.find(L"Active rules: "+from_utf8(state->analyses[0].proposals[0].original_value))!=std::wstring::npos &&
+                    correction_report.find(L"With draft: Manual Ω value")!=std::wstring::npos &&
                     read_control(dialog,IDC_BATCH_HINT).find(L"Disabled REVIEW rule draft")==0);
             const HMENU correction_menu=create_normalization_review_copy_menu(false,false,false,false,true);
             require(correction_menu && GetMenuItemCount(correction_menu)==5 &&
@@ -896,7 +900,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(std::wstring(copy_tooltip).find(L"Ctrl+C")!=std::wstring::npos &&
                     std::wstring(copy_tooltip).find(L"never accepts")!=std::wstring::npos &&
                     std::wstring(copy_tooltip).find(L"Create rule from my correction")!=std::wstring::npos &&
-                    std::wstring(copy_tooltip).find(L"Copy correction rule JSON")!=std::wstring::npos);
+                    std::wstring(copy_tooltip).find(L"Copy correction rule JSON")!=std::wstring::npos &&
+                    std::wstring(copy_tooltip).find(L"per-source original/active/draft values")!=std::wstring::npos);
             // Same original ListView -> Ctrl+A / context command. Validate
             // complete visible identities before changing any selection.
             const auto select_rows_read=[&] {

@@ -5,6 +5,7 @@
 #include "djmeta/rule_loader.h"
 #include <limits>
 #include <algorithm>
+#include <optional>
 
 namespace djmeta {
 inline std::string correction_rule_draft_id(std::string_view field,
@@ -102,13 +103,40 @@ inline std::string serialize_correction_rule_draft(const Rule& draft) {
 }
 
 struct CorrectionRuleSample { MetadataDocument original; bool physical=false; };
+enum class CorrectionRuleImpactStatus {
+    UnqualifiedSource, TooManyFields, MissingField, DuplicateField, NonScalarField,
+    UnsafeValue, NoMatch, ExactChange, AlreadyDesired, Shadowed, IndirectChange
+};
+inline const char* correction_rule_impact_status_label(CorrectionRuleImpactStatus status) {
+    switch(status) {
+    case CorrectionRuleImpactStatus::UnqualifiedSource:return "Excluded: nonphysical or unqualified source";
+    case CorrectionRuleImpactStatus::TooManyFields:return "Excluded: field count exceeds preview limit";
+    case CorrectionRuleImpactStatus::MissingField:return "Excluded: field is absent";
+    case CorrectionRuleImpactStatus::DuplicateField:return "Excluded: field name is duplicated";
+    case CorrectionRuleImpactStatus::NonScalarField:return "Excluded: empty or multivalue field";
+    case CorrectionRuleImpactStatus::UnsafeValue:return "Excluded: unsafe or overlong original value";
+    case CorrectionRuleImpactStatus::NoMatch:return "No draft effect: no matching value";
+    case CorrectionRuleImpactStatus::ExactChange:return "Exact original match: draft changes active preview";
+    case CorrectionRuleImpactStatus::AlreadyDesired:return "No draft effect: active rules already yield replacement";
+    case CorrectionRuleImpactStatus::Shadowed:return "Exact original match: blocked by earlier transformations";
+    case CorrectionRuleImpactStatus::IndirectChange:return "Additional change: matches only after earlier transformations";
+    }
+    throw std::invalid_argument("Unknown correction-rule impact status.");
+}
+struct CorrectionRuleImpactRow {
+    std::size_t source_index=0;
+    CorrectionRuleImpactStatus status=CorrectionRuleImpactStatus::UnqualifiedSource;
+    // Absent for excluded sources: never flatten unknown or multivalue originals.
+    std::optional<std::string> original,active_preview,draft_preview;
+};
 struct CorrectionRuleImpact {
     std::size_t examined=0,excluded=0,exact_matches=0,effective_changes=0,shadowed=0,indirect_matches=0;
     std::vector<std::size_t> matching_sources,affected_sources;
+    std::vector<CorrectionRuleImpactRow> rows;
 };
 
 // Run the SAME engine and active ordering, restricted to this scalar field.
-// Ineligible originals are counted, never flattened or silently rewritten.
+// Every captured source has one ordered explanation; no source is omitted.
 inline CorrectionRuleImpact preview_correction_rule_impact(const Rule& draft,
     const std::vector<Rule>& active_rules,const std::vector<CorrectionRuleSample>& samples) {
     require_detached_correction_rule(draft);
@@ -120,29 +148,52 @@ inline CorrectionRuleImpact preview_correction_rule_impact(const Rule& draft,
     auto simulated=active_rules;
     auto enabled=draft; enabled.enabled=true; simulated.push_back(std::move(enabled));
     CorrectionRuleImpact result;
+    result.rows.reserve(samples.size());
     for(std::size_t source=0;source<samples.size();++source) {
         const auto& sample=samples[source];
+        CorrectionRuleImpactRow row; row.source_index=source;
+        const auto exclude=[&](CorrectionRuleImpactStatus status) {
+            ++result.excluded; row.status=status; result.rows.push_back(std::move(row));
+        };
+        if(!sample.physical) { exclude(CorrectionRuleImpactStatus::UnqualifiedSource); continue; }
+        if(sample.original.fields.size()>128) { exclude(CorrectionRuleImpactStatus::TooManyFields); continue; }
         const MetadataField* scalar=nullptr;
-        bool eligible=sample.physical && sample.original.fields.size()<=128;
-        if(!eligible) { ++result.excluded; continue; }
+        bool duplicate=false;
         for(const auto& field:sample.original.fields) {
             if(!same_review_field_name(field.name,draft.fields[0])) continue;
-            if(scalar) { eligible=false; break; }
+            if(scalar) { duplicate=true; break; }
             scalar=&field;
         }
-        if(!eligible || !scalar || scalar->values.size()!=1 || scalar->values[0].size()>512 ||
-           !valid_manual_review_value(scalar->values[0])) { ++result.excluded; continue; }
+        if(duplicate) { exclude(CorrectionRuleImpactStatus::DuplicateField); continue; }
+        if(!scalar) { exclude(CorrectionRuleImpactStatus::MissingField); continue; }
+        if(scalar->values.size()!=1) { exclude(CorrectionRuleImpactStatus::NonScalarField); continue; }
+        if(scalar->values[0].size()>512 || !valid_manual_review_value(scalar->values[0])) {
+            exclude(CorrectionRuleImpactStatus::UnsafeValue); continue;
+        }
         ++result.examined;
         const bool original_match=scalar->values[0]==draft.match_value;
         if(original_match) { ++result.exact_matches; result.matching_sources.push_back(source); }
-        const MetadataDocument input{{*scalar}};
+        MetadataDocument input;
+        input.fields.push_back(*scalar);
         const auto before=Engine{}.analyze(input,active_rules,"detached-impact");
         const auto after=Engine{}.analyze(input,simulated,"detached-impact");
-        if(after.canonical_preview!=before.canonical_preview) {
+        row.original=scalar->values[0];
+        row.active_preview=before.canonical_preview.fields[0].values[0];
+        row.draft_preview=after.canonical_preview.fields[0].values[0];
+        if(row.active_preview->size()>512 || row.draft_preview->size()>512 ||
+           !valid_manual_review_value(*row.active_preview) || !valid_manual_review_value(*row.draft_preview))
+            throw std::invalid_argument("An existing rule produces an unsafe or oversized impact value; no partial report is available.");
+        const bool changed=row.active_preview!=row.draft_preview;
+        if(changed) {
             ++result.effective_changes; result.affected_sources.push_back(source);
             if(!original_match) ++result.indirect_matches;
         }
-        if(original_match && after.canonical_preview.fields[0].values[0]!=draft.replacement) ++result.shadowed;
+        const bool shadowed=original_match && *row.draft_preview!=draft.replacement;
+        if(shadowed) ++result.shadowed;
+        row.status=shadowed?CorrectionRuleImpactStatus::Shadowed
+            : original_match?(changed?CorrectionRuleImpactStatus::ExactChange:CorrectionRuleImpactStatus::AlreadyDesired)
+            : changed?CorrectionRuleImpactStatus::IndirectChange:CorrectionRuleImpactStatus::NoMatch;
+        result.rows.push_back(std::move(row));
     }
     return result;
 }
