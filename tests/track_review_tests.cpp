@@ -465,6 +465,30 @@ int main(){
     check(manual_doc.fields[1].values[0]=="untouched",
           "manual batch eligibility does not mutate custom originals");
 
+    const std::vector<std::string> name_filter_labels={"01 - Artist.MP3","02 - Ω Mix.mp3","[live]*.mp3","01 - Artist.MP3"};
+    const std::vector<std::size_t> name_order={3,1,0,2};
+    check(filter_track_names(name_filter_labels,name_order,"ARTIST")==std::vector<std::size_t>({3,0}),
+          "name search folds ASCII and preserves sorted duplicate-filename identities");
+    check(filter_track_names(name_filter_labels,name_order,"Ω Mix")==std::vector<std::size_t>({1}) &&
+          filter_track_names(name_filter_labels,name_order,"ω mix").empty(),
+          "Unicode filename bytes stay exact while ASCII letters fold");
+    check(filter_track_names(name_filter_labels,name_order,"*")==std::vector<std::size_t>({2}) &&
+          filter_track_names(name_filter_labels,{3},"artist")==std::vector<std::size_t>({3}) &&
+          filter_track_names(name_filter_labels,{1},"artist").empty() &&
+          filter_track_names(name_filter_labels,name_order,"")==name_order &&
+          filter_track_names(name_filter_labels,{},"artist").empty(),
+          "literal query composes with status scope; clear restores ordered visible queue");
+    for(const auto& bad:std::vector<std::vector<std::size_t>>{{4},{1,1}}) {
+        bool denied=false;
+        try {(void)filter_track_names(name_filter_labels,bad,"");}
+        catch(const std::invalid_argument&) {denied=true;}
+        check(denied,"name filtering rejects stale or duplicate source coordinates");
+    }
+    bool long_query_denied=false;
+    try {(void)filter_track_names(name_filter_labels,name_order,std::string(513,'a'));}
+    catch(const std::invalid_argument&) {long_query_denied=true;}
+    check(long_query_denied,"unbounded name query rejected");
+
     check(proposals[0].field=="DISCOGS_RELEASE_CREDITS" &&
           proposals[4].field=="X_CUSTOM_FIELD",
           "no mutation or loss of secondary metadata");

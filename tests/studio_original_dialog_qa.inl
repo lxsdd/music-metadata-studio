@@ -1208,6 +1208,73 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->review_decisions[0][0].action==djmeta::ReviewAction::ManualValue &&
                     state->review_decisions[0][0].manual_value=="Manual Ω value" &&
                     metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
+            // The real Review EDIT dispatches literal filename discovery into
+            // the original owner-data table; hidden sources never gain marks.
+            const auto name_query=GetDlgItem(dialog,IDC_METADATA_NAME_QUERY);
+            const auto name_clear=GetDlgItem(dialog,IDC_METADATA_NAME_CLEAR);
+            require(IsWindowVisible(name_query) && IsWindowVisible(name_clear));
+            const auto name_saved_discovery=state->track_discovery;
+            const auto name_saved_query=state->track_name_query;
+            state->track_discovery=djmeta::TrackDiscovery::All;
+            clear_track_name_query(*state);
+            update_master_table(*state);
+            const auto name_all=state->track_view_order;
+            require(!name_all.empty());
+            const auto name_source=name_all.front();
+            const auto name_text=state->cached_track_sort_labels.at(name_source);
+            require(!name_text.empty());
+            restore_native_view_selection(state->metadata_track_list,name_all,
+                {name_source},name_source);
+            const auto name_proposals=state->analyses[0].proposals;
+            const auto name_version=state->online_context_version.current();
+            SetWindowTextW(name_query,from_utf8(name_text).c_str());
+            require(state->track_name_query==name_text &&
+                    selected_native_view_ids(state->metadata_track_list,
+                        state->track_view_order)==std::vector<std::size_t>{name_source});
+            SetWindowTextW(name_query,L"__no_matching_synthetic_filename__");
+            require(state->track_view_order.empty() &&
+                    ListView_GetSelectedCount(state->metadata_track_list)==0 &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE)));
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_NAME_CLEAR,BN_CLICKED),
+                reinterpret_cast<LPARAM>(name_clear));
+            require(state->track_name_query.empty() && read_control(dialog,IDC_METADATA_NAME_QUERY).empty() &&
+                    state->track_view_order==name_all &&
+                    ListView_GetSelectedCount(state->metadata_track_list)==0);
+            // Same row numbers cannot bypass native origin/page/stale guards.
+            SetWindowTextW(name_query,L"__no_matching_synthetic_filename__");
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_NAME_CLEAR,BN_CLICKED),
+                reinterpret_cast<LPARAM>(name_query));
+            require(!state->track_name_query.empty());
+            state->stale=true;
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_NAME_CLEAR,BN_CLICKED),
+                reinterpret_cast<LPARAM>(name_clear));
+            require(!state->track_name_query.empty()); state->stale=false;
+            ShowWindow(name_clear,SW_HIDE);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_NAME_CLEAR,BN_CLICKED),
+                reinterpret_cast<LPARAM>(name_clear));
+            require(!state->track_name_query.empty()); ShowWindow(name_clear,SW_SHOW);
+            state->show_candidate=true;
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_NAME_CLEAR,BN_CLICKED),
+                reinterpret_cast<LPARAM>(name_clear));
+            require(!state->track_name_query.empty()); state->show_candidate=false;
+            clear_track_name_query(*state);
+            state->track_discovery=djmeta::TrackDiscovery::Unchanged;
+            update_master_table(*state);
+            const auto name_status_scope=state->track_view_order;
+            SetWindowTextW(name_query,L"__no_matching_synthetic_filename__");
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_NAME_CLEAR,BN_CLICKED),
+                reinterpret_cast<LPARAM>(name_clear));
+            require(state->track_discovery==djmeta::TrackDiscovery::Unchanged &&
+                    state->track_view_order==name_status_scope);
+            state->track_discovery=name_saved_discovery;
+            state->track_name_query=name_saved_query;
+            SetWindowTextW(name_query,from_utf8(name_saved_query).c_str());
+            update_master_table(*state); update_metadata_table(*state);
+            require(state->analyses[0].proposals==name_proposals &&
+                    state->review_decisions[0][0].action==djmeta::ReviewAction::ManualValue &&
+                    state->review_decisions[0][0].manual_value=="Manual Ω value" &&
+                    state->online_context_version.matches(name_version) &&
+                    metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
             input_info_reader::ptr copy_readback;
             input_entry::g_open_for_info_read(copy_readback,nullptr,copy_url.c_str(),fb2k::noAbort);
             file_info_impl copy_readback_info;

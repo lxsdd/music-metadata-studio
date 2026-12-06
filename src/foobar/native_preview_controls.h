@@ -1774,6 +1774,8 @@ inline void align_native_preview_form(HWND dialog) {
     // Theme-dependent text in a standard EDIT normally sits slightly higher
     // than text in a PUSHBUTTON with the same outer frame height.
     align_native_search_field(dialog);
+    align_native_edit_to_action(dialog,IDC_METADATA_NAME_QUERY,IDC_METADATA_NAME_CLEAR);
+    align_label_to_input(dialog,IDC_METADATA_NAME_QUERY_LABEL,IDC_METADATA_NAME_QUERY);
     // The manual replacement EDIT is also a single-line native control.
     // Use the same font-measured optical baseline as the Search EDIT so
     // neither toolbar's value and action drift apart after a DPI resize.

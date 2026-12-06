@@ -4,6 +4,7 @@
 #include "djmeta/review_decisions.h"
 #include "djmeta/structural_guard.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <set>
 #include <stdexcept>
@@ -85,6 +86,32 @@ std::vector<std::size_t> filter_track_view(
     const std::vector<TrackReviewSummary>& summaries,
     const std::vector<std::size_t>& sorted_source_indices,
     TrackDiscovery discovery);
+
+// Literal filename discovery over the already status-filtered source IDs.
+// ASCII letters compare case-insensitively; non-ASCII UTF-8 bytes stay exact.
+// No glob/regex, path lookup, metadata projection or review mutation.
+inline std::vector<std::size_t> filter_track_names(
+    const std::vector<std::string>& names,
+    const std::vector<std::size_t>& ordered_sources,
+    std::string_view query) {
+    if(query.size()>512 || names.size()>100000 || ordered_sources.size()>names.size())
+        throw std::invalid_argument("TRACK_NAME_FILTER_SHAPE_INVALID");
+    const auto fold=[](unsigned char c) {
+        return c>='A' && c<='Z' ? static_cast<unsigned char>(c-'A'+'a') : c;
+    };
+    std::vector<bool> seen(names.size(),false);
+    std::vector<std::size_t> visible;
+    for(const auto source:ordered_sources) {
+        if(source>=names.size() || seen[source])
+            throw std::invalid_argument("TRACK_NAME_FILTER_SOURCE_INVALID");
+        seen[source]=true;
+        const auto& name=names[source];
+        const auto found=std::search(name.begin(),name.end(),query.begin(),query.end(),
+            [&](unsigned char a,unsigned char b) { return fold(a)==fold(b); });
+        if(query.empty() || found!=name.end()) visible.push_back(source);
+    }
+    return visible;
+}
 
 // Expand a frozen visible track queue into exact (source, proposal) identities.
 // The UI may sort or filter source rows; neither operation may authorize

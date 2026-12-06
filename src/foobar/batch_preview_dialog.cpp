@@ -265,6 +265,7 @@ struct PreviewState {
     HWND musicbrainz_details_label = nullptr;
     HWND metadata_filter = nullptr;
     HWND metadata_track_filter = nullptr;
+    std::string track_name_query;
     HWND metadata_scope = nullptr;
     HWND tabs = nullptr;
     HWND history_list = nullptr;
@@ -2813,6 +2814,11 @@ void update_metadata_table(PreviewState& state) {
     update_local_review_hint(state);
 }
 
+void clear_track_name_query(PreviewState& state) {
+    state.track_name_query.clear();
+    if(state.dialog) SetDlgItemTextW(state.dialog,IDC_METADATA_NAME_QUERY,L"");
+}
+
 void update_master_table(PreviewState& state) {
     // Retain every underlying source identity, not just the focused row.
     // This is essential for Selected tracks actions after a sort/filter.
@@ -2843,6 +2849,8 @@ void update_master_table(PreviewState& state) {
     }
     state.track_view_order = djmeta::filter_track_view(
         state.track_summaries, sorted_sources, state.track_discovery);
+    state.track_view_order=djmeta::filter_track_names(
+        state.cached_track_sort_labels,state.track_view_order,state.track_name_query);
     const std::set<std::size_t> visible(state.track_view_order.begin(),
                                         state.track_view_order.end());
     std::vector<std::size_t> selected;
@@ -3233,6 +3241,9 @@ void show_preview_page(HWND dialog, PreviewState& state,
     ShowWindow(state.metadata_track_list, metadata ? SW_SHOW : SW_HIDE);
     ShowWindow(state.metadata_filter, metadata && !candidate ? SW_SHOW : SW_HIDE);
     ShowWindow(state.metadata_track_filter, metadata && !candidate ? SW_SHOW : SW_HIDE);
+    for(const int id:{IDC_METADATA_NAME_QUERY_LABEL,IDC_METADATA_NAME_QUERY,
+                      IDC_METADATA_NAME_CLEAR})
+        ShowWindow(GetDlgItem(dialog,id),metadata && !candidate ? SW_SHOW : SW_HIDE);
     ShowWindow(state.metadata_scope, metadata && !candidate ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(dialog, IDC_METADATA_VISIBLE_WHITESPACE),
                metadata && !candidate ? SW_SHOW : SW_HIDE);
@@ -3469,6 +3480,7 @@ void navigate_preview_history(HWND dialog,PreviewState& state,int visible_row) {
                 "History source not uniquely in current file queue.");
         SetFocus(state.list);
     } else {
+        clear_track_name_query(state);
         state.track_discovery=djmeta::TrackDiscovery::All;
         SendDlgItemMessageW(dialog,IDC_METADATA_TRACK_FILTER,CB_SETCURSEL,0,0);
         // Preserve the previous selection until the verified native focus
@@ -3544,6 +3556,7 @@ void navigate_next_workflow_issue(HWND dialog,PreviewState& state) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
         return;
     }
+    clear_track_name_query(state);
     state.track_discovery=djmeta::TrackDiscovery::All;
     state.metadata_focus=djmeta::MetadataFocus::All;
     state.existing_tags_view=false;
@@ -5758,6 +5771,7 @@ void refresh_workspace_snapshot(PreviewState& state) {
         state.selected_track_index=selected_before_refresh<state.entries.size()
             ? selected_before_refresh : 0;
         state.focused_track_index=(std::numeric_limits<std::size_t>::max)();
+        clear_track_name_query(state);
         state.track_discovery=djmeta::TrackDiscovery::All;
         state.next_issue_cursor=0;
         state.focused_metadata_rows.clear();
@@ -5829,6 +5843,8 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_ONLINE_DATE_TARGET_LABEL,L"Do not infer an edition date from your current physical DATE."},
         {IDC_ONLINE_DATE_TARGET,L"Choose a tag for each verified release date. DATE keeps only the four-digit year (YYYY); RELEASEDATE and DATE_RAW keep the full ISO date. PAIR stages Master -> ORIGINALDATE (or year-only DATE) plus Edition -> RELEASEDATE. Memory-only preview, no file write."},
         {IDC_METADATA_FILTER,L"Limit normalization review to music, extended or all tags. In source/detail lists, Ctrl+Shift+Left/Right resizes the divider; Ctrl+Shift+Home resets it."},
+        {IDC_METADATA_NAME_QUERY,L"Literal filename substring, combined with the Tracks status filter. ASCII case is ignored; non-ASCII text is exact. Hidden tracks are excluded from visible/selected review actions. No search request or metadata change."},
+        {IDC_METADATA_NAME_CLEAR,L"Clear only the filename query. The current Tracks status filter remains active; hidden selections are not restored."},
         {IDC_METADATA_TRACK_FILTER,L"Review queue: all, proposals, pending REVIEW, pending any, staged edits, completed review, or no proposals. Filtering never changes source files or approvals."},
         {IDC_METADATA_REVIEW_SCOPE,L"Review selected changes/tracks, all tracks, visible queue, or one selected field across visible/all qualified physical tracks. Bulk Manual applies one scalar value per source; multivalues/duplicate fields/CUE are excluded. Default-No confirmation; preview only."},
         {IDC_METADATA_ACCEPT,L"Mark chosen rule proposals as accepted in memory. No music file is written."},
@@ -8223,6 +8239,9 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         SendDlgItemMessageW(dialog, IDC_METADATA_REVIEW_SCOPE, CB_SETCURSEL, 0, 0);
         SendDlgItemMessageW(dialog, IDC_METADATA_MANUAL_INPUT, EM_LIMITTEXT, 16384, 0);
         // Do not truncate long, valid Beatport track slugs at the old MB text cap.
+        SendDlgItemMessageW(dialog, IDC_METADATA_NAME_QUERY, EM_LIMITTEXT,128,0);
+        SendDlgItemMessageW(dialog, IDC_METADATA_NAME_QUERY, EM_SETCUEBANNER,TRUE,
+            reinterpret_cast<LPARAM>(L"Filter captured filenames (literal text)"));
         SendDlgItemMessageW(dialog, IDC_METADATA_MB_QUERY, EM_LIMITTEXT,
             djmeta::online::maximum_public_beatport_url_length, 0);
         // Real EDIT subclass: Enter is an explicit user Search; Escape
@@ -9072,6 +9091,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                                 "Album row no longer targets qualified physical audio.");
                         invalidate_online_request(*state);
                         state->selected_track_index=*target;
+                        clear_track_name_query(*state);
                         state->track_discovery=djmeta::TrackDiscovery::All;
                         state->focused_track_index=
                             (std::numeric_limits<std::size_t>::max)();
@@ -11008,6 +11028,24 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             update_table(*state);
             return TRUE;
         }
+        if((id==IDC_METADATA_NAME_QUERY && HIWORD(wp)==EN_CHANGE) ||
+           (id==IDC_METADATA_NAME_CLEAR && HIWORD(wp)==BN_CLICKED)) {
+            // Hidden Find/File/History controls and forged HWND notifications
+            // must not remap their unrelated source/result rows.
+            if(!state->show_metadata || state->show_candidate || state->stale ||
+               reinterpret_cast<HWND>(lp)!=GetDlgItem(dialog,id) ||
+               !IsWindowVisible(GetDlgItem(dialog,id))) return TRUE;
+            const auto query=id==IDC_METADATA_NAME_CLEAR ? std::string{} :
+                to_utf8(read_control(dialog,IDC_METADATA_NAME_QUERY));
+            if(query==state->track_name_query) return TRUE;
+            if(query.size()>512) throw std::invalid_argument("Filename query is too long.");
+            state->track_name_query=query;
+            if(id==IDC_METADATA_NAME_CLEAR)
+                SetDlgItemTextW(dialog,IDC_METADATA_NAME_QUERY,L"");
+            update_master_table(*state);
+            update_metadata_table(*state);
+            return TRUE;
+        }
         if (native_command == PreviewCommand::TrackFilterChanged) {
             const auto choice = SendDlgItemMessageW(
                 dialog, IDC_METADATA_TRACK_FILTER, CB_GETCURSEL, 0, 0);
@@ -11080,6 +11118,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 throw std::runtime_error(
                     "CUE FILE relationship changed during navigation. Reinspect.");
             state->cue_return.reset();
+            clear_track_name_query(*state);
             state->track_discovery=djmeta::TrackDiscovery::All;
             state->metadata_focus=djmeta::MetadataFocus::All;
             SendDlgItemMessageW(dialog,IDC_METADATA_TRACK_FILTER,CB_SETCURSEL,0,0);
@@ -11424,6 +11463,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             if(next!=state->selected_track_index)
                 invalidate_online_request(*state);
             state->next_cue_cursor=next;
+            clear_track_name_query(*state);
             state->track_discovery=djmeta::TrackDiscovery::All;
             state->metadata_focus=djmeta::MetadataFocus::All;
             SendDlgItemMessageW(dialog,IDC_METADATA_TRACK_FILTER,CB_SETCURSEL,0,0);
@@ -11472,6 +11512,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 throw std::runtime_error("CUE source changed. Refresh.");
             // Discard the old displayed FILE evidence by invoking Inspect
             // CUE again on the exact original carrier; no network/writes.
+            clear_track_name_query(*state);
             state->track_discovery=djmeta::TrackDiscovery::All;
             state->metadata_focus=djmeta::MetadataFocus::All;
             SendDlgItemMessageW(dialog,IDC_METADATA_TRACK_FILTER,CB_SETCURSEL,0,0);
