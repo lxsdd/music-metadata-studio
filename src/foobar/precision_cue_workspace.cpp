@@ -72,6 +72,7 @@ namespace {
 constexpr UINT_PTR kPollTimer = 9001;
 constexpr unsigned kPrecisionMappingUndoCommand=41550u;
 constexpr unsigned kPrecisionMappingRedoCommand=41551u;
+constexpr unsigned kPrecisionMappingSwapCommand=41552u;
 HWND g_precision_workspace = nullptr; // Only accessed from foobar's UI thread.
 
 struct LocalFile {
@@ -274,8 +275,8 @@ void install_precision_tooltips(Workspace& state) noexcept {
         {IDC_PRECISION_SEARCH, L"Search the official Apple album catalog; select the exact edition."},
         {IDC_PRECISION_LOOKUP, L"Read the selected release tracklist. No CUE or audio is written."},
         {IDC_PRECISION_CANCEL_LOOKUP, L"Discard pending results. In-flight HTTPS may finish in the background."},
-        {IDC_PRECISION_DISC_PICKER, L"Choose a disc to reveal its physical MP3 and exact section in the current read-only report. Navigation never changes assignments, confirms an edition or writes a CUE. Right-click or Shift+F10 offers Undo/Redo of the last mapping edit, without restoring review or confirmation."},
-        {IDC_PRECISION_MP3_PICKER, L"Before a reviewed CUE is active, selecting an MP3 shows captured millisecond durations and compatible completion choices in the read-only report. Selection does not assign a file or confirm an edition. A current reviewed CUE is retained until Assign or Clear. Right-click or Shift+F10 offers mapping-only Undo/Redo; consent is never restored."},
+        {IDC_PRECISION_DISC_PICKER, L"Choose a disc to reveal its physical MP3 and exact section in the current read-only report. Navigation never changes assignments, confirms an edition or writes a CUE. Right-click or Shift+F10 offers Undo/Redo or Swap with the selected MP3's assigned disc; review and confirmation must be repeated."},
+        {IDC_PRECISION_MP3_PICKER, L"Before a reviewed CUE is active, selecting an MP3 shows captured millisecond durations and compatible completion choices in the read-only report. Selection does not assign a file or confirm an edition. A current reviewed CUE is retained until Assign or Clear. Right-click or Shift+F10 offers mapping-only Undo/Redo or Swap with the disc using the selected MP3. Swap discards preview and confirmation."},
         {IDC_PRECISION_ASSIGN_DISC, L"Explicitly assign the selected MP3 to the selected disc. The complete mapping must remain possible. This discards the previous CUE preview and edition confirmation; duration compatibility alone does not prove disc identity."},
         {IDC_PRECISION_PREVIEW_ASSIGNED, L"Review every physical MP3-to-disc assignment before export."},
         {IDC_PRECISION_CLEAR_DISC, L"Remove only the selected disc-to-MP3 assignment in memory, so that MP3 can be reassigned. Discard the CUE preview and edition confirmation; other assignments and source files stay unchanged. Choose an assigned disc first."},
@@ -1242,22 +1243,27 @@ std::optional<DiscMappingUndo> prepare_disc_mapping_undo(
     return undo;
 }
 
-bool disc_mapping_history_current(const Workspace& state,bool redo) {
-    const auto& change=redo?state.mapping_redo:state.mapping_undo;
-    if(state.job || !change || !state.release || state.files.empty() || state.files.size()>8 ||
-       state.reviewed_mapping!=(redo?change->previous:change->applied) || change->sources.size()!=state.files.size() ||
-       !djmeta::same_precision_cue_release_review(change->release,*state.release) ||
+bool disc_mapping_context_current(const Workspace& state,const DiscMappingUndo& change) {
+    if(state.job || !state.release || state.files.empty() || state.files.size()>8 ||
+       change.sources.size()!=state.files.size() ||
+       !djmeta::same_precision_cue_release_review(change.release,*state.release) ||
        SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCOUNT,0,0)!=static_cast<LRESULT>(state.files.size()) ||
        SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_GETCOUNT,0,0)!=static_cast<LRESULT>(state.files.size()))
         return false;
     for(std::size_t index=0;index<state.files.size();++index) {
-        const auto& file=state.files[index]; const auto& captured=change->sources[index];
+        const auto& file=state.files[index]; const auto& captured=change.sources[index];
         if(file.basename!=captured.basename || file.duration_ms!=captured.duration_ms ||
            file.physical_absolute_path!=captured.path || file.snapshot.length!=captured.snapshot.length ||
            file.snapshot.last_write!=captured.snapshot.last_write || file.snapshot.volume_id!=captured.snapshot.volume_id ||
            file.snapshot.file_id!=captured.snapshot.file_id) return false;
     }
     return true;
+}
+
+bool disc_mapping_history_current(const Workspace& state,bool redo) {
+    const auto& change=redo?state.mapping_redo:state.mapping_undo;
+    return change && state.reviewed_mapping==(redo?change->previous:change->applied) &&
+        disc_mapping_context_current(state,*change);
 }
 
 bool disc_mapping_undo_current(const Workspace& state) { return disc_mapping_history_current(state,false); }
@@ -1300,7 +1306,55 @@ void apply_disc_mapping_history(Workspace& state,bool redo) {
 void undo_disc_mapping(Workspace& state) { apply_disc_mapping_history(state,false); }
 void redo_disc_mapping(Workspace& state) { apply_disc_mapping_history(state,true); }
 
-HMENU create_disc_mapping_undo_menu(bool available,bool redo_available=false) {
+std::vector<std::size_t> selected_disc_swap_proposal(const Workspace& state) {
+    if(state.job || !state.release || state.files.empty() || state.files.size()>8 ||
+       SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCOUNT,0,0)!=static_cast<LRESULT>(state.files.size()) ||
+       SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_GETCOUNT,0,0)!=static_cast<LRESULT>(state.files.size()))
+        throw std::invalid_argument("Wait for the current album and disc controls.");
+    const auto disc=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+    const auto file=SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_GETCURSEL,0,0);
+    if(disc<0 || file<0) throw std::invalid_argument("Choose a disc and an assigned MP3 to swap.");
+    std::vector<djmeta::PrecisionCuePhysicalDisc> physicals;
+    for(const auto& source:state.files) physicals.push_back({source.basename,source.duration_ms});
+    return djmeta::swap_precision_cue_disc_mapping(provider_disc_totals(*state.release,state.files.size()),
+        physicals,state.reviewed_mapping,static_cast<std::size_t>(disc),static_cast<std::size_t>(file));
+}
+
+bool disc_mapping_swap_available(const Workspace& state) {
+    try { (void)selected_disc_swap_proposal(state); return true; }
+    catch(const std::exception&) { return false; }
+}
+
+void swap_selected_disc_assignment(Workspace& state) {
+    auto proposed=selected_disc_swap_proposal(state);
+    auto undo=prepare_disc_mapping_undo(state,proposed);
+    if(!undo) throw std::invalid_argument("Disc swap has no valid current mapping preimage.");
+    const auto disc=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+    const auto file=SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_GETCURSEL,0,0);
+    if(!state.studio_review_check) throw std::invalid_argument("Studio selection is unavailable.");
+    const auto blocker=state.studio_review_check();
+    if(!blocker.empty()) throw std::invalid_argument(to_utf8(blocker));
+    for(const auto& source:state.files)
+        if(!djmeta::precision_cue_external_detail::physical_source_unchanged(source.snapshot,
+            source.physical_absolute_path,source.physical_absolute_path.parent_path(),source.basename))
+            throw std::invalid_argument("A physical MP3 changed; disc assignments were not swapped.");
+    if(!disc_mapping_context_current(state,*undo) || state.reviewed_mapping!=undo->previous ||
+       SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0)!=disc ||
+       SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_GETCURSEL,0,0)!=file ||
+       selected_disc_swap_proposal(state)!=proposed)
+        throw std::invalid_argument("Disc swap context changed; choose the discs again.");
+    const auto report=render_disc_assignment_summary(state,proposed);
+    invalidate_cue_copy(state);
+    state.reviewed_mapping=std::move(proposed);
+    state.mapping_undo=std::move(undo); state.mapping_redo.reset();
+    SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,
+        state.reviewed_mapping[static_cast<std::size_t>(disc)],0);
+    update_disc_assignment_actions(state); show_text(state.dialog,report);
+    SetDlgItemTextW(state.dialog,IDC_PRECISION_SOURCE_HINT,
+        L"Two disc assignments swapped. Preview and confirm the edition again; no files were changed and no approval was restored.");
+}
+
+HMENU create_disc_mapping_undo_menu(bool available,bool redo_available=false,bool swap_available=false) {
     const HMENU menu=CreatePopupMenu();
     if(menu && !AppendMenuW(menu,MF_STRING|(available?MF_ENABLED:MF_GRAYED),kPrecisionMappingUndoCommand,
         L"Undo last disc mapping change (review and confirmation stay discarded)")) {
@@ -1308,6 +1362,10 @@ HMENU create_disc_mapping_undo_menu(bool available,bool redo_available=false) {
     }
     if(menu && !AppendMenuW(menu,MF_STRING|(redo_available?MF_ENABLED:MF_GRAYED),kPrecisionMappingRedoCommand,
         L"Redo last disc mapping change (review and confirmation stay discarded)")) {
+        DestroyMenu(menu); return nullptr;
+    }
+    if(menu && !AppendMenuW(menu,MF_STRING|(swap_available?MF_ENABLED:MF_GRAYED),kPrecisionMappingSwapCommand,
+        L"Swap this disc with the disc using the selected MP3 (preview and confirm again)")) {
         DestroyMenu(menu); return nullptr;
     }
     return menu;
@@ -2000,7 +2058,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         const HWND requested=reinterpret_cast<HWND>(wp);
         if(requested==GetDlgItem(dialog,IDC_PRECISION_DISC_PICKER) ||
            requested==GetDlgItem(dialog,IDC_PRECISION_MP3_PICKER)) {
-            const HMENU menu=create_disc_mapping_undo_menu(disc_mapping_undo_current(*state),disc_mapping_redo_current(*state));
+            const HMENU menu=create_disc_mapping_undo_menu(disc_mapping_undo_current(*state),disc_mapping_redo_current(*state),disc_mapping_swap_available(*state));
             if(!menu) return TRUE;
             POINT point{};
             if(lp==static_cast<LPARAM>(-1)) {
@@ -2009,12 +2067,20 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             const auto command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY,
                 point.x,point.y,0,dialog,nullptr);
             DestroyMenu(menu);
-            if(command==kPrecisionMappingUndoCommand || command==kPrecisionMappingRedoCommand)
+            if(command==kPrecisionMappingUndoCommand || command==kPrecisionMappingRedoCommand || command==kPrecisionMappingSwapCommand)
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
             return TRUE;
         }
     }
     if (message == WM_COMMAND) {
+        if(LOWORD(wp)==kPrecisionMappingSwapCommand) {
+            try { swap_selected_disc_assignment(*state); }
+            catch(const std::exception& error) {
+                const auto hint=L"Mapping swap blocked: "+from_utf8(error.what());
+                SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
+            }
+            return TRUE;
+        }
         if(LOWORD(wp)==kPrecisionMappingUndoCommand || LOWORD(wp)==kPrecisionMappingRedoCommand) {
             const bool redo=LOWORD(wp)==kPrecisionMappingRedoCommand;
             try { if(redo) redo_disc_mapping(*state); else undo_disc_mapping(*state); }

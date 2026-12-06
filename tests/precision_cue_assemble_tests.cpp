@@ -445,6 +445,35 @@ void mapping_only_undo_regressions() {
         unassigned,ambiguous_applied)==unassigned);
 }
 
+void explicit_disc_swap_regressions() {
+    const std::vector<std::int64_t> totals{60000,60000,60000};
+    const std::vector<PrecisionCuePhysicalDisc> files{{"A.mp3",60000},{"B.mp3",60000},{"C.mp3",60000}};
+    const std::vector<std::size_t> before{0,1,3},after{1,0,3};
+    assert(swap_precision_cue_disc_mapping(totals,files,before,0,1)==after);
+    assert(swap_precision_cue_disc_mapping(totals,files,after,1,1)==before);
+    assert(restore_precision_cue_disc_mapping(totals,files,after,before,after)==before);
+    assert(restore_precision_cue_disc_mapping(totals,files,before,after,before)==after);
+    assert(before==std::vector<std::size_t>({0,1,3}) && files[0].mp3_basename=="A.mp3");
+    const auto rejects=[](auto action) {
+        bool denied=false; try {action();} catch(const std::invalid_argument&) {denied=true;}
+        assert(denied);
+    };
+    rejects([&]{(void)swap_precision_cue_disc_mapping(totals,files,before,0,0);}); // same file
+    rejects([&]{(void)swap_precision_cue_disc_mapping(totals,files,before,0,2);}); // free MP3
+    rejects([&]{(void)swap_precision_cue_disc_mapping(totals,files,before,2,1);}); // unassigned disc
+    rejects([&]{(void)swap_precision_cue_disc_mapping(totals,files,before,3,1);});
+    rejects([&]{(void)swap_precision_cue_disc_mapping(totals,files,before,0,3);});
+    rejects([&]{(void)swap_precision_cue_disc_mapping(totals,files,{0,0,3},0,1);});
+    rejects([&]{(void)swap_precision_cue_disc_mapping({60000,120000},
+        {{"Long.mp3",120000},{"Short.mp3",60000}},{1,0},0,0);});
+    // Valid partial endpoints alone cannot authorize arbitrary two-disc edits.
+    rejects([&]{(void)restore_precision_cue_disc_mapping(totals,files,{1,2,3},before,{1,2,3});});
+    rejects([&]{(void)restore_precision_cue_disc_mapping(totals,files,{1,2,0},{0,1,2},{1,2,0});});
+    rejects([&]{(void)restore_precision_cue_disc_mapping(totals,files,before,before,after);});
+    const std::vector<PrecisionCuePhysicalDisc> unknown{{"A.mp3",0},{"B.mp3",0},{"C.mp3",0}};
+    assert(swap_precision_cue_disc_mapping(totals,unknown,before,0,1)==after);
+}
+
 void eight_disc_end_to_end_read_only_preview() {
     auto request = fixture();
     request.reference.tracks.clear();
@@ -494,6 +523,7 @@ int main() {
     impossible_partial_completion_regression();
     disc_choice_inspection_regressions();
     mapping_only_undo_regressions();
+    explicit_disc_swap_regressions();
     eight_disc_end_to_end_read_only_preview();
     return 0;
 }

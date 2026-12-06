@@ -920,7 +920,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             };
             require(disc_mapping_undo_current(*state));
             const HMENU undo_menu=create_disc_mapping_undo_menu(true);
-            require(undo_menu && GetMenuItemCount(undo_menu)==2 &&
+            require(undo_menu && GetMenuItemCount(undo_menu)==3 &&
                     GetMenuItemID(undo_menu,0)==kPrecisionMappingUndoCommand &&
                     (GetMenuState(undo_menu,0,MF_BYPOSITION)&MF_GRAYED)==0);
             DestroyMenu(undo_menu);
@@ -940,7 +940,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             DestroyMenu(disabled_undo_menu);
             require(state->mapping_redo && disc_mapping_redo_current(*state));
             const HMENU redo_menu=create_disc_mapping_undo_menu(false,true);
-            require(redo_menu && GetMenuItemCount(redo_menu)==2 &&
+            require(redo_menu && GetMenuItemCount(redo_menu)==3 &&
                     GetMenuItemID(redo_menu,1)==kPrecisionMappingRedoCommand &&
                     (GetMenuState(redo_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0 &&
                     (GetMenuState(redo_menu,1,MF_BYPOSITION)&MF_GRAYED)==0);
@@ -1043,6 +1043,77 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             state->reviewed_mapping={0,0};
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_PREVIEW_ASSIGNED,BN_CLICKED),0);
             require(!state->reviewed_preview_ready && preview_notices==before_failed_preview);
+            // Explicit atomic exchange through the original context command.
+            // Different-duration discs reject the swap without retiring review.
+            state->reviewed_mapping={1,0};
+            choose_disc(0);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+            const auto swap_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kPrecisionMappingSwapCommand,0),0);
+            };
+            const auto swap_blocked=[&] {
+                const auto before=state->reviewed_mapping;
+                const auto report_before=read_report();
+                const auto cues_before=state->reviewed_cues;
+                const auto ready_before=state->reviewed_preview_ready;
+                const auto consent_before=IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED);
+                swap_command();
+                wchar_t hint[512]{}; GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint,512);
+                require(std::wstring(hint).find(L"Mapping swap blocked: ")==0 &&
+                        state->reviewed_mapping==before && read_report()==report_before &&
+                        state->reviewed_cues==cues_before && state->reviewed_preview_ready==ready_before &&
+                        IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==consent_before);
+            };
+            require(!disc_mapping_swap_available(*state)); swap_blocked();
+            // Compatible synthetic durations permit an exchange; physical bytes
+            // and identities stay the same throughout all successful operations.
+            state->release->tracks[1].duration_ms=60000;
+            state->files[0].duration_ms=60000;
+            preview(); CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+            update_reviewed_actions(*state);
+            choose_disc(0);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+            require(disc_mapping_swap_available(*state));
+            const auto swap_menu=create_disc_mapping_undo_menu(false,false,true);
+            require(swap_menu && GetMenuItemCount(swap_menu)==3 &&
+                    GetMenuItemID(swap_menu,2)==kPrecisionMappingSwapCommand &&
+                    (GetMenuState(swap_menu,2,MF_BYPOSITION)&MF_GRAYED)==0);
+            DestroyMenu(swap_menu);
+            const auto swap_parent_check=state->studio_review_check;
+            state->studio_review_check=[] {return std::wstring(L"BLOCKED: Synthetic stale parent");};
+            swap_blocked(); state->studio_review_check=swap_parent_check;
+            state->job=std::make_shared<LookupJob>(); swap_blocked(); state->job.reset();
+            state->studio_review_check=[&] {++state->release->tracks[0].duration_ms; return std::wstring{};};
+            swap_blocked(); --state->release->tracks[0].duration_ms; state->studio_review_check=swap_parent_check;
+            state->studio_review_check=[&] {
+                SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,1,0); return std::wstring{};
+            };
+            swap_blocked(); state->studio_review_check=swap_parent_check;
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+            const auto swap_notices=preview_notices;
+            swap_command();
+            require(state->reviewed_mapping==std::vector<std::size_t>({0,1}) &&
+                    state->mapping_undo && !state->mapping_redo &&
+                    !state->reviewed_preview_ready && state->reviewed_cues.empty() && state->reviewed_exports.empty() &&
+                    state->disc_report_positions.empty() && state->history_preview_sequence==0 &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)) &&
+                    preview_notices==swap_notices &&
+                    SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_GETCURSEL,0,0)==0);
+            swap_blocked(); // queued repetition now selects this disc's own file
+            mapping_undo_command();
+            require(state->reviewed_mapping==std::vector<std::size_t>({1,0}) && state->mapping_redo);
+            mapping_redo_command();
+            require(state->reviewed_mapping==std::vector<std::size_t>({0,1}) && state->mapping_undo);
+            mapping_undo_command();
+            require(state->reviewed_mapping==std::vector<std::size_t>({1,0}) && state->mapping_redo);
+            // A new explicit exchange retires the previous Redo step.
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+            swap_command();
+            require(state->reviewed_mapping==std::vector<std::size_t>({0,1}) && !state->mapping_redo);
+            mapping_undo_command();
+            state->release->tracks[1].duration_ms=120000;
+            state->files[0].duration_ms=120000;
             state->mapping_undo=mapping_undo_source_fixture;
             state->reviewed_mapping=mapping_undo_source_fixture.applied;
             require(disc_mapping_undo_current(*state));
@@ -1053,6 +1124,12 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             state->reviewed_mapping=mapping_undo_source_fixture.previous;
             require(disc_mapping_redo_current(*state));
             mapping_redo_blocked(); // the same fresh-source guard is mandatory in the forward direction
+            state->release->tracks[1].duration_ms=60000; state->files[0].duration_ms=60000;
+            state->reviewed_mapping={1,0}; choose_disc(0);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+            require(disc_mapping_swap_available(*state));
+            swap_blocked(); // fresh physical source check also guards an exchange
+
         }
         require(!state->mapping_undo && !state->mapping_redo); // reset/close/new lookup cannot retain an Undo across releases
         // Restore the synthetic empty-review state expected by later guards.
