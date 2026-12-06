@@ -4296,8 +4296,7 @@ void apply_review_action(HWND dialog, PreviewState& state,
                 state.analyses,field_sources,field_name);
         }
         std::sort(fresh_targets.begin(),fresh_targets.end());
-        if(fresh_targets!=captured_targets ||
-           !djmeta::review_decision_preimage_matches(decision_preimage,captured_targets,state.review_decisions) ||
+        if(!djmeta::review_decision_preimage_matches(decision_preimage,fresh_targets,state.review_decisions) ||
            (action==djmeta::ReviewAction::ManualValue
                ? djmeta::count_manual_review_action_changes(
                    captured_targets,state.review_decisions,manual_value)
@@ -4753,8 +4752,7 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
        native_route_preview_source_ids(
            scope,state.entries.size(),state.view_order,selected_rows())!=selected)
         throw std::runtime_error("Route scope or settings changed during confirmation.");
-    if(route_review_targets()!=captured_review_targets ||
-       !djmeta::review_decision_preimage_matches(review_preimage,captured_review_targets,state.review_decisions))
+    if(!djmeta::review_decision_preimage_matches(review_preimage,route_review_targets(),state.review_decisions))
         throw std::runtime_error("Metadata review changed during route confirmation. Retry.");
     for(const auto& [index,next]:candidate)
         if(state.entries.at(index).staged!=next.staged)

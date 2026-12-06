@@ -1809,7 +1809,7 @@ for marker in (
     'L"Field: visible"', 'L"Field: all"',
     'same_field_review_proposal_targets(',
     'selected_field_anchor()', 'field_scope_sources(scope)',
-    'fresh_targets!=captured_targets',
+    'review_decision_preimage_matches(decision_preimage,fresh_targets,state.review_decisions)',
     'scalar_manual_review_target(',
     'count_manual_review_action_changes(',
     'to_utf8(read_control(dialog,IDC_METADATA_MANUAL_INPUT))!=manual_value',
@@ -1817,6 +1817,21 @@ for marker in (
 ):
     if marker not in workspace_dialog:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: field-scoped review lost: "+marker)
+
+# Scope equality now lives inside the owned preimage, not in duplicated UI
+# comparisons. Require both the owned coordinate guard and live native scopes.
+confirmation_preimage=(root / "include/djmeta/review_confirmation.h").read_text(encoding="utf-8")
+for marker in (
+    "ReviewProposalTargets targets;",
+    "preimage.targets.push_back(targets[i]);",
+    "preimage.targets!=targets",
+    "preimage.decisions[i].action!=current.action",
+    "preimage.decisions[i].manual_value!=current.manual_value",
+):
+    if marker not in confirmation_preimage:
+        raise SystemExit("STATIC FOOBAR AUDIT FAIL: owned confirmation scope lost: "+marker)
+if "review_decision_preimage_matches(review_preimage,route_review_targets(),state.review_decisions)" not in workspace_dialog:
+    raise SystemExit("STATIC FOOBAR AUDIT FAIL: route confirmation lost its live owned scope")
 
 # MMS-WF-09 / MMS-OPS-03: keep 50k+ source batches interactive.
 # A single native metadata Accept or a selected route override must stage

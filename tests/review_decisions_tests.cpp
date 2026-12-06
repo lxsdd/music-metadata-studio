@@ -658,7 +658,7 @@ int main() {
     const auto manual_confirmation=capture_review_decision_preimage(confirmation_targets,confirmation_decisions);
     confirmation_decisions[0][0].manual_value="New Ω value";
     check(!review_decision_preimage_matches(manual_confirmation,confirmation_targets,confirmation_decisions) &&
-          manual_confirmation[0].manual_value=="Old Ω value",
+          manual_confirmation.decisions[0].manual_value=="Old Ω value",
           "owned preimage detects exact manual bytes without aliasing");
     check(!review_decision_preimage_matches(manual_confirmation,{{0,0}},confirmation_decisions) &&
           !review_decision_preimage_matches(manual_confirmation,{{0,0},{0,2}},confirmation_decisions) &&
@@ -668,6 +668,20 @@ int main() {
                   "confirmation targets must be sorted and unique");
     should_reject([&]{(void)capture_review_decision_preimage({{1,0}},confirmation_decisions);},
                   "confirmation rejects stale source coordinates");
+    const std::vector<std::vector<ReviewDecision>> equal_decisions{
+        {{ReviewAction::Accept,{}},{ReviewAction::Accept,{}}},
+        {{ReviewAction::Accept,{}},{ReviewAction::Accept,{}}}};
+    const auto exact_scope=capture_review_decision_preimage({{0,0}},equal_decisions);
+    check(review_decision_preimage_matches(exact_scope,{{0,0}},equal_decisions) &&
+          !review_decision_preimage_matches(exact_scope,{{1,0}},equal_decisions) &&
+          !review_decision_preimage_matches(exact_scope,{{0,1}},equal_decisions),
+          "identical decisions at different valid source/proposal coordinates cannot inherit a snapshot");
+    ReviewProposalTargets mutable_scope{{0,0}};
+    const auto owned_scope=capture_review_decision_preimage(mutable_scope,equal_decisions);
+    mutable_scope[0]={1,0};
+    check(owned_scope.targets==ReviewProposalTargets{{0,0}} &&
+          !review_decision_preimage_matches(owned_scope,mutable_scope,equal_decisions),
+          "captured coordinates own their storage and survive caller mutation");
     confirmation_decisions[0][0].action=static_cast<ReviewAction>(99);
     should_reject([&]{(void)capture_review_decision_preimage(confirmation_targets,confirmation_decisions);},
                   "confirmation rejects invalid decision actions");

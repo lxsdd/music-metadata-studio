@@ -1497,6 +1497,12 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(state->review_decisions[0][0].action==djmeta::ReviewAction::Accept &&
                     state->review_decisions[0][1].action==djmeta::ReviewAction::Accept &&
                     metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
+            // Both actual reviewed fields now have identical ACCEPT values.
+            // Their original proposal ordinals must still be nontransferable.
+            const auto native_exact_scope=djmeta::capture_review_decision_preimage(
+                {{0,0}},state->review_decisions);
+            require(djmeta::review_decision_preimage_matches(native_exact_scope,{{0,0}},state->review_decisions) &&
+                    !djmeta::review_decision_preimage_matches(native_exact_scope,{{0,1}},state->review_decisions));
             // Two different physical fixtures qualify the actual multi-source
             // route modal. Reentrant Manual uses the production review path,
             // not a detached mutation of a displayed label or proposal count.
