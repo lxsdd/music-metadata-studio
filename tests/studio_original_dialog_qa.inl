@@ -1,15 +1,16 @@
 // Compiled only into the disposable real-foobar QA component. Deliberately
 // included in the production TU: messages reach batch_dialog_proc itself.
-// Disposable QA only: intercept this thread's real bulk MessageBox activation.
+// Disposable QA only: intercept this thread's real review/route MessageBox activation.
 // Mutations execute on the original UI thread while MessageBox pumps messages;
 // production approval and error handling are not replaced with a fake dialog.
 thread_local std::function<void(HWND)> qa_bulk_review_dialog_action;
+thread_local std::wstring_view qa_review_modal_title=L"Confirm bulk metadata review";
 LRESULT CALLBACK qa_bulk_review_dialog_hook(int code,WPARAM wp,LPARAM lp) {
     if(code==HCBT_ACTIVATE && qa_bulk_review_dialog_action) {
         const auto window=reinterpret_cast<HWND>(wp);
         wchar_t title[128]{};
         GetWindowTextW(window,title,128);
-        if(std::wstring_view(title)==L"Confirm bulk metadata review") {
+        if(std::wstring_view(title)==qa_review_modal_title) {
             auto action=std::move(qa_bulk_review_dialog_action);
             qa_bulk_review_dialog_action={};
             action(window); // Callback itself catches every exception.
@@ -643,6 +644,11 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 std::vector<std::size_t> file_order;
                 SessionPreviewHistory history;
                 std::optional<PreviewUndoFrame> undo;
+                std::vector<std::string> source_labels,sort_labels;
+                std::vector<std::wstring> track_names;
+                std::vector<std::size_t> ascending,descending;
+                djmeta::BatchLocationQueue location_queue;
+                RoutePreviewChoice choice;
                 BYTE keys[256]{};
                 ~RestoreReviewCopy() {
                     SetKeyboardState(keys);
@@ -656,6 +662,14 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     model->track_summaries=std::move(summaries); model->table=std::move(table);
                     model->view_order=std::move(file_order); model->preview_history=std::move(history);
                     model->last_preview_undo=std::move(undo);
+                    model->source_labels=std::move(source_labels);
+                    model->cached_track_sort_labels=std::move(sort_labels);
+                    model->cached_track_names=std::move(track_names);
+                    model->cached_name_order_ascending=std::move(ascending);
+                    model->cached_name_order_descending=std::move(descending);
+                    model->location_queue=location_queue; model->current_choice=std::move(choice);
+                    SendDlgItemMessageW(model->dialog,IDC_BATCH_LOCATION_FILTER,CB_SETCURSEL,
+                        static_cast<WPARAM>(location_queue),0);
                     refresh_preview_history_list(*model);
                     update_master_table(*model);
                     SendDlgItemMessageW(model->dialog,IDC_METADATA_FILTER,CB_SETCURSEL,
@@ -669,7 +683,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 state->metadata_row_index,state->detail_grid,state->metadata_focus,state->review_group_expanded,
                 state->selected_track_index,state->existing_tags_view,state->review_pending_only,
                 load_review_pending_only(),state->track_summaries,state->table,state->view_order,
-                state->preview_history,state->last_preview_undo};
+                state->preview_history,state->last_preview_undo,state->source_labels,state->cached_track_sort_labels,
+                state->cached_track_names,state->cached_name_order_ascending,state->cached_name_order_descending,
+                state->location_queue,state->current_choice};
             require(GetKeyboardState(restore_review_copy.keys)!=FALSE);
             state->review_pending_only=false;
             // Generate initial fixture bytes; never write tags to a selected host source.
@@ -1423,8 +1439,10 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 refresh_review_summaries(*state);
                 update_master_table(*state); update_metadata_table(*state);
             };
-            const auto modal_bulk_review=[&](int answer,const std::function<void()>& mutation) {
+            const auto modal_review=[&](std::wstring_view title,int answer,const std::function<void()>& mutation,
+                                        const std::function<void()>& invoke) {
                 require(!qa_bulk_review_dialog_action);
+                qa_review_modal_title=title;
                 unsigned activations=0;
                 std::exception_ptr callback_error;
                 qa_bulk_review_dialog_action=[&](HWND modal) {
@@ -1441,13 +1459,19 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 const HHOOK hook=SetWindowsHookExW(WH_CBT,qa_bulk_review_dialog_hook,nullptr,GetCurrentThreadId());
                 if(!hook) {qa_bulk_review_dialog_action={}; throw std::runtime_error("Bulk QA hook unavailable");}
                 std::exception_ptr application_error;
-                try {apply_review_action(dialog,*state,djmeta::ReviewAction::Accept);}
+                try {invoke();}
                 catch(...) {application_error=std::current_exception();}
                 UnhookWindowsHookEx(hook); qa_bulk_review_dialog_action={};
+                qa_review_modal_title=L"Confirm bulk metadata review";
                 if(callback_error) std::rethrow_exception(callback_error);
                 if(activations==0 && application_error) std::rethrow_exception(application_error);
                 require(activations==1);
                 if(application_error) std::rethrow_exception(application_error);
+            };
+            const auto modal_bulk_review=[&](int answer,const std::function<void()>& mutation) {
+                modal_review(L"Confirm bulk metadata review",answer,mutation,[&] {
+                    apply_review_action(dialog,*state,djmeta::ReviewAction::Accept);
+                });
             };
             bulk_baseline();
             modal_bulk_review(IDNO,[] {});
@@ -1473,6 +1497,74 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(state->review_decisions[0][0].action==djmeta::ReviewAction::Accept &&
                     state->review_decisions[0][1].action==djmeta::ReviewAction::Accept &&
                     metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
+            // Two different physical fixtures qualify the actual multi-source
+            // route modal. Reentrant Manual uses the production review path,
+            // not a detached mutation of a displayed label or proposal count.
+            require(!restore_review_copy.entries.empty());
+            state->entries.push_back(restore_review_copy.entries[0]);
+            state->analyses.push_back(restore_review_copy.analyses[0]);
+            state->review_decisions.push_back(restore_review_copy.decisions[0]);
+            require(state->entries[0].handle!=state->entries[1].handle);
+            state->metadata_rows=djmeta::describe_metadata_diffs(state->analyses);
+            state->metadata_row_index=djmeta::index_track_diffs(state->metadata_rows,state->entries.size());
+            state->source_labels.clear(); state->cached_track_sort_labels.clear(); state->cached_track_names.clear();
+            state->cached_name_order_ascending.clear(); state->cached_name_order_descending.clear();
+            for(const auto& entry:state->entries) {
+                state->source_labels.push_back(entry.input.source_path);
+                const auto name=readable_track_name(entry.input.source_path);
+                state->cached_track_sort_labels.push_back(name); state->cached_track_names.push_back(from_utf8(name));
+            }
+            state->location_queue=djmeta::BatchLocationQueue::All;
+            SendDlgItemMessageW(dialog,IDC_BATCH_LOCATION_FILTER,CB_SETCURSEL,0,0);
+            refresh_review_summaries(*state); update_table(*state); update_master_table(*state);
+            require(state->view_order.size()==2);
+            const auto set_route_manual=[&](const wchar_t* value) {
+                state->review_pending_only=false;
+                state->review_group_expanded={true,true,true};
+                state->selected_track_index=0;
+                state->focused_track_index=static_cast<std::size_t>(-1);
+                update_metadata_table(*state);
+                ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                bool found=false;
+                for(std::size_t visible=0;visible<state->metadata_view_order.size();++visible) {
+                    const auto row=state->metadata_view_order[visible];
+                    if(state->metadata_view_group[visible]!=-1 ||
+                       state->focused_metadata_rows[row].proposal_index!=0) continue;
+                    ListView_SetItemState(state->metadata_list,static_cast<int>(visible),
+                        LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED); found=true; break;
+                }
+                require(found);
+                SendDlgItemMessageW(dialog,IDC_METADATA_REVIEW_SCOPE,CB_SETCURSEL,0,0);
+                SetDlgItemTextW(dialog,IDC_METADATA_MANUAL_INPUT,value);
+                apply_review_action(dialog,*state,djmeta::ReviewAction::ManualValue);
+            };
+            set_route_manual(L"Route old Manual");
+            for(auto& entry:state->entries) entry.file_action_explicitly_staged=false;
+            TabCtrl_SetCurSel(state->tabs,2); show_preview_page(dialog,*state,false,false);
+            const auto route_modal=[&](int answer,const std::function<void()>& mutation) {
+                modal_review(L"Confirm route preview scope",answer,mutation,[&] {
+                    apply_to_rows(dialog,*state,NativeRoutePreviewScope::Visible);
+                });
+            };
+            route_modal(IDNO,[] {});
+            require(!state->entries[0].file_action_explicitly_staged && !state->entries[1].file_action_explicitly_staged);
+            bool route_race_blocked=false;
+            try {route_modal(IDYES,[&] {set_route_manual(L"Route new Manual");});}
+            catch(const std::runtime_error& error) {
+                if(std::string_view(error.what()).find("Metadata review changed during route confirmation.")!=0) throw;
+                route_race_blocked=true;
+            }
+            require(route_race_blocked && state->review_decisions[0][0].manual_value=="Route new Manual" &&
+                    !state->entries[0].file_action_explicitly_staged && !state->entries[1].file_action_explicitly_staged &&
+                    state->last_preview_undo && state->last_preview_undo->kind==PreviewUndoFrame::Kind::Review);
+            const auto route_new_staged=state->entries[0].staged;
+            route_modal(IDYES,[] {});
+            require(state->entries[0].staged==route_new_staged &&
+                    state->review_decisions[0][0].manual_value=="Route new Manual" &&
+                    state->entries[0].file_action_explicitly_staged && state->entries[1].file_action_explicitly_staged);
+            const auto route_events=state->preview_history.events().size();
+            apply_to_rows(dialog,*state,NativeRoutePreviewScope::Visible); // exact no-op: no modal/hook
+            require(state->preview_history.events().size()==route_events && state->entries[0].staged==route_new_staged);
             std::ifstream bulk_readback(copy_path,std::ios::binary);
             require(std::string(std::istreambuf_iterator<char>(bulk_readback),std::istreambuf_iterator<char>())==copy_wave);
 

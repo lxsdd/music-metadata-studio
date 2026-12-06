@@ -4706,6 +4706,14 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
             L"Identical route preview. No history, undo or file writes.");
         return;
     }
+    const auto route_review_targets=[&] {
+        auto targets=djmeta::visible_review_proposal_targets(state.analyses,selected);
+        std::sort(targets.begin(),targets.end());
+        return targets;
+    };
+    const auto captured_review_targets=route_review_targets();
+    const auto review_preimage=djmeta::capture_review_decision_preimage(
+        captured_review_targets,state.review_decisions);
     // Single-source previews are read-only and need no redundant modal
     // consent. Multi-source actions always disclose their exact scope.
     if(selected.size()>1) {
@@ -4745,6 +4753,12 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
        native_route_preview_source_ids(
            scope,state.entries.size(),state.view_order,selected_rows())!=selected)
         throw std::runtime_error("Route scope or settings changed during confirmation.");
+    if(route_review_targets()!=captured_review_targets ||
+       !djmeta::review_decision_preimage_matches(review_preimage,captured_review_targets,state.review_decisions))
+        throw std::runtime_error("Metadata review changed during route confirmation. Retry.");
+    for(const auto& [index,next]:candidate)
+        if(state.entries.at(index).staged!=next.staged)
+            throw std::runtime_error("Staged metadata changed during route confirmation. Retry.");
     verify_rules_snapshot(state.captured_rules);
     const auto changed=candidate.size();
     const auto single=changed==1 ? candidate.begin()->first
