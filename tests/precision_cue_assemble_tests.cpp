@@ -422,6 +422,9 @@ void mapping_only_undo_regressions() {
     const std::vector<std::size_t> unassigned{2,2},assigned{1,2},complete{1,0};
     assert(restore_precision_cue_disc_mapping(totals,files,assigned,unassigned,assigned)==unassigned);
     assert(restore_precision_cue_disc_mapping(totals,files,assigned,complete,assigned)==complete);
+    // Redo uses the same canonical inverse with endpoints reversed.
+    assert(restore_precision_cue_disc_mapping(totals,files,unassigned,assigned,unassigned)==assigned);
+    assert(restore_precision_cue_disc_mapping(totals,files,complete,assigned,complete)==assigned);
     assert(assigned==std::vector<std::size_t>({1,2}) && complete==std::vector<std::size_t>({1,0}));
     const auto rejects=[&](auto action) {
         bool rejected=false; try { action(); } catch(const std::invalid_argument&) { rejected=true; }
@@ -434,6 +437,7 @@ void mapping_only_undo_regressions() {
     rejects([&]{(void)restore_precision_cue_disc_mapping(totals,files,assigned,invalid_previous,assigned);});
     const std::vector<std::size_t> wrong_count{2};
     rejects([&]{(void)restore_precision_cue_disc_mapping(totals,files,assigned,wrong_count,assigned);});
+    rejects([&]{(void)restore_precision_cue_disc_mapping(totals,files,unassigned,assigned,complete);});
     const std::vector<std::int64_t> ambiguous_totals{60000,60000};
     const std::vector<PrecisionCuePhysicalDisc> unknown{{"A.mp3",0},{"B.mp3",0}};
     const std::vector<std::size_t> ambiguous_applied{0,2};

@@ -1,6 +1,6 @@
 #pragma once
 
-// Detached mapping-only undo. Never contains CUE text, consent or write authority.
+// Detached mapping-only history; reversing the endpoints implements Redo. Never contains CUE text, consent or write authority.
 #include "djmeta/precision_cue_assemble.h"
 #include <stdexcept>
 
@@ -19,7 +19,7 @@ inline std::vector<std::size_t> restore_precision_cue_disc_mapping(
     if(changed!=1 ||
        validate_precision_cue_partial_disc_mapping(totals,files,previous).state!=PrecisionCueMatchState::Review ||
        validate_precision_cue_partial_disc_mapping(totals,files,applied).state!=PrecisionCueMatchState::Review)
-        throw std::invalid_argument("Disc mapping undo is invalid or no longer duration-compatible.");
+        throw std::invalid_argument("Disc mapping history is invalid or no longer duration-compatible.");
     return previous;
 }
 } // namespace djmeta

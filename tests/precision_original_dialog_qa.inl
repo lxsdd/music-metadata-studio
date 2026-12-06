@@ -699,7 +699,8 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             choice_help.lpszText=choice_tooltip;
             SendMessageW(state->tooltips,TTM_GETTEXTW,1024,reinterpret_cast<LPARAM>(&choice_help));
             require(std::wstring(choice_tooltip).find(L"does not assign")!=std::wstring::npos &&
-                    std::wstring(choice_tooltip).find(L"reviewed CUE is retained")!=std::wstring::npos);
+                    std::wstring(choice_tooltip).find(L"reviewed CUE is retained")!=std::wstring::npos &&
+                    std::wstring(choice_tooltip).find(L"Undo/Redo")!=std::wstring::npos);
             const auto choice_blocked=[&] {
                 inspect_choice(); wchar_t hint[512]{};
                 GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint,512);
@@ -894,6 +895,19 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             const auto mapping_undo_command=[&] {
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kPrecisionMappingUndoCommand,0),0);
             };
+            const auto mapping_redo_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kPrecisionMappingRedoCommand,0),0);
+            };
+            const auto mapping_redo_blocked=[&] {
+                const auto before=state->reviewed_mapping;
+                const auto report_before=read_report();
+                const auto consent_before=IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED);
+                mapping_redo_command(); wchar_t hint[512]{};
+                GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint,512);
+                require(std::wstring(hint).find(L"Mapping redo blocked:")==0 &&
+                        state->reviewed_mapping==before && read_report()==report_before &&
+                        IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==consent_before);
+            };
             const auto mapping_undo_blocked=[&] {
                 const auto before=state->reviewed_mapping;
                 const auto report_before=read_report();
@@ -906,7 +920,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             };
             require(disc_mapping_undo_current(*state));
             const HMENU undo_menu=create_disc_mapping_undo_menu(true);
-            require(undo_menu && GetMenuItemCount(undo_menu)==1 &&
+            require(undo_menu && GetMenuItemCount(undo_menu)==2 &&
                     GetMenuItemID(undo_menu,0)==kPrecisionMappingUndoCommand &&
                     (GetMenuState(undo_menu,0,MF_BYPOSITION)&MF_GRAYED)==0);
             DestroyMenu(undo_menu);
@@ -924,10 +938,36 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             const HMENU disabled_undo_menu=create_disc_mapping_undo_menu(false);
             require(disabled_undo_menu && (GetMenuState(disabled_undo_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0);
             DestroyMenu(disabled_undo_menu);
+            require(state->mapping_redo && disc_mapping_redo_current(*state));
+            const HMENU redo_menu=create_disc_mapping_undo_menu(false,true);
+            require(redo_menu && GetMenuItemCount(redo_menu)==2 &&
+                    GetMenuItemID(redo_menu,1)==kPrecisionMappingRedoCommand &&
+                    (GetMenuState(redo_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0 &&
+                    (GetMenuState(redo_menu,1,MF_BYPOSITION)&MF_GRAYED)==0);
+            DestroyMenu(redo_menu);
+            ++state->release->tracks[0].duration_ms; mapping_redo_blocked(); --state->release->tracks[0].duration_ms;
+            const auto previous_redo_check=state->studio_review_check;
+            state->studio_review_check=[] { return std::wstring(L"BLOCKED: Synthetic stale parent"); };
+            mapping_redo_blocked(); state->studio_review_check=previous_redo_check;
+            state->job=std::make_shared<LookupJob>(); mapping_redo_blocked(); state->job.reset();
+            state->reviewed_mapping={2,2}; mapping_redo_blocked(); state->reviewed_mapping={2,0};
+            state->files[0].duration_ms+=1; mapping_redo_blocked(); state->files[0].duration_ms-=1;
+            mapping_redo_command();
+            require(state->reviewed_mapping==std::vector<std::size_t>({1,0}) && state->mapping_undo &&
+                    !state->mapping_redo && !state->reviewed_preview_ready && state->reviewed_cues.empty() &&
+                    state->history_preview_sequence==0 &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                    preview_notices==notices_before_undo);
+            mapping_redo_blocked(); // queued/repeated Redo cannot replay the step
+            mapping_undo_command();
+            require(state->reviewed_mapping==std::vector<std::size_t>({2,0}) && state->mapping_redo &&
+                    !state->mapping_undo && preview_notices==notices_before_undo);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_CLEAR_DISC,BN_CLICKED),0);
+            require(disc_mapping_redo_current(*state)); // a no-op Clear preserves the forward step
             choose_disc(0);
             SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,1,0);
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
-            require(state->reviewed_mapping==std::vector<std::size_t>({1,0}) && state->mapping_undo);
+            require(state->reviewed_mapping==std::vector<std::size_t>({1,0}) && state->mapping_undo && !state->mapping_redo);
             const auto genuine_undo_previous=state->mapping_undo->previous;
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
             require(state->mapping_undo && state->mapping_undo->previous==genuine_undo_previous);
@@ -946,6 +986,28 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                     !state->reviewed_preview_ready && state->reviewed_cues.empty() &&
                     IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
                     IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_PREVIEW_ASSIGNED)));
+            // Redo survives a no-op Assign and a fresh review, but must retire
+            // even a genuinely previewed/confirmed report when dispatched.
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+            require(disc_mapping_redo_current(*state));
+            SendMessageW(clear_disc,BM_CLICK,0,0);
+            require(!state->mapping_redo && disc_mapping_undo_current(*state));
+            mapping_undo_command();
+            require(disc_mapping_redo_current(*state) && state->reviewed_mapping==std::vector<std::size_t>({1,0}));
+            preview(); CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+            update_reviewed_actions(*state);
+            require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            const auto before_reviewed_redo=preview_notices;
+            mapping_redo_command();
+            require(state->reviewed_mapping==std::vector<std::size_t>({2,0}) && state->mapping_undo &&
+                    !state->mapping_redo && state->reviewed_cues.empty() && state->reviewed_exports.empty() &&
+                    !state->reviewed_preview_ready && state->history_preview_sequence==0 &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)) &&
+                    preview_notices==before_reviewed_redo);
+            mapping_undo_command();
+            require(state->reviewed_mapping==std::vector<std::size_t>({1,0}) && state->mapping_redo &&
+                    !state->mapping_undo && !state->reviewed_preview_ready);
             preview(); CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
             update_reviewed_actions(*state);
             require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
@@ -987,8 +1049,12 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             { std::ofstream out(state->files[0].physical_absolute_path,std::ios::binary|std::ios::app);
               out<<"changed after mapping edit"; require(out.good()); }
             mapping_undo_blocked(); // changed physical bytes cannot regain a past mapping
+            state->mapping_undo.reset(); state->mapping_redo=mapping_undo_source_fixture;
+            state->reviewed_mapping=mapping_undo_source_fixture.previous;
+            require(disc_mapping_redo_current(*state));
+            mapping_redo_blocked(); // the same fresh-source guard is mandatory in the forward direction
         }
-        require(!state->mapping_undo); // reset/close/new lookup cannot retain an Undo across releases
+        require(!state->mapping_undo && !state->mapping_redo); // reset/close/new lookup cannot retain an Undo across releases
         // Restore the synthetic empty-review state expected by later guards.
         state->reviewed_preview_ready=true;
         if(state->release) bind_precision_release_review(*state,*state->release);
