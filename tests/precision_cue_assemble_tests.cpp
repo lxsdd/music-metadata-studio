@@ -1,5 +1,6 @@
 #include "djmeta/precision_cue_assemble.h"
 #include "djmeta/precision_cue_disc_choices.h"
+#include "djmeta/precision_cue_mapping_undo.h"
 
 #ifdef NDEBUG
 #undef NDEBUG
@@ -415,6 +416,31 @@ void disc_choice_inspection_regressions() {
     assert(inspect_precision_cue_disc_choices(single_total,single_file,single_mapping,0)[0].status==Status::Reviewable);
 }
 
+void mapping_only_undo_regressions() {
+    const std::vector<std::int64_t> totals{60000,120000};
+    const std::vector<PrecisionCuePhysicalDisc> files{{"Second.mp3",120000},{"First.mp3",60000}};
+    const std::vector<std::size_t> unassigned{2,2},assigned{1,2},complete{1,0};
+    assert(restore_precision_cue_disc_mapping(totals,files,assigned,unassigned,assigned)==unassigned);
+    assert(restore_precision_cue_disc_mapping(totals,files,assigned,complete,assigned)==complete);
+    assert(assigned==std::vector<std::size_t>({1,2}) && complete==std::vector<std::size_t>({1,0}));
+    const auto rejects=[&](auto action) {
+        bool rejected=false; try { action(); } catch(const std::invalid_argument&) { rejected=true; }
+        assert(rejected);
+    };
+    rejects([&]{(void)restore_precision_cue_disc_mapping(totals,files,complete,unassigned,assigned);});
+    rejects([&]{(void)restore_precision_cue_disc_mapping(totals,files,assigned,assigned,assigned);});
+    rejects([&]{(void)restore_precision_cue_disc_mapping(totals,files,complete,unassigned,complete);});
+    const std::vector<std::size_t> invalid_previous{0,0};
+    rejects([&]{(void)restore_precision_cue_disc_mapping(totals,files,assigned,invalid_previous,assigned);});
+    const std::vector<std::size_t> wrong_count{2};
+    rejects([&]{(void)restore_precision_cue_disc_mapping(totals,files,assigned,wrong_count,assigned);});
+    const std::vector<std::int64_t> ambiguous_totals{60000,60000};
+    const std::vector<PrecisionCuePhysicalDisc> unknown{{"A.mp3",0},{"B.mp3",0}};
+    const std::vector<std::size_t> ambiguous_applied{0,2};
+    assert(restore_precision_cue_disc_mapping(ambiguous_totals,unknown,ambiguous_applied,
+        unassigned,ambiguous_applied)==unassigned);
+}
+
 void eight_disc_end_to_end_read_only_preview() {
     auto request = fixture();
     request.reference.tracks.clear();
@@ -463,6 +489,7 @@ int main() {
     partial_disc_mapping_validation();
     impossible_partial_completion_regression();
     disc_choice_inspection_regressions();
+    mapping_only_undo_regressions();
     eight_disc_end_to_end_read_only_preview();
     return 0;
 }

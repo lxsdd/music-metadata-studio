@@ -889,6 +889,66 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
             update_reviewed_actions(*state);
             require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            // Original mapping-only Undo dispatch: a previewed and confirmed
+            // edit can restore the old mapping, never its CUE or consent.
+            const auto mapping_undo_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kPrecisionMappingUndoCommand,0),0);
+            };
+            const auto mapping_undo_blocked=[&] {
+                const auto before=state->reviewed_mapping;
+                const auto report_before=read_report();
+                const auto consent_before=IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED);
+                mapping_undo_command(); wchar_t hint[512]{};
+                GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint,512);
+                require(std::wstring(hint).find(L"Mapping undo blocked:")==0 &&
+                        state->reviewed_mapping==before && read_report()==report_before &&
+                        IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==consent_before);
+            };
+            require(disc_mapping_undo_current(*state));
+            const HMENU undo_menu=create_disc_mapping_undo_menu(true);
+            require(undo_menu && GetMenuItemCount(undo_menu)==1 &&
+                    GetMenuItemID(undo_menu,0)==kPrecisionMappingUndoCommand &&
+                    (GetMenuState(undo_menu,0,MF_BYPOSITION)&MF_GRAYED)==0);
+            DestroyMenu(undo_menu);
+            const auto notices_before_undo=preview_notices;
+            mapping_undo_command();
+            require(state->reviewed_mapping==std::vector<std::size_t>({2,0}) && !state->mapping_undo &&
+                    state->reviewed_cues.empty() && state->reviewed_exports.empty() &&
+                    state->disc_report_text.empty() && state->disc_report_positions.empty() &&
+                    state->history_preview_sequence==0 && !state->reviewed_preview_ready &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)) &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_PREVIEW_ASSIGNED)) &&
+                    preview_notices==notices_before_undo);
+            mapping_undo_blocked(); // queued/repeated Undo cannot replay the edit
+            const HMENU disabled_undo_menu=create_disc_mapping_undo_menu(false);
+            require(disabled_undo_menu && (GetMenuState(disabled_undo_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0);
+            DestroyMenu(disabled_undo_menu);
+            choose_disc(0);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,1,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+            require(state->reviewed_mapping==std::vector<std::size_t>({1,0}) && state->mapping_undo);
+            const auto genuine_undo_previous=state->mapping_undo->previous;
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+            require(state->mapping_undo && state->mapping_undo->previous==genuine_undo_previous);
+            SendMessageW(clear_disc,BM_CLICK,0,0);
+            require(state->reviewed_mapping==std::vector<std::size_t>({2,0}) && disc_mapping_undo_current(*state));
+            const auto mapping_undo_source_fixture=*state->mapping_undo;
+            ++state->release->tracks[0].duration_ms; mapping_undo_blocked(); --state->release->tracks[0].duration_ms;
+            const auto previous_undo_check=state->studio_review_check;
+            state->studio_review_check=[] { return std::wstring(L"BLOCKED: Synthetic stale parent"); };
+            mapping_undo_blocked(); state->studio_review_check=previous_undo_check;
+            state->job=std::make_shared<LookupJob>(); mapping_undo_blocked(); state->job.reset();
+            state->reviewed_mapping={2,2}; mapping_undo_blocked(); state->reviewed_mapping={2,0};
+            state->files[0].duration_ms+=1; mapping_undo_blocked(); state->files[0].duration_ms-=1;
+            mapping_undo_command();
+            require(state->reviewed_mapping==std::vector<std::size_t>({1,0}) && !state->mapping_undo &&
+                    !state->reviewed_preview_ready && state->reviewed_cues.empty() &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                    IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_PREVIEW_ASSIGNED)));
+            preview(); CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+            update_reviewed_actions(*state);
+            require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
             choose_disc(1);
             // A replaced display must never scroll using stale character IDs
             // or retain an old confirmation for an unseen report.
@@ -921,7 +981,14 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             state->reviewed_mapping={0,0};
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_PREVIEW_ASSIGNED,BN_CLICKED),0);
             require(!state->reviewed_preview_ready && preview_notices==before_failed_preview);
+            state->mapping_undo=mapping_undo_source_fixture;
+            state->reviewed_mapping=mapping_undo_source_fixture.applied;
+            require(disc_mapping_undo_current(*state));
+            { std::ofstream out(state->files[0].physical_absolute_path,std::ios::binary|std::ios::app);
+              out<<"changed after mapping edit"; require(out.good()); }
+            mapping_undo_blocked(); // changed physical bytes cannot regain a past mapping
         }
+        require(!state->mapping_undo); // reset/close/new lookup cannot retain an Undo across releases
         // Restore the synthetic empty-review state expected by later guards.
         state->reviewed_preview_ready=true;
         if(state->release) bind_precision_release_review(*state,*state->release);
