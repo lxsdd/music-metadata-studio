@@ -1164,6 +1164,84 @@ void run_studio_original_dialog_qa(HWND dialog) {
             inventory_sort.iSubItem=1;
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&inventory_sort));
             require(ListView_GetSelectedCount(state->metadata_list)==static_cast<int>(inventory_field_count));
+            // Original field-name EDIT -> exact original field ordinals ->
+            // Ctrl+A/Copy. Filtering never flattens or changes the document.
+            const auto field_query=GetDlgItem(dialog,IDC_METADATA_TAG_QUERY);
+            const auto field_clear=GetDlgItem(dialog,IDC_METADATA_TAG_CLEAR);
+            require(IsWindowVisible(field_query) && IsWindowVisible(field_clear) &&
+                    !IsWindowVisible(state->metadata_scope));
+            const auto first_field=from_utf8(copy_original_doc.fields[0].name);
+            const auto second_field=from_utf8(copy_original_doc.fields[1].name);
+            require(first_field!=second_field);
+            SetWindowTextW(field_query,first_field.c_str());
+            require(state->existing_tag_view_order==std::vector<std::size_t>{0} &&
+                    ListView_GetSelectedCount(state->metadata_list)==1 &&
+                    state->existing_tag_document==copy_original_doc);
+            inventory_sort.iSubItem=1;
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&inventory_sort));
+            require(state->existing_tag_view_order==std::vector<std::size_t>{0} &&
+                    ListView_GetSelectedCount(state->metadata_list)==1);
+            const auto first_filtered_receipt=capture_original_tag_receipt(*state);
+            require(first_filtered_receipt.find(L"Original field #1")!=std::wstring::npos &&
+                    first_filtered_receipt.find(L"Original field #2")==std::wstring::npos);
+            // Equal cardinality with DIFFERENT IDs must not select the new row.
+            SetWindowTextW(field_query,second_field.c_str());
+            require(state->existing_tag_view_order==std::vector<std::size_t>{1} &&
+                    ListView_GetSelectedCount(state->metadata_list)==0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeOriginalTagSelectCommand,0),0);
+            require(ListView_GetSelectedCount(state->metadata_list)==1);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeOriginalTagCopyCommand,0),0);
+            const auto second_filtered_receipt=from_utf8(read_manual_clipboard_text(dialog));
+            require(second_filtered_receipt.find(L"Original field #2")!=std::wstring::npos &&
+                    second_filtered_receipt.find(L"Original field #1")==std::wstring::npos);
+            const auto filtered_copy_blocked=[&] {
+                native_copy_audit_text_to_clipboard(dialog,L"Filtered inventory marker");
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeOriginalTagCopyCommand,0),0);
+                require(read_manual_clipboard_text(dialog)=="Filtered inventory marker");
+            };
+            const auto field_order=state->existing_tag_view_order;
+            state->existing_tag_view_order={0}; filtered_copy_blocked(); // extra nonmatching ID
+            state->existing_tag_view_order.clear();
+            ListView_SetItemCountEx(state->metadata_list,0,LVSICF_NOSCROLL);
+            filtered_copy_blocked(); // missing matching field is not a legitimate empty inventory
+            state->existing_tag_view_order=field_order;
+            ListView_SetItemCountEx(state->metadata_list,1,LVSICF_NOSCROLL);
+            ListView_SetItemState(state->metadata_list,0,LVIS_SELECTED,LVIS_SELECTED);
+            state->original_tag_query=to_utf8(first_field); filtered_copy_blocked();
+            state->original_tag_query=to_utf8(second_field);
+            const auto field_query_before=state->original_tag_query;
+            const auto clear_field_command=[&](HWND origin) {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_TAG_CLEAR,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(origin));
+            };
+            clear_field_command(field_query); require(state->original_tag_query==field_query_before);
+            state->stale=true; clear_field_command(field_clear);
+            require(state->original_tag_query==field_query_before); state->stale=false;
+            state->show_candidate=true; clear_field_command(field_clear);
+            require(state->original_tag_query==field_query_before); state->show_candidate=false;
+            ShowWindow(field_clear,SW_HIDE); clear_field_command(field_clear);
+            require(state->original_tag_query==field_query_before); ShowWindow(field_clear,SW_SHOW);
+            SetWindowTextW(field_query,L"__no_matching_original_field__");
+            require(state->existing_tag_view_order.empty() &&
+                    ListView_GetSelectedCount(state->metadata_list)==0 &&
+                    state->existing_tag_document==copy_original_doc);
+            clear_field_command(field_clear);
+            require(state->original_tag_query.empty() && read_control(dialog,IDC_METADATA_TAG_QUERY).empty() &&
+                    state->existing_tag_view_order.size()==inventory_field_count &&
+                    ListView_GetSelectedCount(state->metadata_list)==0);
+            // An ignored hidden EDIT notification cannot leave Clear stuck
+            // when the model query is already empty but the text differs.
+            ShowWindow(field_query,SW_HIDE);
+            SetWindowTextW(field_query,L"Ignored hidden field query");
+            require(state->original_tag_query.empty()); ShowWindow(field_query,SW_SHOW);
+            clear_field_command(field_clear);
+            require(read_control(dialog,IDC_METADATA_TAG_QUERY).empty() &&
+                    state->original_tag_query.empty() && state->existing_tag_view_order.size()==inventory_field_count);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeOriginalTagSelectCommand,0),0);
+            require(ListView_GetSelectedCount(state->metadata_list)==static_cast<int>(inventory_field_count) &&
+                    state->existing_tag_document==copy_original_doc &&
+                    state->analyses[0].proposals==copy_proposals_before &&
+                    state->review_decisions[0][0].manual_value=="Manual Ω value");
             const HMENU inventory_menu=create_original_tag_inventory_menu(true,true);
             require(inventory_menu && GetMenuItemCount(inventory_menu)==2 &&
                     GetMenuItemID(inventory_menu,0)==kNativeOriginalTagCopyCommand &&

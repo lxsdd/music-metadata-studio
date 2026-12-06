@@ -489,6 +489,25 @@ int main(){
     catch(const std::invalid_argument&) {long_query_denied=true;}
     check(long_query_denied,"unbounded name query rejected");
 
+    const MetadataDocument original_inventory{{
+        {"GENRE",{"House","Techno"}},{"genre",{"Custom second field"}},
+        {"Ω_STYLE",{"Raw Ω value"}},{"[literal]*",{"untouched"}}}};
+    const auto inventory_before=fingerprint(original_inventory);
+    std::vector<std::string> field_names;
+    for(const auto& field:original_inventory.fields) field_names.push_back(field.name);
+    check(filter_track_names(field_names,{3,2,1,0},"GENRE")==std::vector<std::size_t>({1,0}) &&
+          literal_name_contains("Ω_STYLE","Ω_style") && !literal_name_contains("Ω_STYLE","ω_style") &&
+          literal_name_contains("[literal]*","*") && !literal_name_contains("GENRE","Techno"),
+          "shared literal matcher preserves duplicate-name ordinals and searches names only");
+    check(fingerprint(original_inventory)==inventory_before &&
+          original_inventory.fields[0].values==std::vector<std::string>({"House","Techno"}) &&
+          original_inventory.fields[1].values[0]=="Custom second field",
+          "field-name discovery preserves full ordered multivalues and duplicate fields");
+    bool field_query_denied=false;
+    try {(void)literal_name_contains("GENRE",std::string(513,'a'));}
+    catch(const std::invalid_argument&) {field_query_denied=true;}
+    check(field_query_denied,"shared field-name matcher bounds query bytes");
+
     check(proposals[0].field=="DISCOGS_RELEASE_CREDITS" &&
           proposals[4].field=="X_CUSTOM_FIELD",
           "no mutation or loss of secondary metadata");

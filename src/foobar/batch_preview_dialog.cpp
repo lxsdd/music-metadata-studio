@@ -359,6 +359,7 @@ struct PreviewState {
     std::vector<std::pair<std::wstring,std::wstring>> existing_tag_rows;
     djmeta::MetadataDocument existing_tag_document;
     std::vector<std::size_t> existing_tag_view_order;
+    std::string original_tag_query;
     std::size_t existing_tag_source=static_cast<std::size_t>(-1);
     std::size_t selected_track_index = 0;
     std::size_t focused_track_index = (std::numeric_limits<std::size_t>::max)();
@@ -2728,9 +2729,12 @@ void update_metadata_table(PreviewState& state) {
             sort_row.field=original.name; sort_row.original=to_utf8(labels.back().second);
             sort_rows.push_back(std::move(sort_row));
         }
-        const auto order=djmeta::sort_metadata_diff_rows(sort_rows,{},
+        auto order=djmeta::sort_metadata_diff_rows(sort_rows,{},
             state.detail_grid.sort_column==0?1:state.detail_grid.sort_column==1?2:-1,
             state.detail_grid.sort_descending);
+        std::erase_if(order,[&](std::size_t field) {
+            return !djmeta::literal_name_contains(document.fields[field].name,state.original_tag_query);
+        });
         state.existing_tag_document=std::move(document);
         state.existing_tag_rows=std::move(labels); state.existing_tag_view_order=order;
         // Inventory field ordinals can never be reused as normalization proposal IDs.
@@ -2740,7 +2744,8 @@ void update_metadata_table(PreviewState& state) {
             LVSICF_NOINVALIDATEALL|LVSICF_NOSCROLL);
         ListView_SetItemState(state.metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
         const std::set<std::size_t> selected_set(selected_fields.begin(),selected_fields.end());
-        const bool all_selected=!order.empty() && selected_set.size()==order.size();
+        const bool all_selected=!order.empty() && std::all_of(order.begin(),order.end(),
+            [&](std::size_t field) {return selected_set.contains(field);});
         if(all_selected) ListView_SetItemState(state.metadata_list,-1,LVIS_SELECTED,LVIS_SELECTED);
         for(std::size_t visible=0;visible<order.size();++visible) {
             if(!all_selected && selected_set.contains(order[visible]))
@@ -2749,7 +2754,7 @@ void update_metadata_table(PreviewState& state) {
                 ListView_SetItemState(state.metadata_list,static_cast<int>(visible),LVIS_FOCUSED,LVIS_FOCUSED);
         }
         set_joint_preview_hint(state,
-            L"Original physical textual tags; sort by Field or Original. Ctrl+A selects all displayed fields; "
+            L"Original physical textual tags; Field contains filters names only. Sort by Field or Original. Ctrl+A selects all displayed fields; "
             L"Ctrl+C or right-click copies original field numbers and separate ordered values. "
             L"Read-only; virtual CUE subtracks are excluded. Pending-only does not filter this inventory.");
         InvalidateRect(state.metadata_list,nullptr,FALSE);
@@ -3244,7 +3249,10 @@ void show_preview_page(HWND dialog, PreviewState& state,
     for(const int id:{IDC_METADATA_NAME_QUERY_LABEL,IDC_METADATA_NAME_QUERY,
                       IDC_METADATA_NAME_CLEAR})
         ShowWindow(GetDlgItem(dialog,id),metadata && !candidate ? SW_SHOW : SW_HIDE);
-    ShowWindow(state.metadata_scope, metadata && !candidate ? SW_SHOW : SW_HIDE);
+    ShowWindow(state.metadata_scope, metadata && !candidate && !state.existing_tags_view ? SW_SHOW : SW_HIDE);
+    for(const int id:{IDC_METADATA_TAG_QUERY_LABEL,IDC_METADATA_TAG_QUERY,IDC_METADATA_TAG_CLEAR})
+        ShowWindow(GetDlgItem(dialog,id),
+            metadata && !candidate && state.existing_tags_view ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(dialog, IDC_METADATA_VISIBLE_WHITESPACE),
                metadata && !candidate ? SW_SHOW : SW_HIDE);
     for (int id : {IDC_METADATA_ACCEPT, IDC_METADATA_REJECT,
@@ -5843,6 +5851,8 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_ONLINE_DATE_TARGET_LABEL,L"Do not infer an edition date from your current physical DATE."},
         {IDC_ONLINE_DATE_TARGET,L"Choose a tag for each verified release date. DATE keeps only the four-digit year (YYYY); RELEASEDATE and DATE_RAW keep the full ISO date. PAIR stages Master -> ORIGINALDATE (or year-only DATE) plus Edition -> RELEASEDATE. Memory-only preview, no file write."},
         {IDC_METADATA_FILTER,L"Limit normalization review to music, extended or all tags. In source/detail lists, Ctrl+Shift+Left/Right resizes the divider; Ctrl+Shift+Home resets it."},
+        {IDC_METADATA_TAG_QUERY,L"Filter original tag FIELD NAMES by literal text. ASCII case is ignored; non-ASCII text is exact. Values, duplicate fields and ordered multivalues remain intact. Ctrl+A and Copy include only displayed fields; this never filters or approves normalization proposals."},
+        {IDC_METADATA_TAG_CLEAR,L"Clear the original field-name query. Hidden field selections are not restored; original tags and review decisions remain unchanged."},
         {IDC_METADATA_NAME_QUERY,L"Literal filename substring, combined with the Tracks status filter. ASCII case is ignored; non-ASCII text is exact. Hidden tracks are excluded from visible/selected review actions. No search request or metadata change."},
         {IDC_METADATA_NAME_CLEAR,L"Clear only the filename query. The current Tracks status filter remains active; hidden selections are not restored."},
         {IDC_METADATA_TRACK_FILTER,L"Review queue: all, proposals, pending REVIEW, pending any, staged edits, completed review, or no proposals. Filtering never changes source files or approvals."},
@@ -7665,8 +7675,9 @@ const djmeta::MetadataDocument& current_original_tag_inventory(const PreviewStat
        state.musicbrainz_request || state.discogs_request || state.beatport_public_request ||
        source>=state.entries.size() || state.existing_tag_source!=source || !state.metadata_list ||
        state.existing_tag_document.fields.size()>10000 ||
-       state.existing_tag_document.fields.size()!=state.existing_tag_view_order.size() ||
-       state.existing_tag_rows.size()!=state.existing_tag_view_order.size() ||
+       state.existing_tag_rows.size()!=state.existing_tag_document.fields.size() ||
+       state.existing_tag_view_order.size()>state.existing_tag_document.fields.size() ||
+       to_utf8(read_control(state.dialog,IDC_METADATA_TAG_QUERY))!=state.original_tag_query ||
        ListView_GetItemCount(state.metadata_list)!=static_cast<int>(state.existing_tag_view_order.size()))
         throw std::invalid_argument("Choose a current original physical tag inventory first.");
     const auto& entry=state.entries[source];
@@ -7686,6 +7697,14 @@ const djmeta::MetadataDocument& current_original_tag_inventory(const PreviewStat
         if(label.first!=from_utf8(original.name) || label.second!=show_field_values(original.values))
             throw std::invalid_argument("Original tag display differs from its source.");
     }
+    // A filtered view must contain EXACTLY the original field IDs matching
+    // its live query. Sorting may reorder them; missing/extra rows cannot be
+    // laundered into a clipboard inventory by merely changing the row count.
+    std::set<std::size_t> expected;
+    for(std::size_t field=0;field<state.existing_tag_document.fields.size();++field)
+        if(djmeta::literal_name_contains(state.existing_tag_document.fields[field].name,state.original_tag_query))
+            expected.insert(field);
+    if(seen!=expected) throw std::invalid_argument("Original tag filter scope changed.");
     return state.existing_tag_document;
 }
 
@@ -8239,6 +8258,9 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         SendDlgItemMessageW(dialog, IDC_METADATA_REVIEW_SCOPE, CB_SETCURSEL, 0, 0);
         SendDlgItemMessageW(dialog, IDC_METADATA_MANUAL_INPUT, EM_LIMITTEXT, 16384, 0);
         // Do not truncate long, valid Beatport track slugs at the old MB text cap.
+        SendDlgItemMessageW(dialog, IDC_METADATA_TAG_QUERY, EM_LIMITTEXT,128,0);
+        SendDlgItemMessageW(dialog, IDC_METADATA_TAG_QUERY, EM_SETCUEBANNER,TRUE,
+            reinterpret_cast<LPARAM>(L"Filter original field names (literal text)"));
         SendDlgItemMessageW(dialog, IDC_METADATA_NAME_QUERY, EM_LIMITTEXT,128,0);
         SendDlgItemMessageW(dialog, IDC_METADATA_NAME_QUERY, EM_SETCUEBANNER,TRUE,
             reinterpret_cast<LPARAM>(L"Filter captured filenames (literal text)"));
@@ -11026,6 +11048,22 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 throw std::invalid_argument("Unknown File locations filter.");
             state->location_queue=static_cast<djmeta::BatchLocationQueue>(selected);
             update_table(*state);
+            return TRUE;
+        }
+        if((id==IDC_METADATA_TAG_QUERY && HIWORD(wp)==EN_CHANGE) ||
+           (id==IDC_METADATA_TAG_CLEAR && HIWORD(wp)==BN_CLICKED)) {
+            if(!state->show_metadata || state->show_candidate || !state->existing_tags_view ||
+               state->stale || state->refreshing || state->checking_snapshot ||
+               reinterpret_cast<HWND>(lp)!=GetDlgItem(dialog,id) ||
+               !IsWindowVisible(GetDlgItem(dialog,id))) return TRUE;
+            const auto query=id==IDC_METADATA_TAG_CLEAR ? std::string{} :
+                to_utf8(read_control(dialog,IDC_METADATA_TAG_QUERY));
+            if(query==state->original_tag_query &&
+               (id!=IDC_METADATA_TAG_CLEAR || read_control(dialog,IDC_METADATA_TAG_QUERY).empty())) return TRUE;
+            if(query.size()>512) throw std::invalid_argument("Original field query is too long.");
+            state->original_tag_query=query;
+            if(id==IDC_METADATA_TAG_CLEAR) SetDlgItemTextW(dialog,IDC_METADATA_TAG_QUERY,L"");
+            update_metadata_table(*state);
             return TRUE;
         }
         if((id==IDC_METADATA_NAME_QUERY && HIWORD(wp)==EN_CHANGE) ||
