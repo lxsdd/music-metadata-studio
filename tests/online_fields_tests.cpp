@@ -568,5 +568,18 @@ int main() {
     try {(void)capture_online_field_review(stage_original,stage_evidence,true,false);}
     catch(const std::invalid_argument&) {invalid_source=true;}
     check(invalid_source,"unverified search snippet is ineligible for staging");
+    const auto exact_review=capture_online_field_review(stage_original,stage_evidence,true,true);
+    check(same_online_field_review_snapshot(exact_review,exact_review),"unchanged captured online review matches exactly");
+    auto different_review=exact_review;
+    different_review.evidence[0].source_id+="-different-edition";
+    check(!same_online_field_review_snapshot(exact_review,different_review),
+          "identical field values cannot hide changed provider provenance");
+    different_review=exact_review; different_review.comparisons[0].reason+="changed";
+    check(!same_online_field_review_snapshot(exact_review,different_review),"comparison reasons remain source-bound");
+    different_review=exact_review; different_review.comparisons.pop_back();
+    check(!same_online_field_review_snapshot(exact_review,different_review),"truncated comparison shape rejected");
+    different_review=exact_review; different_review.physical_before.fields.push_back({"X_CHANGED",{"new"}});
+    check(!same_online_field_review_snapshot(exact_review,different_review),"full physical before-image remains bound");
+
     std::cout << "PASS: online field provenance, duplicate-origin safety, bounds, no-op and review-only\\n";
 }

@@ -4613,14 +4613,19 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
         state,selected.size());
     if(!selection_decision.preview_allowed)
         throw std::invalid_argument("Unified review/file/CUE selection blocked: "+to_utf8(selection_decision.reason));
-    const bool online_source_scoped=
-        state.online_field_snapshot.has_value() &&
-        !state.online_included_fields.empty() &&
-        std::find(selected.begin(),selected.end(),
-                  state.online_edition_source)!=selected.end();
-
     revalidate_workspace(state,true);
     if(state.stale) throw std::runtime_error("Source changed; refresh preview.");
+    const auto scoped_online_source=[&] {
+        return state.online_field_snapshot.has_value() && !state.online_included_fields.empty() &&
+            std::find(selected.begin(),selected.end(),state.online_edition_source)!=selected.end();
+    };
+    const bool online_source_scoped=scoped_online_source();
+    const auto online_source=state.online_edition_source;
+    const auto online_version=state.online_context_version.current();
+    const auto online_selection=online_source_scoped ? state.online_included_fields : std::vector<std::size_t>{};
+    const auto online_targets=online_source_scoped ? state.online_date_targets : std::map<std::size_t,std::string>{};
+    const auto online_capture=online_source_scoped ? state.online_field_snapshot :
+        std::optional<djmeta::online::OnlineFieldReviewSnapshot>{};
     std::map<std::size_t,PreviewEntry> candidate;
     std::optional<std::pair<std::string,std::string>> refreshed_joint_route;
     TitleformatBatchEvaluator formatter;
@@ -4752,6 +4757,13 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
        native_route_preview_source_ids(
            scope,state.entries.size(),state.view_order,selected_rows())!=selected)
         throw std::runtime_error("Route scope or settings changed during confirmation.");
+    if(scoped_online_source()!=online_source_scoped ||
+       (online_source_scoped && (state.online_edition_source!=online_source ||
+        state.online_context_version.current()!=online_version ||
+        state.online_included_fields!=online_selection || state.online_date_targets!=online_targets ||
+        !state.online_field_snapshot ||
+        !djmeta::online::same_online_field_review_snapshot(*online_capture,*state.online_field_snapshot))))
+        throw std::runtime_error("Online metadata selection changed during route confirmation. Retry.");
     if(!djmeta::review_decision_preimage_matches(review_preimage,route_review_targets(),state.review_decisions))
         throw std::runtime_error("Metadata review changed during route confirmation. Retry.");
     for(const auto& [index,next]:candidate)

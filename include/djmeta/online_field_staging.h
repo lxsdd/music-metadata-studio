@@ -2,6 +2,7 @@
 // Explicit online-field selection produces a detached preview, NOT a write.
 // No foobar handles, network calls or filesystem I/O are available here.
 #include "djmeta/online_fields.h"
+#include <algorithm>
 #include <cstddef>
 #include <map>
 #include <string_view>
@@ -97,6 +98,16 @@ inline bool same_online_field_review_row(const FieldReviewRow& a,
            a.original_values==b.original_values &&
            a.candidate==b.candidate &&
            a.state==b.state && a.reason==b.reason;
+}
+
+// Exact evidence/provenance and comparison identity for a previously captured
+// read-only review. Equality alone is not source qualification or consent.
+inline bool same_online_field_review_snapshot(const OnlineFieldReviewSnapshot& a,
+                                              const OnlineFieldReviewSnapshot& b) {
+    return a.physical_before==b.physical_before && a.evidence==b.evidence &&
+        a.comparisons.size()==b.comparisons.size() &&
+        std::equal(a.comparisons.begin(),a.comparisons.end(),b.comparisons.begin(),
+                   same_online_field_review_row);
 }
 
 // Explicit indices only: no accept-all default. Recompute the review from

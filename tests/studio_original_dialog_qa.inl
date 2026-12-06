@@ -1564,13 +1564,87 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     !state->entries[0].file_action_explicitly_staged && !state->entries[1].file_action_explicitly_staged &&
                     state->last_preview_undo && state->last_preview_undo->kind==PreviewUndoFrame::Kind::Review);
             const auto route_new_staged=state->entries[0].staged;
-            route_modal(IDYES,[] {});
+            // An unrelated online generation cannot block a local-only route.
+            route_modal(IDYES,[&] {state->online_context_version.invalidate();});
             require(state->entries[0].staged==route_new_staged &&
                     state->review_decisions[0][0].manual_value=="Route new Manual" &&
                     state->entries[0].file_action_explicitly_staged && state->entries[1].file_action_explicitly_staged);
             const auto route_events=state->preview_history.events().size();
             apply_to_rows(dialog,*state,NativeRoutePreviewScope::Visible); // exact no-op: no modal/hook
             require(state->preview_history.events().size()==route_events && state->entries[0].staged==route_new_staged);
+            // Synthetic immutable provider captures, not network/OAuth proof.
+            // The original route consumer combines these with the real local
+            // review and actual physical files; all mutations stay read-only.
+            {
+                struct RestoreRouteOnline {
+                    PreviewState* state;
+                    decltype(PreviewState::online_field_snapshot) capture;
+                    decltype(PreviewState::online_field_preview) preview;
+                    decltype(PreviewState::online_included_fields) selection;
+                    decltype(PreviewState::online_date_targets) targets;
+                    decltype(PreviewState::online_raw_target_observation) observation;
+                    std::size_t source;
+                    bool raw_valid;
+                    std::string raw_before,raw_after;
+                    std::wstring pattern,query;
+                    ~RestoreRouteOnline() {
+                        SetDlgItemTextW(state->dialog,IDC_BATCH_PATTERN,pattern.c_str());
+                        SetDlgItemTextW(state->dialog,IDC_METADATA_MB_QUERY,query.c_str());
+                        state->online_field_snapshot=std::move(capture); state->online_field_preview=std::move(preview);
+                        state->online_included_fields=std::move(selection); state->online_date_targets=std::move(targets);
+                        state->online_raw_target_observation=std::move(observation); state->online_edition_source=source;
+                        state->online_raw_route_valid=raw_valid; state->online_raw_route_before=std::move(raw_before);
+                        state->online_raw_route_after=std::move(raw_after);
+                    }
+                } restore_online{state,state->online_field_snapshot,state->online_field_preview,
+                    state->online_included_fields,state->online_date_targets,state->online_raw_target_observation,
+                    state->online_edition_source,state->online_raw_route_valid,state->online_raw_route_before,
+                    state->online_raw_route_after,read_control(dialog,IDC_BATCH_PATTERN),read_control(dialog,IDC_METADATA_MB_QUERY)};
+                require(!state->online_field_snapshot && state->online_included_fields.empty());
+                std::vector<djmeta::online::FieldEvidence> route_evidence{
+                    {"X_ROUTE_ONLINE",{"Online old"},"discogs","qa-route-edition",djmeta::online::EvidenceScope::Edition},
+                    {"X_ROUTE_ALT",{"Online new"},"discogs","qa-route-edition",djmeta::online::EvidenceScope::Edition},
+                    {"DATE",{"2001-02-03"},"discogs","qa-route-edition",djmeta::online::EvidenceScope::Edition,
+                        djmeta::online::DateMeaning::EditionRelease}};
+                state->online_field_snapshot=djmeta::online::capture_online_field_review(copy_original_doc,route_evidence,true,true);
+                state->online_edition_source=0; state->online_included_fields={0}; state->online_date_targets.clear();
+                const auto stage_route_online=[&] {
+                    state->online_field_preview=djmeta::online::stage_selected_online_fields(
+                        *state->online_field_snapshot,copy_original_doc,state->online_included_fields,state->online_date_targets);
+                };
+                stage_route_online();
+                SetDlgItemTextW(dialog,IDC_BATCH_PATTERN,
+                    L"$if2(%DATE_RAW%,$if2(%DATE%,$if2(%X_ROUTE_ONLINE%,$if2(%X_ROUTE_ALT%,offline))))");
+                for(auto& entry:state->entries) entry.file_action_explicitly_staged=false;
+                update_table(*state);
+                const auto online_route_blocked=[&](const std::function<void()>& mutation) {
+                    bool blocked=false;
+                    try {route_modal(IDYES,mutation);}
+                    catch(const std::runtime_error& error) {
+                        if(std::string_view(error.what()).find("Online metadata selection changed during route confirmation.")!=0) throw;
+                        blocked=true;
+                    }
+                    require(blocked && !state->entries[0].file_action_explicitly_staged &&
+                            !state->entries[1].file_action_explicitly_staged && state->entries[0].staged==route_new_staged &&
+                            state->review_decisions[0][0].manual_value=="Route new Manual");
+                };
+                online_route_blocked([&] {
+                    SetDlgItemTextW(dialog,IDC_METADATA_MB_QUERY,L"QA online context changed");
+                });
+                online_route_blocked([&] {state->online_included_fields={1}; stage_route_online();});
+                require(state->online_included_fields==std::vector<std::size_t>{1});
+                online_route_blocked([&] {
+                    route_evidence[1].source_id="qa-new-provenance";
+                    state->online_field_snapshot=djmeta::online::capture_online_field_review(copy_original_doc,route_evidence,true,true);
+                    stage_route_online();
+                });
+                state->online_included_fields={2}; state->online_date_targets={{2,"DATE"}}; stage_route_online();
+                online_route_blocked([&] {state->online_date_targets={{2,"DATE_RAW"}}; stage_route_online();});
+                route_modal(IDYES,[] {});
+                require(state->entries[0].input.raw_relative_path.find("2001-02-03")!=std::string::npos &&
+                        state->entries[0].staged==route_new_staged && state->online_date_targets.at(2)=="DATE_RAW" &&
+                        state->entries[0].file_action_explicitly_staged && state->entries[1].file_action_explicitly_staged);
+            }
             std::ifstream bulk_readback(copy_path,std::ios::binary);
             require(std::string(std::istreambuf_iterator<char>(bulk_readback),std::istreambuf_iterator<char>())==copy_wave);
 
