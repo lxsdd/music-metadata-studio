@@ -72,6 +72,7 @@
 #include "djmeta/physical_write_confirmation.h"
 #endif
 #include "djmeta/review_decisions.h"
+#include "djmeta/review_confirmation.h"
 #include "djmeta/correction_rule_draft.h"
 #include "djmeta/workflow_preview_audit.h"
 #include "djmeta/workflow_file_action_audit.h"
@@ -4223,6 +4224,8 @@ void apply_review_action(HWND dialog, PreviewState& state,
             : djmeta::count_visible_review_action_changes(
                 captured_targets,state.review_decisions,action);
         if(changed==0) return;
+        const auto decision_preimage=djmeta::capture_review_decision_preimage(
+            captured_targets,state.review_decisions);
         const auto visible_sources=state.track_view_order;
         const auto filter=state.track_discovery;
         const auto focus=state.metadata_focus;
@@ -4294,6 +4297,7 @@ void apply_review_action(HWND dialog, PreviewState& state,
         }
         std::sort(fresh_targets.begin(),fresh_targets.end());
         if(fresh_targets!=captured_targets ||
+           !djmeta::review_decision_preimage_matches(decision_preimage,captured_targets,state.review_decisions) ||
            (action==djmeta::ReviewAction::ManualValue
                ? djmeta::count_manual_review_action_changes(
                    captured_targets,state.review_decisions,manual_value)

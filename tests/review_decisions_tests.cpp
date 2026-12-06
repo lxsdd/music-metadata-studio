@@ -1,4 +1,5 @@
 #include "djmeta/review_decisions.h"
+#include "djmeta/review_confirmation.h"
 #include "djmeta/correction_rule_draft.h"
 #include "djmeta/review_display.h"
 #include "../src/foobar/original_tag_receipt.h"
@@ -639,6 +640,40 @@ int main() {
     check(zero.document == original && zero.automatic_safe == 0 &&
           zero.unresolved_semantic == 0,
           "no-op selection and empty proposals retain metadata");
+
+    const ReviewProposalTargets confirmation_targets{{0,0},{0,1}};
+    std::vector<std::vector<ReviewDecision>> confirmation_decisions{{
+        {ReviewAction::Pending,{}},{ReviewAction::Accept,{}}}};
+    const auto confirmation_before=capture_review_decision_preimage(confirmation_targets,confirmation_decisions);
+    check(review_decision_preimage_matches(confirmation_before,confirmation_targets,confirmation_decisions),
+          "unchanged exact decision preimage qualifies confirmation");
+    const auto change_count=count_visible_review_action_changes(
+        confirmation_targets,confirmation_decisions,ReviewAction::Accept);
+    confirmation_decisions[0][0].action=ReviewAction::Accept;
+    confirmation_decisions[0][1].action=ReviewAction::Reject;
+    check(count_visible_review_action_changes(confirmation_targets,confirmation_decisions,ReviewAction::Accept)==change_count &&
+          !review_decision_preimage_matches(confirmation_before,confirmation_targets,confirmation_decisions),
+          "same-count decision exchange cannot inherit bulk confirmation");
+    confirmation_decisions[0][0]={ReviewAction::ManualValue,"Old Ω value"};
+    const auto manual_confirmation=capture_review_decision_preimage(confirmation_targets,confirmation_decisions);
+    confirmation_decisions[0][0].manual_value="New Ω value";
+    check(!review_decision_preimage_matches(manual_confirmation,confirmation_targets,confirmation_decisions) &&
+          manual_confirmation[0].manual_value=="Old Ω value",
+          "owned preimage detects exact manual bytes without aliasing");
+    check(!review_decision_preimage_matches(manual_confirmation,{{0,0}},confirmation_decisions) &&
+          !review_decision_preimage_matches(manual_confirmation,{{0,0},{0,2}},confirmation_decisions) &&
+          !review_decision_preimage_matches(manual_confirmation,{{0,0},{0,0}},confirmation_decisions),
+          "scope shape, stale and duplicate coordinates fail closed");
+    should_reject([&]{(void)capture_review_decision_preimage({{0,1},{0,0}},confirmation_decisions);},
+                  "confirmation targets must be sorted and unique");
+    should_reject([&]{(void)capture_review_decision_preimage({{1,0}},confirmation_decisions);},
+                  "confirmation rejects stale source coordinates");
+    confirmation_decisions[0][0].action=static_cast<ReviewAction>(99);
+    should_reject([&]{(void)capture_review_decision_preimage(confirmation_targets,confirmation_decisions);},
+                  "confirmation rejects invalid decision actions");
+    confirmation_decisions[0][0]={ReviewAction::ManualValue,std::string(32u*1024u*1024u+1u,'x')};
+    should_reject([&]{(void)capture_review_decision_preimage(confirmation_targets,confirmation_decisions);},
+                  "confirmation bounds aggregate copied manual bytes");
 
     std::cout << "PASS: non-writing proposal decisions and atomic stale/conflict/unsafe guards\n";
 }

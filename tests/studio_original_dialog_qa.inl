@@ -1,5 +1,23 @@
 // Compiled only into the disposable real-foobar QA component. Deliberately
 // included in the production TU: messages reach batch_dialog_proc itself.
+// Disposable QA only: intercept this thread's real bulk MessageBox activation.
+// Mutations execute on the original UI thread while MessageBox pumps messages;
+// production approval and error handling are not replaced with a fake dialog.
+thread_local std::function<void(HWND)> qa_bulk_review_dialog_action;
+LRESULT CALLBACK qa_bulk_review_dialog_hook(int code,WPARAM wp,LPARAM lp) {
+    if(code==HCBT_ACTIVATE && qa_bulk_review_dialog_action) {
+        const auto window=reinterpret_cast<HWND>(wp);
+        wchar_t title[128]{};
+        GetWindowTextW(window,title,128);
+        if(std::wstring_view(title)==L"Confirm bulk metadata review") {
+            auto action=std::move(qa_bulk_review_dialog_action);
+            qa_bulk_review_dialog_action={};
+            action(window); // Callback itself catches every exception.
+        }
+    }
+    return CallNextHookEx(nullptr,code,wp,lp);
+}
+
 void run_studio_original_dialog_qa(HWND dialog) {
     auto* state=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
     // Each original HWND assertion gets a stable ordinal in the failure
@@ -1391,6 +1409,73 @@ void run_studio_original_dialog_qa(HWND dialog) {
             std::ifstream copy_input(copy_path,std::ios::binary);
             const std::string copy_after{std::istreambuf_iterator<char>(copy_input),std::istreambuf_iterator<char>()};
             require(copy_after==copy_wave);
+            // Actual modal confirmation: equal change COUNTS must not hide
+            // exchanged decision identities or changed exact Manual bytes.
+            require(state->analyses[0].proposals.size()==2);
+            state->existing_tags_view=false;
+            state->metadata_focus=djmeta::MetadataFocus::All;
+            state->track_discovery=djmeta::TrackDiscovery::All;
+            state->selected_track_index=0;
+            SendDlgItemMessageW(dialog,IDC_METADATA_REVIEW_SCOPE,CB_SETCURSEL,3,0);
+            const auto bulk_baseline=[&] {
+                state->review_decisions[0]={{djmeta::ReviewAction::Pending,{}},
+                                          {djmeta::ReviewAction::Accept,{}}};
+                refresh_review_summaries(*state);
+                update_master_table(*state); update_metadata_table(*state);
+            };
+            const auto modal_bulk_review=[&](int answer,const std::function<void()>& mutation) {
+                require(!qa_bulk_review_dialog_action);
+                unsigned activations=0;
+                std::exception_ptr callback_error;
+                qa_bulk_review_dialog_action=[&](HWND modal) {
+                    ++activations;
+                    int reply=answer;
+                    try {
+                        require(GetDlgItem(modal,IDYES) && GetDlgItem(modal,IDNO));
+                        require(LOWORD(SendMessageW(modal,DM_GETDEFID,0,0))==IDNO);
+                        mutation();
+                    } catch(...) {callback_error=std::current_exception(); reply=IDNO;}
+                    PostMessageW(modal,WM_COMMAND,MAKEWPARAM(reply,BN_CLICKED),
+                        reinterpret_cast<LPARAM>(GetDlgItem(modal,reply)));
+                };
+                const HHOOK hook=SetWindowsHookExW(WH_CBT,qa_bulk_review_dialog_hook,nullptr,GetCurrentThreadId());
+                if(!hook) {qa_bulk_review_dialog_action={}; throw std::runtime_error("Bulk QA hook unavailable");}
+                std::exception_ptr application_error;
+                try {apply_review_action(dialog,*state,djmeta::ReviewAction::Accept);}
+                catch(...) {application_error=std::current_exception();}
+                UnhookWindowsHookEx(hook); qa_bulk_review_dialog_action={};
+                if(callback_error) std::rethrow_exception(callback_error);
+                if(activations==0 && application_error) std::rethrow_exception(application_error);
+                require(activations==1);
+                if(application_error) std::rethrow_exception(application_error);
+            };
+            bulk_baseline();
+            modal_bulk_review(IDNO,[] {});
+            require(state->review_decisions[0][0].action==djmeta::ReviewAction::Pending &&
+                    state->review_decisions[0][1].action==djmeta::ReviewAction::Accept);
+            bool bulk_race_blocked=false;
+            try {modal_bulk_review(IDYES,[&] {
+                state->review_decisions[0][0].action=djmeta::ReviewAction::Accept;
+                state->review_decisions[0][1].action=djmeta::ReviewAction::Reject;
+            });} catch(const std::invalid_argument&) {bulk_race_blocked=true;}
+            require(bulk_race_blocked && state->review_decisions[0][0].action==djmeta::ReviewAction::Accept &&
+                    state->review_decisions[0][1].action==djmeta::ReviewAction::Reject);
+            bulk_baseline();
+            state->review_decisions[0][0]={djmeta::ReviewAction::ManualValue,"Old exact Manual"};
+            bulk_race_blocked=false;
+            try {modal_bulk_review(IDYES,[&] {
+                state->review_decisions[0][0].manual_value="New exact Manual";
+            });} catch(const std::invalid_argument&) {bulk_race_blocked=true;}
+            require(bulk_race_blocked && state->review_decisions[0][0].action==djmeta::ReviewAction::ManualValue &&
+                    state->review_decisions[0][0].manual_value=="New exact Manual");
+            bulk_baseline();
+            modal_bulk_review(IDYES,[] {});
+            require(state->review_decisions[0][0].action==djmeta::ReviewAction::Accept &&
+                    state->review_decisions[0][1].action==djmeta::ReviewAction::Accept &&
+                    metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
+            std::ifstream bulk_readback(copy_path,std::ios::binary);
+            require(std::string(std::istreambuf_iterator<char>(bulk_readback),std::istreambuf_iterator<char>())==copy_wave);
+
         }
         TabCtrl_SetCurSel(state->tabs,1);
         show_preview_page(dialog,*state,true,false);
