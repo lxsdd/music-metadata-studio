@@ -1344,6 +1344,35 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 reinterpret_cast<LPARAM>(name_clear));
             require(state->track_discovery==djmeta::TrackDiscovery::Unchanged &&
                     state->track_view_order==name_status_scope);
+            // Regression: hidden EDIT changes only presentation. The old
+            // filename Clear returned early because its model was empty.
+            // A real Clear must reconcile both, preserving the status queue.
+            const auto clear_name_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_NAME_CLEAR,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(name_clear));
+            };
+            for(const auto& ignored_text:std::array<std::wstring,2>{
+                    L"Ignored hidden filename query",std::wstring(1,static_cast<wchar_t>(0xd800))}) {
+                ShowWindow(name_query,SW_HIDE);
+                SetWindowTextW(name_query,ignored_text.c_str());
+                require(state->track_name_query.empty() &&
+                        read_control(dialog,IDC_METADATA_NAME_QUERY)==ignored_text);
+                ShowWindow(name_query,SW_SHOW);
+                clear_name_command(); // Clear does not parse transient UTF-16 text.
+                require(state->track_name_query.empty() && read_control(dialog,IDC_METADATA_NAME_QUERY).empty() &&
+                        state->track_discovery==djmeta::TrackDiscovery::Unchanged &&
+                        state->track_view_order==name_status_scope);
+            }
+            // Empty Clear is a genuine no-op; it cannot reselect hidden IDs,
+            // rebuild proposal selection or invalidate a provider generation.
+            const auto clear_name_selection=selected_native_view_ids(
+                state->metadata_track_list,state->track_view_order);
+            const auto clear_proposal_selection=selected_native_view_ids(
+                state->metadata_list,state->metadata_view_order);
+            clear_name_command();
+            require(selected_native_view_ids(state->metadata_track_list,state->track_view_order)==clear_name_selection &&
+                    selected_native_view_ids(state->metadata_list,state->metadata_view_order)==clear_proposal_selection &&
+                    state->online_context_version.matches(name_version));
             state->track_discovery=name_saved_discovery;
             state->track_name_query=name_saved_query;
             SetWindowTextW(name_query,from_utf8(name_saved_query).c_str());

@@ -11050,37 +11050,34 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             update_table(*state);
             return TRUE;
         }
-        if((id==IDC_METADATA_TAG_QUERY && HIWORD(wp)==EN_CHANGE) ||
-           (id==IDC_METADATA_TAG_CLEAR && HIWORD(wp)==BN_CLICKED)) {
-            if(!state->show_metadata || state->show_candidate || !state->existing_tags_view ||
-               state->stale || state->refreshing || state->checking_snapshot ||
-               reinterpret_cast<HWND>(lp)!=GetDlgItem(dialog,id) ||
-               !IsWindowVisible(GetDlgItem(dialog,id))) return TRUE;
-            const auto query=id==IDC_METADATA_TAG_CLEAR ? std::string{} :
-                to_utf8(read_control(dialog,IDC_METADATA_TAG_QUERY));
-            if(query==state->original_tag_query &&
-               (id!=IDC_METADATA_TAG_CLEAR || read_control(dialog,IDC_METADATA_TAG_QUERY).empty())) return TRUE;
-            if(query.size()>512) throw std::invalid_argument("Original field query is too long.");
-            state->original_tag_query=query;
-            if(id==IDC_METADATA_TAG_CLEAR) SetDlgItemTextW(dialog,IDC_METADATA_TAG_QUERY,L"");
-            update_metadata_table(*state);
-            return TRUE;
-        }
-        if((id==IDC_METADATA_NAME_QUERY && HIWORD(wp)==EN_CHANGE) ||
-           (id==IDC_METADATA_NAME_CLEAR && HIWORD(wp)==BN_CLICKED)) {
-            // Hidden Find/File/History controls and forged HWND notifications
-            // must not remap their unrelated source/result rows.
+        const bool original_tag_filter_notice=
+            (id==IDC_METADATA_TAG_QUERY && HIWORD(wp)==EN_CHANGE) ||
+            (id==IDC_METADATA_TAG_CLEAR && HIWORD(wp)==BN_CLICKED);
+        const bool track_name_filter_notice=
+            (id==IDC_METADATA_NAME_QUERY && HIWORD(wp)==EN_CHANGE) ||
+            (id==IDC_METADATA_NAME_CLEAR && HIWORD(wp)==BN_CLICKED);
+        if(original_tag_filter_notice || track_name_filter_notice) {
+            // Both filters share native origin/page checks and Clear semantics.
+            // Preserve the inventory's additional snapshot-check exclusions;
+            // filename discovery remains over its captured immutable labels.
             if(!state->show_metadata || state->show_candidate || state->stale ||
+               (original_tag_filter_notice && (!state->existing_tags_view ||
+                    state->refreshing || state->checking_snapshot)) ||
                reinterpret_cast<HWND>(lp)!=GetDlgItem(dialog,id) ||
                !IsWindowVisible(GetDlgItem(dialog,id))) return TRUE;
-            const auto query=id==IDC_METADATA_NAME_CLEAR ? std::string{} :
-                to_utf8(read_control(dialog,IDC_METADATA_NAME_QUERY));
-            if(query==state->track_name_query) return TRUE;
-            if(query.size()>512) throw std::invalid_argument("Filename query is too long.");
-            state->track_name_query=query;
-            if(id==IDC_METADATA_NAME_CLEAR)
-                SetDlgItemTextW(dialog,IDC_METADATA_NAME_QUERY,L"");
-            update_master_table(*state);
+            const int query_id=original_tag_filter_notice ? IDC_METADATA_TAG_QUERY : IDC_METADATA_NAME_QUERY;
+            const bool clear=id==IDC_METADATA_TAG_CLEAR || id==IDC_METADATA_NAME_CLEAR;
+            const auto displayed=read_control(dialog,query_id);
+            const auto query=clear ? std::string{} : to_utf8(displayed);
+            auto& current=original_tag_filter_notice ? state->original_tag_query : state->track_name_query;
+            // An ignored hidden EDIT notification can leave text different
+            // from the model. Clear is a no-op only when BOTH are empty.
+            if(query==current && (!clear || displayed.empty())) return TRUE;
+            if(query.size()>512) throw std::invalid_argument(original_tag_filter_notice
+                ? "Original field query is too long." : "Filename query is too long.");
+            current=query;
+            if(clear) SetDlgItemTextW(dialog,query_id,L"");
+            if(track_name_filter_notice) update_master_table(*state);
             update_metadata_table(*state);
             return TRUE;
         }
