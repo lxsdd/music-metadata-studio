@@ -1700,6 +1700,47 @@ void run_studio_original_dialog_qa(HWND dialog) {
             const auto route_events=state->preview_history.events().size();
             apply_to_rows(dialog,*state,NativeRoutePreviewScope::Visible); // exact no-op: no modal/hook
             require(state->preview_history.events().size()==route_events && state->entries[0].staged==route_new_staged);
+            // Exercise the real read-only batch audit against the actual WAV
+            // and its reviewed local title-formatting output. Clipboard is
+            // deliberately synthetic; a refused audit must not replace it.
+            const auto checked_local_report=workflow_audit_summary(*state);
+            require(checked_local_report.find(L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos);
+            require(checked_local_report.find(L"Detached SDK tag checks include ")!=std::wstring::npos);
+            copy_workflow_audit(dialog,*state);
+            require(from_utf8(read_manual_clipboard_text(dialog)).find(
+                L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos);
+            const auto audit_must_refuse=[&](std::string_view expected) {
+                native_copy_audit_text_to_clipboard(dialog,L"Synthetic stale audit marker");
+                for(const bool attention_only:{false,true}) {
+                    bool blocked=false;
+                    try {copy_workflow_audit(dialog,*state,attention_only);}
+                    catch(const std::invalid_argument& error) {
+                        if(std::string_view(error.what()).find(expected)==std::string_view::npos) throw;
+                        blocked=true;
+                    }
+                    require(blocked && read_manual_clipboard_text(dialog)=="Synthetic stale audit marker");
+                }
+            };
+            // Same source, same approvals and collision count are not proof
+            // that an independently cached local document/name is current.
+            state->entries[0].staged.fields.push_back({"X_SYNTHETIC_STALE",{"wrong"}});
+            audit_must_refuse("Local metadata staging differs");
+            state->entries[0].staged=route_new_staged;
+            const auto original_raw_name=state->entries[0].input.raw_relative_path;
+            state->entries[0].input.raw_relative_path="Synthetic stale raw name";
+            update_table(*state);
+            audit_must_refuse("Local raw filename differs");
+            TitleformatBatchEvaluator test_formatter;
+            bool raw_probe_blocked=false;
+            try {(void)recheck_local_raw_target_candidate(*state,0,test_formatter);}
+            catch(const std::invalid_argument& error) {
+                if(std::string_view(error.what()).find("Local raw filename differs")==std::string_view::npos) throw;
+                raw_probe_blocked=true;
+            }
+            require(raw_probe_blocked);
+            state->entries[0].input.raw_relative_path=original_raw_name;
+            update_table(*state);
+            require(workflow_audit_summary(*state)==checked_local_report);
             // Synthetic immutable provider captures, not network/OAuth proof.
             // The original route consumer combines these with the real local
             // review and actual physical files; all mutations stay read-only.
@@ -1778,6 +1819,19 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         state->entries[0].staged==route_new_staged && state->online_date_targets.at(2)=="DATE_RAW" &&
                         state->entries[0].file_action_explicitly_staged && state->entries[1].file_action_explicitly_staged);
                 state->selected_track_index=0;
+                const auto checked_joint_report=workflow_audit_summary(*state);
+                require(checked_joint_report.find(L"Raw name postimages independently rederived: local 2, joint online 1")!=std::wstring::npos);
+                copy_workflow_audit(dialog,*state,true);
+                require(from_utf8(read_manual_clipboard_text(dialog)).find(
+                    L"Raw name postimages independently rederived: local 2, joint online 1")!=std::wstring::npos);
+                // Even if the collision table was recomputed from the forged
+                // overlay, an exact edition/date postimage cannot verify it.
+                state->online_raw_route_after="Synthetic stale joint name";
+                update_table(*state);
+                audit_must_refuse("Joint raw filename differs");
+                state->online_raw_route_after="2001-02-03";
+                update_table(*state);
+                require(workflow_audit_summary(*state)==checked_joint_report);
                 const auto joint_events=state->preview_history.events().size();
                 apply_to_rows(dialog,*state,NativeRoutePreviewScope::Visible); // identical local AND online: no modal
                 require(state->preview_history.events().size()==joint_events);
@@ -1785,6 +1839,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 require(!state->online_raw_route_valid && state->online_included_fields==std::vector<std::size_t>{2} &&
                         current_batch_route_inputs(*state)[0].raw_relative_path.empty() &&
                         state->entries[0].input.raw_relative_path=="offline");
+                const auto retired_audit=workflow_audit_summary(*state);
+                require(retired_audit.find(L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos &&
+                        retired_audit.find(L"Raw filename must be recalculated or is unqualified.")!=std::wstring::npos);
                 // Rebuild only the retired overlay. Local row is identical,
                 // but an explicit fresh preview must not be lost as a no-op.
                 route_modal(IDYES,[] {});

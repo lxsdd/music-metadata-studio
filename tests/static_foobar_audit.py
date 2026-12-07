@@ -2190,6 +2190,26 @@ for marker in (
 ):
     if marker not in audit_header:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: full batch audit missing "+marker)
+# Actual native audit must independently rederive the cached local and joint
+# names and validate a detached SDK tag projection before publishing a receipt.
+# The same local recheck protects both passes of explicit raw target inspection.
+for marker in (
+    "verify_local_route_postimage(entry,info->info(),post.physical,audit_formatter);",
+    "verify_audit_sdk_postimage(info->info(),local.normalizer.live.captured,latest,post.physical);",
+    "verify_local_route_postimage(entry,info->info(),local,audit_formatter);",
+    "verify_audit_sdk_postimage(info->info(),unified.normalizer.live.captured,",
+    "before!=state.online_raw_route_before",
+    "after!=state.online_raw_route_after",
+):
+    if marker not in native_batch_audit:
+        raise SystemExit("STATIC FOOBAR AUDIT FAIL: exact native audit projection missing "+marker)
+for marker in (
+    "recheck_local_raw_target_candidate(state,index,local_formatter)",
+    "recheck_local_raw_target_candidate(state,result.index,local_formatter)",
+):
+    if marker not in native_target_inspect:
+        raise SystemExit("STATIC FOOBAR AUDIT FAIL: local raw target inspection recheck missing "+marker)
+
 for marker in (
     "IDC_BATCH_COPY_AUDIT",
     "native_copy_audit_text_to_clipboard(dialog,report);",

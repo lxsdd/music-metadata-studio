@@ -1071,6 +1071,37 @@ std::wstring cue_inspection_summary(const PreviewState& state) {
         L". No final FILE links qualified.";
 }
 
+// Independently bind the exact local staging and its cached raw name to
+// the approved physical postimage. Use the same host title formatter as
+// the original File locations producer; this does not sanitize a final path.
+void verify_local_route_postimage(
+    const PreviewEntry& entry,const file_info& original_info,
+    const djmeta::PhysicalTagPostimage& reviewed,TitleformatBatchEvaluator& formatter) {
+    if(!reviewed.eligible || reviewed.planned!=entry.staged)
+        throw std::invalid_argument("Local metadata staging differs from reviewed postimage.");
+    if(formatter.evaluate(entry.handle->get_location(),original_info,
+           reviewed.planned,entry.route_expression)!=entry.input.raw_relative_path)
+        throw std::invalid_argument("Local raw filename differs from reviewed postimage; preview again.");
+}
+
+// A detached SDK projection is a second, independent representation of the
+// approved tag values. Never alter a live file_info or call an SDK writer.
+void verify_audit_sdk_postimage(
+    const file_info& original_info,const djmeta::PhysicalTagSourceSnapshot& captured,
+    const HostFileObservation& latest,const djmeta::PhysicalTagPostimage& reviewed) {
+    file_info_impl detached;
+    const auto approvals=djmeta::physical_sdk_changed_field_approvals(
+        captured.original,reviewed.planned);
+    const auto result=djmeta::project_explicit_physical_sdk_postimage(
+        original_info,detached,captured,latest.host_physical_key,
+        latest.source_guard,approvals,reviewed,
+        [](const file_info& source) { return metadata_from_file_info(source); });
+    if(result.status!=(reviewed.changed?djmeta::PhysicalSdkPostimageStatus::Detached:
+                                        djmeta::PhysicalSdkPostimageStatus::ExactNoop) ||
+       (reviewed.changed && !file_info::g_is_info_equal(original_info,detached)))
+        throw std::invalid_argument("Detached SDK postimage differs from reviewed tags or technical information.");
+}
+
 std::wstring workflow_audit_summary(
     const PreviewState& state,
     std::optional<djmeta::WorkflowOnlineSourceCounts>* verified_online=nullptr) {
@@ -1126,6 +1157,10 @@ std::wstring workflow_audit_summary(
     std::size_t verified_local_sources=0;
     std::size_t verified_local_changes=0;
     std::size_t deferred_nonphysical_sources=0;
+    std::size_t verified_local_raw_names=0;
+    std::size_t verified_joint_raw_names=0;
+    std::size_t sdk_exact_noops=0;
+    TitleformatBatchEvaluator audit_formatter;
     for(std::size_t track=0;track<state.entries.size();++track) {
         const auto& entry=state.entries[track];
         if(!entry.input.physical_source_qualified ||
@@ -1144,8 +1179,8 @@ std::wstring workflow_audit_summary(
            latest.source_guard!=entry.observed_source_guard)
             throw std::runtime_error(
                 "Batch audit: physical source changed; refresh whole batch.");
-        const auto current=metadata_from_file_info(
-            entry.handle->get_info_ref()->info());
+        const auto info=entry.handle->get_info_ref();
+        const auto current=metadata_from_file_info(info->info());
         djmeta::UnifiedReviewBatchReprobe local;
         local.normalizer.live.captured={
             true,false,entry.observed_physical_key,
@@ -1162,6 +1197,10 @@ std::wstring workflow_audit_summary(
             throw std::invalid_argument(
                 "Batch audit: local physical source postimage unqualified: "+
                 post.rejection);
+        verify_local_route_postimage(entry,info->info(),post.physical,audit_formatter);
+        verify_audit_sdk_postimage(info->info(),local.normalizer.live.captured,latest,post.physical);
+        ++verified_local_raw_names;
+        if(!post.physical.changed) ++sdk_exact_noops;
         ++verified_local_sources;
         verified_local_changes+=post.physical.explicitly_changed;
     }
@@ -1195,8 +1234,8 @@ std::wstring workflow_audit_summary(
            latest.source_guard!=entry.observed_source_guard)
             throw std::runtime_error(
                 "Batch audit: selected online physical source changed; refresh.");
-        const auto current=metadata_from_file_info(
-            entry.handle->get_info_ref()->info());
+        const auto info=entry.handle->get_info_ref();
+        const auto current=metadata_from_file_info(info->info());
         djmeta::UnifiedReviewBatchReprobe unified;
         unified.normalizer.live.captured={
             true,false,entry.observed_physical_key,
@@ -1216,6 +1255,31 @@ std::wstring workflow_audit_summary(
             throw std::invalid_argument(
                 "Batch audit: local + Discogs field selection unqualified: "+
                 combined.rejection);
+        // Keep the local-only row and the provider overlay independent. A
+        // valid joint tag projection cannot legitimize a stale local name.
+        const auto local= djmeta::preview_explicit_normalizer_physical_tags(
+            unified.normalizer.live.captured,current,latest.host_physical_key,
+            latest.source_guard,state.analyses[track],
+            state.analyses[track].ruleset_revision,state.review_decisions[track]);
+        verify_local_route_postimage(entry,info->info(),local,audit_formatter);
+        verify_audit_sdk_postimage(info->info(),unified.normalizer.live.captured,
+            latest,combined.physical);
+        ++verified_local_raw_names;
+        if(!combined.physical.changed) ++sdk_exact_noops;
+        if(state.online_raw_route_valid) {
+            const auto before=audit_formatter.evaluate(entry.handle->get_location(),
+                info->info(),current,entry.route_expression);
+            const auto after=audit_formatter.evaluate(entry.handle->get_location(),
+                info->info(),combined.physical.planned,entry.route_expression);
+            if(before!=state.online_raw_route_before ||
+               after!=state.online_raw_route_after ||
+               before.size()>2048 || after.size()>2048 ||
+               !djmeta::raw_destination_root_lexically_safe(entry.input.destination_root) ||
+               !djmeta::raw_relative_path_lexically_safe(before) ||
+               !djmeta::raw_relative_path_lexically_safe(after))
+                throw std::invalid_argument("Joint raw filename differs from reviewed postimage; preview again.");
+            ++verified_joint_raw_names;
+        }
         if(verified_online)
             *verified_online=djmeta::WorkflowOnlineSourceCounts{
                 track,combined.physical.explicitly_changed,
@@ -1241,6 +1305,11 @@ std::wstring workflow_audit_summary(
         report+=L"\nDiscogs field selection: none. "
                 L"Only explicitly accepted local normalization is staged.";
     }
+    report+=L"\nRaw name postimages independently rederived: local "+
+        std::to_wstring(verified_local_raw_names)+L", joint online "+
+        std::to_wstring(verified_joint_raw_names)+
+        L". Detached SDK tag checks include "+std::to_wstring(sdk_exact_noops)+
+        L" exact no-op sources. Raw names remain advisory, not final FileOps targets.";
     report+=L"\n"+cue_inspection_summary(state);
     report+=L"\n"+studio_precision_cue_audit_summary(state.dialog);
     if(state.cue_value_preview)
@@ -5407,6 +5476,30 @@ std::string recheck_joint_raw_target_candidate(
     return choice.destination_root+"\\"+after;
 }
 
+// The explicit inspector already re-probes the physical source and rules
+// before and after the target pass. Re-derive local names at both boundaries
+// just as the joint-online path does, instead of trusting a cached string.
+std::string recheck_local_raw_target_candidate(
+    const PreviewState& state,std::size_t index,TitleformatBatchEvaluator& formatter) {
+    const auto& entry=state.entries.at(index);
+    verify_snapshot(entry);
+    const auto info=entry.handle->get_info_ref();
+    const auto current=metadata_from_file_info(info->info());
+    const djmeta::PhysicalTagSourceSnapshot physical{
+        entry.input.physical_source_qualified,entry.handle->get_subsong_index()!=0,
+        entry.observed_physical_key,entry.observed_source_guard,current};
+    const auto reviewed=djmeta::preview_explicit_normalizer_physical_tags(
+        physical,current,entry.observed_physical_key,entry.observed_source_guard,
+        state.analyses.at(index),state.analyses.at(index).ruleset_revision,
+        state.review_decisions.at(index));
+    verify_local_route_postimage(entry,info->info(),reviewed,formatter);
+    if(is_external_cue_locator(entry.input.source_path) ||
+       !djmeta::raw_destination_root_lexically_safe(entry.input.destination_root) ||
+       !djmeta::raw_relative_path_lexically_safe(entry.input.raw_relative_path))
+        throw std::invalid_argument("Local raw target is unqualified.");
+    return entry.input.destination_root+"\\"+entry.input.raw_relative_path;
+}
+
 void inspect_selected_raw_targets(HWND dialog, PreviewState& state) {
     const RoutePreviewChoice typed = read_choice(dialog);
     if (typed.display_name != state.current_choice.display_name ||
@@ -5443,6 +5536,7 @@ void inspect_selected_raw_targets(HWND dialog, PreviewState& state) {
     };
     std::vector<RawObservation> observations;
     observations.reserve(selected.size());
+    TitleformatBatchEvaluator local_formatter;
     for (const auto index : selected) {
         const PreviewEntry& entry = state.entries.at(index);
         verify_snapshot(entry);
@@ -5473,7 +5567,7 @@ void inspect_selected_raw_targets(HWND dialog, PreviewState& state) {
         // sanitization or automatic source-extension handling.
         const std::string raw_candidate=joint
             ? recheck_joint_raw_target_candidate(state,index,typed)
-            : entry.input.destination_root+"\\"+entry.input.raw_relative_path;
+            : recheck_local_raw_target_candidate(state,index,local_formatter);
         observations.push_back({index,raw_candidate,
             probe_host_file_readonly(raw_candidate),
             probe_raw_destination_parent_chain_readonly(
@@ -5509,6 +5603,11 @@ void inspect_selected_raw_targets(HWND dialog, PreviewState& state) {
                result.raw_candidate)
             throw std::runtime_error(
                 "Joint raw route changed while inspecting destinations.");
+        if(!result.joint &&
+           recheck_local_raw_target_candidate(state,result.index,local_formatter)!=
+               result.raw_candidate)
+            throw std::runtime_error(
+                "Local raw route changed while inspecting destinations.");
         const HostFileObservation current =
             probe_host_file_readonly(result.raw_candidate);
         if (!stable_raw_target_observation(result.observed, current))
