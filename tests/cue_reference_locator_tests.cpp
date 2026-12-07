@@ -440,11 +440,80 @@ int main() {
             queue.counts(cues).literal_changed==1,"rejected code preserves prior receipt");
     require(queue.export_tsv(cues).find("CUE_RAW_TARGET_ALL_MISSING_STABLE")!=std::string::npos,
             "literal destination graph exports only fixed result");
-    queue.record(8,all_move_impact,moved,literal.code,"CUE_RAW_TARGET_EXISTS");
-    require(queue.counts(cues).literal_targets_missing==0 &&
-            queue.counts(cues).literal_targets_blocked==1 &&
-            queue.stage(8)==CueQueueStage::RawOnly,
-            "existing target remains advisory, never final permission");
+    // Every concrete reference or destination failure must be actionable
+    // through the same stage, Next CUE and attention filter. A valid detached
+    // byte postimage remains counted even when its destination is blocked.
+    std::vector<std::size_t> risk_sorted(snapshot.size());
+    for(std::size_t i=0;i<risk_sorted.size();++i)
+        risk_sorted[i]=risk_sorted.size()-1-i;
+    const auto assert_actionable=[&](std::string_view code) {
+        require(queue.stage(8)==CueQueueStage::Blocked &&
+                queue.literal_finding(8)==code &&
+                queue.counts(cues).blocked==1 &&
+                queue.counts(cues).raw_only==0 &&
+                queue.next_attention(cues,32)==8,
+                "known literal finding must be reachable by Next CUE");
+        require(filter_cue_queue_view(queue,cues,risk_sorted,
+                    BatchLocationQueue::CueAttention)==std::vector<std::size_t>({32,8}) &&
+                filter_cue_queue_view(queue,cues,risk_sorted,
+                    BatchLocationQueue::CueRawOnly).empty(),
+                "known literal finding cannot disappear into RAW-only filter");
+        const auto issues=queue.export_tsv(cues,true);
+        require(issues.find("#9\tBLOCKED\tNOT_QUALIFIED")!=std::string::npos &&
+                issues.find(code)!=std::string::npos &&
+                issues.find("PRIVATE")==std::string::npos &&
+                issues.find("private-id")==std::string::npos,
+                "attention receipt shows fixed reason, not raw paths");
+    };
+    for(const auto* failure:{
+        "CUE_RAW_TARGET_GRAPH_UNQUALIFIED",
+        "CUE_RAW_TARGET_REFERENCE_UNQUALIFIED",
+        "CUE_RAW_TARGET_HOST_UNQUALIFIED",
+        "CUE_RAW_TARGET_CHANGED_DURING_INSPECTION",
+        "CUE_RAW_TARGET_COLLISION",
+        "CUE_RAW_TARGET_SOURCE_ALIAS",
+        "CUE_RAW_TARGET_EXISTS"}) {
+        queue.record(8,all_move_impact,moved,literal.code,failure);
+        assert_actionable(failure);
+        const auto counts=queue.counts(cues);
+        require(counts.literal_targets_missing==0 &&
+                counts.literal_targets_blocked==1 &&
+                counts.literal_changed==1 &&
+                counts.literal_reference_blocked==0,
+                "target blockers do not erase byte-level postimage evidence");
+    }
+    queue.record(8,all_move_impact,moved,literal.code);
+    assert_actionable("CUE_RAW_TARGET_NOT_PREVIEWED");
+    require(queue.counts(cues).literal_targets_unchecked==1,
+            "missing target evidence cannot qualify a complete literal preview");
+    for(const auto* failure:{
+        "CUE_RAW_REFERENCE_NOT_PREVIEWED",
+        "CUE_RAW_REFERENCE_GRAPH_UNQUALIFIED",
+        "CUE_RAW_REFERENCE_CARRIER_MISMATCH",
+        "CUE_RAW_REFERENCE_EXPLICIT_EXTENSION_REQUIRED",
+        "CUE_RAW_REFERENCE_SOURCE_SYNTAX_UNQUALIFIED",
+        "CUE_RAW_REFERENCE_AUDIO_ACTION_NOT_EXPLICIT",
+        "CUE_RAW_REFERENCE_AUDIO_ROUTE_UNQUALIFIED",
+        "CUE_RAW_REFERENCE_LITERAL_COLLISION",
+        "CUE_RAW_REFERENCE_PARENT_UNQUALIFIED",
+        "CUE_RAW_REFERENCE_BYTE_PREVIEW_UNQUALIFIED"}) {
+        queue.record(8,all_move_impact,moved,failure);
+        assert_actionable(failure);
+        const auto counts=queue.counts(cues);
+        require(counts.literal_reference_blocked==1 &&
+                counts.literal_targets_missing==0 &&
+                counts.literal_targets_blocked==0 &&
+                counts.literal_targets_unchecked==0 &&
+                counts.literal_changed==0,
+                "reference refusal cannot imply any complete target observation");
+    }
+    queue.record(8,all_move_impact,moved,"CUE_RAW_REFERENCE_EXACT_NOOP",
+                 "CUE_RAW_TARGET_ALL_MISSING_STABLE");
+    require(queue.stage(8)==CueQueueStage::RawOnly &&
+            queue.literal_finding(8).empty() &&
+            queue.counts(cues).literal_noop==1 &&
+            queue.counts(cues).literal_targets_missing==1,
+            "exact-byte noop plus stable raw targets remains advisory");
     queue.record(8,all_move_impact,moved,literal.code,"CUE_RAW_TARGET_ALL_MISSING_STABLE");
     require(queue.stage(8)==CueQueueStage::RawOnly,
             "CUE FILE move is only RAW, not final FileOps");
@@ -523,7 +592,11 @@ int main() {
     queue.observe(snapshot);
     require(queue.epoch!=epoch && queue.counts(cues).stale==2 &&
             queue.counts(cues).literal_targets_missing==0 &&
+            queue.counts(cues).literal_targets_blocked==0 &&
+            queue.counts(cues).literal_reference_blocked==0 &&
+            queue.counts(cues).literal_targets_unchecked==0 &&
             queue.counts(cues).literal_changed==0 &&
+            queue.literal_finding(8).empty() &&
             queue.stage(8)==CueQueueStage::Stale,
             "changing hidden source invalidates ALL prior CUE inspections");
     require(related_inspected_cue_carriers(queue,cues,4).empty(),
@@ -551,7 +624,7 @@ int main() {
         queue,cues,all_sorted,BatchLocationQueue::CueRawOnly);
     require(visible.empty(),
             "stale CUE cannot appear as a currently inspected RAW-only source");
-    queue.record(8,all_move_impact,moved);
+    queue.record(8,all_move_impact,moved,literal.code,"CUE_RAW_TARGET_ALL_MISSING_STABLE");
     queue.record(32,all_copy_impact,kept);
     visible=filter_cue_queue_view(
         queue,cues,all_sorted,BatchLocationQueue::CueRawOnly);

@@ -1093,9 +1093,11 @@ std::wstring cue_inspection_summary(const PreviewState& state) {
         L", original kept "+std::to_wstring(s.kept)+
         L". Literal FILE previews (previous inspection; RAW ONLY): "+
         std::to_wstring(s.literal_changed)+L" changed, "+
-        std::to_wstring(s.literal_noop)+L" exact no-op. Literal target graphs (previous inspection; RAW ONLY): "+
+        std::to_wstring(s.literal_noop)+L" exact no-op, "+
+        std::to_wstring(s.literal_reference_blocked)+L" blocked/not previewed. Literal target graphs (previous inspection; RAW ONLY): "+
         std::to_wstring(s.literal_targets_missing)+L" all missing, "+
-        std::to_wstring(s.literal_targets_blocked)+L" findings. No final FILE links qualified.";
+        std::to_wstring(s.literal_targets_blocked)+L" findings, "+
+        std::to_wstring(s.literal_targets_unchecked)+L" unchecked. No final FILE links qualified.";
 }
 
 // Independently bind the exact local staging and its cached raw name to
@@ -1468,8 +1470,10 @@ std::wstring cell_text(PreviewState& state, std::size_t row, int column) {
             // CUE filter rows remain physical carrier identities; disclose
             // the matching independent session stage instead of a generic
             // raw target state. The final FILE postimage remains unqualified.
-            return L"CUE: "+from_utf8(djmeta::cue_queue_label(
-                state.cue_inspections.stage(row)))+
+            const auto stage=state.cue_inspections.stage(row);
+            const auto finding=state.cue_inspections.literal_finding(row);
+            return L"CUE: "+from_utf8(djmeta::cue_queue_label(stage))+
+                (finding.empty()?std::wstring{}:L" - "+from_utf8(finding))+
                 L" (final links unchecked)";
         }
         const auto intent=djmeta::inspect_file_action_intent(

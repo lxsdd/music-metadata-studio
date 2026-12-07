@@ -2599,6 +2599,16 @@ for marker in ("void observe(", "void record(", "STALE_REINSPECT",
                "next_attention(", "export_tsv(", "NOT_QUALIFIED"):
     if marker not in cue_queue:
         raise SystemExit("STATIC CUE INSPECTION QUEUE FAIL: "+marker)
+# A successful literal byte preview without matching missing-target evidence
+# is still an actionable CUE blocker, not a clean RAW-only queue entry.
+for marker in ("cue_literal_reference_ready(r.raw_reference_code)",
+               'r.raw_target_code=="CUE_RAW_TARGET_ALL_MISSING_STABLE"',
+               "std::string_view literal_finding(",
+               "literal_reference_blocked", "literal_targets_unchecked"):
+    if marker not in cue_queue:
+        raise SystemExit("STATIC CUE LITERAL ATTENTION FAIL: "+marker)
+if "state.cue_inspections.literal_finding(row)" not in workspace_dialog:
+    raise SystemExit("STATIC NATIVE CUE LITERAL ATTENTION FAIL: missing row reason")
 for marker in ("state.cue_inspections.observe(", "state.cue_inspections.record(",
                "cue_ledger=state.cue_inspections.export_tsv(",
                "IDC_BATCH_NEXT_CUE", "revalidate_workspace(*state,true);"):

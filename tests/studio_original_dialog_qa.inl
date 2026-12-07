@@ -2105,6 +2105,26 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         target->candidate.values.front().starts_with(expected_target));
                     const auto ledger=cue_model.cue_inspections.export_tsv({1});
                     require(ledger.find(expected_target)!=std::string::npos);
+                    // The actual native cell producer and complete queue
+                    // filter must agree with the inspected destination graph.
+                    cue_model.location_queue=djmeta::BatchLocationQueue::CueAll;
+                    const bool raw_ready=expected_target=="CUE_RAW_TARGET_ALL_MISSING_STABLE";
+                    const auto counts=cue_model.cue_inspections.counts({1});
+                    require(cue_model.cue_inspections.stage(1)==(raw_ready
+                        ? djmeta::CueQueueStage::RawOnly : djmeta::CueQueueStage::Blocked));
+                    require(counts.blocked==(raw_ready?0u:1u) &&
+                        counts.raw_only==(raw_ready?1u:0u));
+                    const auto status=cell_text(cue_model,1,3);
+                    require(status.find(raw_ready?L"RAW_ONLY_FINAL_CUE_UNQUALIFIED":L"BLOCKED")!=std::wstring::npos);
+                    const auto finding=expected_reference.empty()?expected_code:expected_target;
+                    if(!raw_ready)require(status.find(from_utf8(finding))!=std::wstring::npos);
+                    require(djmeta::filter_cue_queue_view(cue_model.cue_inspections,{1},{1,0},
+                            djmeta::BatchLocationQueue::CueAttention)==(raw_ready
+                        ? std::vector<std::size_t>{}:std::vector<std::size_t>{1}));
+                    require(cue_model.cue_inspections.next_attention({1},1)==(raw_ready?2u:1u));
+                    const auto attention=cue_model.cue_inspections.export_tsv({1},true);
+                    if(!raw_ready)require(attention.find("#2\tBLOCKED\tNOT_QUALIFIED")!=std::string::npos &&
+                        attention.find(finding)!=std::string::npos);
                     require(ledger.find(expected_code)!=std::string::npos &&
                         ledger.find("Synthetic-review.wav")==std::string::npos &&
                         ledger.find("Reviewed mix.wav")==std::string::npos &&
