@@ -1757,14 +1757,16 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     IsWindowEnabled(dialog) && GetFocus()==plan_control);
             require(read_control(dialog,IDC_BATCH_AUDIT)==L"Back to files");
             const auto plan_report=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
-            require(plan_report.find(L"PLAN REVIEW - READ-ONLY SNAPSHOT")==0 &&
-                    plan_report.find(L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos &&
-                    plan_report.find(L"Precision CUE:")!=std::wstring::npos &&
-                    plan_report.find(L"SDK filename comparison - ADVISORY ONLY")!=std::wstring::npos &&
-                    plan_report.find(L"SDK classic:")!=std::wstring::npos &&
-                    plan_report.find(L"SDK modern:")!=std::wstring::npos &&
-                    plan_report.find(L"No extension appended")!=std::wstring::npos &&
-                    plan_report.find(L"No execution or overwrite is authorized.")!=std::wstring::npos);
+            require(plan_report.find(L"PLAN REVIEW - READ-ONLY SNAPSHOT")==0);
+            for(const auto* marker:{
+                    L"Raw name postimages independently rederived: local 2, joint online 0",
+                    L"Precision CUE:",L"SDK filename comparison - ADVISORY ONLY",
+                    L"SDK classic:",L"SDK modern:",L"No extension appended",
+                    L"No execution or overwrite is authorized."}) {
+                if(plan_report.find(marker)==std::wstring::npos)
+                    throw std::runtime_error("Plan Review missing "+to_utf8(marker)+
+                        "; synthetic SDK fixture: "+to_utf8(native_sdk_filename_review(*state)).substr(0,1000));
+            }
             RECT plan_bounds{},button_bounds{},file_bounds{};
             require(GetWindowRect(plan_control,&plan_bounds)!=FALSE &&
                     GetWindowRect(plan_button,&button_bounds)!=FALSE &&
