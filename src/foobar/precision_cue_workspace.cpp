@@ -1249,6 +1249,23 @@ void show_disc_assignment_summary(Workspace& state) {
     show_text(state.dialog,render_disc_assignment_summary(state,state.reviewed_mapping));
 }
 
+// Parent review may reenter Studio and destroy this child synchronously.
+// Own the callable and validate only captured HWND identity before accessing
+// Workspace again. Normalize even non-std host exceptions for native dispatch.
+void recheck_disc_mapping_parent(Workspace& state) {
+    const HWND dialog=state.dialog;
+    const auto owner=reinterpret_cast<LONG_PTR>(&state);
+    const auto check=state.studio_review_check;
+    if(!check) throw std::invalid_argument("Studio selection is unavailable.");
+    std::wstring blocker;
+    try {blocker=check();}
+    catch(...) {throw std::invalid_argument("Studio selection could not be rechecked.");}
+    if(!IsWindow(dialog) || g_precision_workspace!=dialog ||
+       GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner)
+        throw std::invalid_argument("Studio mapping workspace changed.");
+    if(!blocker.empty()) throw std::invalid_argument(to_utf8(blocker));
+}
+
 void inspect_disc_assignment_choices(Workspace& state) {
     if(state.reviewed_preview_ready) return; // A chooser selection cannot replace a reviewed report or retire consent.
     if(state.job || !state.release || state.files.empty() ||
@@ -1261,9 +1278,7 @@ void inspect_disc_assignment_choices(Workspace& state) {
     if(disc<0 || file<0 || static_cast<std::size_t>(disc)>=state.files.size() ||
        static_cast<std::size_t>(file)>=state.files.size())
         throw std::invalid_argument("Choose one current disc and MP3 to inspect durations.");
-    if(!state.studio_review_check) throw std::invalid_argument("Studio selection is unavailable.");
-    const auto blocker=state.studio_review_check();
-    if(!blocker.empty()) throw std::invalid_argument(to_utf8(blocker));
+    recheck_disc_mapping_parent(state);
     show_disc_assignment_summary(state);
     SetDlgItemTextW(state.dialog,IDC_PRECISION_SOURCE_HINT,
         L"Captured duration choices inspected. Use Assign explicitly; mapping and edition confirmation were not changed.");
@@ -1321,9 +1336,7 @@ bool disc_mapping_redo_current(const Workspace& state) { return disc_mapping_his
 void apply_disc_mapping_history(Workspace& state,bool redo) {
     if(!disc_mapping_history_current(state,redo))
         throw std::invalid_argument("No current disc mapping history step; review the album again.");
-    if(!state.studio_review_check) throw std::invalid_argument("Studio selection is unavailable.");
-    const auto blocker=state.studio_review_check();
-    if(!blocker.empty()) throw std::invalid_argument(to_utf8(blocker));
+    recheck_disc_mapping_parent(state);
     for(const auto& file:state.files)
         if(!djmeta::precision_cue_external_detail::physical_source_unchanged(file.snapshot,
             file.physical_absolute_path,file.physical_absolute_path.parent_path(),file.basename))
@@ -1380,9 +1393,7 @@ void swap_selected_disc_assignment(Workspace& state) {
     if(!undo) throw std::invalid_argument("Disc swap has no valid current mapping preimage.");
     const auto disc=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
     const auto file=SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_GETCURSEL,0,0);
-    if(!state.studio_review_check) throw std::invalid_argument("Studio selection is unavailable.");
-    const auto blocker=state.studio_review_check();
-    if(!blocker.empty()) throw std::invalid_argument(to_utf8(blocker));
+    recheck_disc_mapping_parent(state);
     for(const auto& source:state.files)
         if(!djmeta::precision_cue_external_detail::physical_source_unchanged(source.snapshot,
             source.physical_absolute_path,source.physical_absolute_path.parent_path(),source.basename))
@@ -1491,15 +1502,7 @@ void assign_selected_disc(Workspace& state) {
     const auto previous=state.reviewed_mapping;
     const auto context=capture_disc_mapping_context(state);
     const HWND dialog=state.dialog;
-    const auto owner=reinterpret_cast<LONG_PTR>(&state);
-    const auto check=state.studio_review_check; // own callback across its reentrant invocation
-    if(!check) throw std::invalid_argument("Studio selection is unavailable.");
-    std::wstring blocker;
-    try {blocker=check();}
-    catch(...) {throw std::invalid_argument("Studio selection could not be rechecked.");}
-    if(!IsWindow(dialog) || g_precision_workspace!=dialog || GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner)
-        throw std::invalid_argument("Studio mapping workspace changed.");
-    if(!blocker.empty()) throw std::invalid_argument(to_utf8(blocker));
+    recheck_disc_mapping_parent(state);
     for(const auto& source:context.sources)
         if(!djmeta::precision_cue_external_detail::physical_source_unchanged(source.snapshot,
             source.path,source.path.parent_path(),source.basename))

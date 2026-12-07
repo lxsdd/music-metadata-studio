@@ -1713,15 +1713,47 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
     // Reentrant parent review may synchronously destroy the real child and
     // its Workspace. Each read-only consumer must own the callable until it
     // returns and refuse the retired frame before touching any more state.
-    for(const int consumer:{0,1,2,3}) {
+    for(const int consumer:{0,1,2,3,4,5,6,7,8}) {
+      for(const bool throw_callback:{false,true}) {
+        if(consumer<4 && throw_callback) continue;
         auto retiring=std::make_unique<Workspace>();
         auto* retiring_state=retiring.get();
         const HWND retiring_dialog=create_precision_dialog(studio,std::move(retiring));
+        if(consumer>=4) {
+            // Only synthetic mapping inputs: the parent gate must reject
+            // before any physical source probe or mapping commit is reached.
+            for(const auto* name:{"Synthetic-a.mp3","Synthetic-b.mp3"}) {
+                LocalFile file{}; file.basename=name; file.duration_ms=60000;
+                retiring_state->files.push_back(std::move(file));
+            }
+            djmeta::PrecisionCueRelease release{};
+            release.provider="apple"; release.provider_release_id="synthetic-lifetime";
+            release.album_title="Synthetic mapping lifetime";
+            release.album_performer="Synthetic artist";
+            release.tracks={{1,1,"First",release.album_performer,60000},
+                            {2,1,"Second",release.album_performer,60000}};
+            retiring_state->release=release;
+            initialize_disc_controls(*retiring_state);
+            retiring_state->reviewed_mapping={0,1};
+            auto history=capture_disc_mapping_context(*retiring_state);
+            history.previous={1,0}; history.applied={0,1};
+            if(consumer==5) retiring_state->mapping_undo=history;
+            if(consumer==6) {
+                retiring_state->reviewed_mapping=history.previous;
+                retiring_state->mapping_redo=history;
+            }
+            if(consumer==8) retiring_state->reviewed_mapping={2,2};
+            SendDlgItemMessageW(retiring_dialog,IDC_PRECISION_DISC_PICKER,CB_SETCURSEL,0,0);
+            SendDlgItemMessageW(retiring_dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,
+                consumer==7?1:0,0);
+        }
+        const auto initial_mapping=retiring_state->reviewed_mapping;
         bool called=false,callback_survived=false;
         auto lifetime=std::make_shared<int>(42);
         const std::weak_ptr<int> observed=lifetime;
         retiring_state->studio_review_check=[&,lifetime,retiring_dialog]() -> std::wstring {
             called=true;
+            if(throw_callback) throw 42; // must not escape native WM_COMMAND
             DestroyWindow(retiring_dialog); // actual WM_NCDESTROY deletes Workspace
             callback_survived=!observed.expired();
             return {};
@@ -1738,18 +1770,42 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             } else if(consumer==2) {
                 require(studio_precision_cue_audit_summary(studio)==
                     L"Precision CUE: blocked or not confirmed; inspect the Precision CUE tab.");
-            } else {
+            } else if(consumer==3) {
                 native_copy_audit_text_to_clipboard(studio,L"Synthetic retired CUE marker");
                 SendMessageW(retiring_dialog,WM_COMMAND,
                     MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
                 require(precision_qa_clipboard_text(studio)==L"Synthetic retired CUE marker");
+            } else {
+                const int command=consumer==4?IDC_PRECISION_MP3_PICKER:
+                    consumer==5?kPrecisionMappingUndoCommand:
+                    consumer==6?kPrecisionMappingRedoCommand:
+                    consumer==7?kPrecisionMappingSwapCommand:IDC_PRECISION_ASSIGN_DISC;
+                const int notification_code=consumer==4?CBN_SELCHANGE:
+                    consumer==8?BN_CLICKED:0;
+                SendMessageW(retiring_dialog,WM_COMMAND,
+                    MAKEWPARAM(command,notification_code),0);
             }
-            require(called && callback_survived && observed.expired());
+            if(throw_callback) {
+                require(called && IsWindow(retiring_dialog) &&
+                    retiring_state->reviewed_mapping==initial_mapping &&
+                    !retiring_state->reviewed_preview_ready && !observed.expired());
+                wchar_t hint[512]{};
+                GetDlgItemTextW(retiring_dialog,IDC_PRECISION_SOURCE_HINT,hint,512);
+                // Assign reports its bounded error in the original report control.
+                if(consumer==8)
+                    GetDlgItemTextW(retiring_dialog,IDC_PRECISION_PREVIEW_TEXT,hint,512);
+                require(std::wstring(hint).find(L"Studio selection could not be rechecked.")!=std::wstring::npos);
+                DestroyWindow(retiring_dialog);
+            } else {
+                require(called && callback_survived);
+            }
+            require(observed.expired());
             require(!IsWindow(retiring_dialog) && g_precision_workspace==nullptr &&
                     IsWindow(studio) && IsWindowEnabled(studio));
         } catch(...) {
             if(IsWindow(retiring_dialog)) DestroyWindow(retiring_dialog);
             throw;
         }
+      }
     }
 }
