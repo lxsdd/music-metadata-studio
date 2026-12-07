@@ -892,6 +892,37 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
             inspect_choice(); require(read_choice_report()==inspected_choices);
             SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,1,0);
+            {
+                // The original Assign command must use the same fresh parent
+                // and captured physical context as other mapping commits.
+                const auto before=state->reviewed_mapping;
+                const auto notices=preview_notices;
+                const auto parent_check=state->studio_review_check;
+                const auto assign_blocked=[&] {
+                    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+                    require(state->reviewed_mapping==before && !state->mapping_undo && !state->mapping_redo &&
+                            state->reviewed_cues.empty() && !state->reviewed_preview_ready && preview_notices==notices);
+                };
+                state->job=std::make_shared<LookupJob>(); assign_blocked(); state->job.reset();
+                require(SendMessageW(discs,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Stale extra disc"))==2);
+                assign_blocked(); SendMessageW(discs,CB_DELETESTRING,2,0);
+                state->studio_review_check={}; assign_blocked();
+                state->studio_review_check=[] {return std::wstring(L"BLOCKED: Synthetic stale parent");}; assign_blocked();
+                state->studio_review_check=[]() -> std::wstring {throw 42;}; assign_blocked();
+                state->studio_review_check=[&] {++state->release->tracks[0].duration_ms; return std::wstring{};};
+                assign_blocked(); --state->release->tracks[0].duration_ms;
+                state->studio_review_check=[&] {
+                    SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+                    return std::wstring{};
+                };
+                assign_blocked(); SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,1,0);
+                state->studio_review_check=[&] {state->job=std::make_shared<LookupJob>(); return std::wstring{};};
+                assign_blocked(); state->job.reset();
+                state->studio_review_check=parent_check;
+                const auto path=state->files[1].physical_absolute_path;
+                state->files[1].physical_absolute_path+=L".unavailable";
+                assign_blocked(); state->files[1].physical_absolute_path=path;
+            }
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
             choose_disc(1);
             SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
