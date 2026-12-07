@@ -26,6 +26,7 @@ struct CueQueueReceipt {
     bool qualified_graph=false,raw_only=false,original_kept=false;
     std::vector<CueQueueFileReceipt> references;
     std::string sidecar_code;
+    std::string raw_reference_code="CUE_RAW_REFERENCE_NOT_PREVIEWED";
 };
 enum class CueQueueStage { Missing, Stale, Blocked, RawOnly, OriginalKept };
 inline const char* cue_queue_label(CueQueueStage s) {
@@ -40,7 +41,24 @@ inline const char* cue_queue_label(CueQueueStage s) {
 }
 struct CueQueueCounts {
     std::size_t total=0,missing=0,stale=0,blocked=0,raw_only=0,kept=0;
+    std::size_t literal_changed=0,literal_noop=0;
 };
+// Exactly the fixed producer vocabulary. Never export arbitrary user text.
+inline bool valid_cue_raw_reference_code(std::string_view code) noexcept {
+    return code=="CUE_RAW_REFERENCE_NOT_PREVIEWED" ||
+        code=="CUE_RAW_REFERENCE_GRAPH_UNQUALIFIED" ||
+        code=="CUE_RAW_REFERENCE_CARRIER_MISMATCH" ||
+        code=="CUE_RAW_REFERENCE_EXPLICIT_EXTENSION_REQUIRED" ||
+        code=="CUE_RAW_REFERENCE_SOURCE_SYNTAX_UNQUALIFIED" ||
+        code=="CUE_RAW_REFERENCE_AUDIO_ACTION_NOT_EXPLICIT" ||
+        code=="CUE_RAW_REFERENCE_AUDIO_ROUTE_UNQUALIFIED" ||
+        code=="CUE_RAW_REFERENCE_LITERAL_COLLISION" ||
+        code=="CUE_RAW_REFERENCE_PARENT_UNQUALIFIED" ||
+        code=="CUE_RAW_REFERENCE_BYTE_PREVIEW_UNQUALIFIED" ||
+        code=="CUE_RAW_REFERENCE_BYTES_CHANGED" ||
+        code=="CUE_RAW_REFERENCE_EXACT_NOOP";
+}
+
 struct CueInspectionQueue {
     std::vector<CueQueuePlanRow> plan;
     std::map<std::size_t,CueQueueReceipt> receipts;
@@ -53,7 +71,8 @@ struct CueInspectionQueue {
         plan=next;++epoch; // all old receipts visibly STALE
     }
     void record(std::size_t id,const CueRawRouteImpact& graph,
-                const CueSidecarRawImpact& sidecar) {
+                const CueSidecarRawImpact& sidecar,
+                std::string_view raw_reference_code="CUE_RAW_REFERENCE_NOT_PREVIEWED") {
         if(id>=plan.size() || graph.references.size()>128)
             throw std::invalid_argument("CUE_QUEUE_RECEIPT_INVALID");
         const auto safe_code=[](std::string_view code) {
@@ -63,6 +82,12 @@ struct CueInspectionQueue {
                      (ch>='0'&&ch<='9') || ch=='_')) return false;
             return true;
         };
+        if(!valid_cue_raw_reference_code(raw_reference_code) ||
+           ((raw_reference_code=="CUE_RAW_REFERENCE_BYTES_CHANGED" ||
+             raw_reference_code=="CUE_RAW_REFERENCE_EXACT_NOOP") &&
+            (!sidecar.raw_only_candidate || !graph.source_graph_qualified ||
+             graph.references.empty() || graph.unselected || graph.selected_blocked)))
+            throw std::invalid_argument("CUE_QUEUE_UNSAFE_RAW_REFERENCE_CODE");
         if(!safe_code(sidecar.code))
             throw std::invalid_argument("CUE_QUEUE_UNSAFE_SIDECAR_CODE");
         CueQueueReceipt receipt;
@@ -75,6 +100,7 @@ struct CueInspectionQueue {
         receipt.original_kept=
             sidecar.code=="CUE_SIDECAR_AND_ORIGINAL_FILE_LINKS_UNCHANGED";
         receipt.sidecar_code=sidecar.code;
+        receipt.raw_reference_code=raw_reference_code;
         receipt.references.reserve(graph.references.size());
         // Validate the entire FILE graph before replacing an earlier receipt.
         for(std::size_t i=0;i<graph.references.size();++i) {
@@ -117,7 +143,15 @@ struct CueInspectionQueue {
             case CueQueueStage::Missing:++c.missing;break;
             case CueQueueStage::Stale:++c.stale;break;
             case CueQueueStage::Blocked:++c.blocked;break;
-            case CueQueueStage::RawOnly:++c.raw_only;break;
+            case CueQueueStage::RawOnly: {
+                ++c.raw_only;
+                const auto& code=receipts.at(id).raw_reference_code;
+                if(!valid_cue_raw_reference_code(code))
+                    throw std::invalid_argument("CUE_QUEUE_UNSAFE_RAW_REFERENCE_CODE");
+                if(code=="CUE_RAW_REFERENCE_BYTES_CHANGED") ++c.literal_changed;
+                if(code=="CUE_RAW_REFERENCE_EXACT_NOOP") ++c.literal_noop;
+                break;
+            }
             case CueQueueStage::OriginalKept:++c.kept;break;
             }
         }
@@ -180,6 +214,10 @@ struct CueInspectionQueue {
                 }
                 out+="Sidecar finding\t"+receipt.sidecar_code+
                     "\tFinal CUE references\tNOT_QUALIFIED\r\n";
+                if(!valid_cue_raw_reference_code(receipt.raw_reference_code))
+                    throw std::invalid_argument("CUE_QUEUE_UNSAFE_RAW_REFERENCE_CODE");
+                out+="Literal reference preview\t"+receipt.raw_reference_code+
+                    "\tFINAL_HOST_TARGET_NOT_QUALIFIED\r\n";
             }
             if(out.size()>8u*1024u*1024u)
                 throw std::invalid_argument("CUE_QUEUE_EXPORT_TOO_LARGE");

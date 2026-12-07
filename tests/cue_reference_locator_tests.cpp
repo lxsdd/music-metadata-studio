@@ -293,6 +293,85 @@ int main() {
     require(carrier.code=="CUE_SIDECAR_ACTION_INVALID",
             "invalid sidecar action is explicitly blocked");
 
+    // Byte-level literal FILE what-if, not final host path resolution.
+    const std::string source_cue="\xEF\xBB\xBF"
+        "REM COMMENT \"Preserve Ä exactly\"\r\n"
+        "FILE \"Old one.wav\" WAVE\r\n"
+        "  TRACK 01 AUDIO\r\n    INDEX 01 00:00:00\r\n"
+        "FILE old2.wav WAVE\r\n"
+        "  TRACK 02 AUDIO\r\n    PREGAP 00:02:00\r\n    INDEX 01 00:00:00\r\n";
+    const std::string expected_cue="\xEF\xBB\xBF"
+        "REM COMMENT \"Preserve Ä exactly\"\r\n"
+        "FILE \"CD1\\01.wav\" WAVE\r\n"
+        "  TRACK 01 AUDIO\r\n    INDEX 01 00:00:00\r\n"
+        "FILE CD2\\02.wav WAVE\r\n"
+        "  TRACK 02 AUDIO\r\n    PREGAP 00:02:00\r\n    INDEX 01 00:00:00\r\n";
+    std::vector<bool> explicit_audio(5,false);
+    explicit_audio[1]=explicit_audio[4]=true;
+    const auto literal_preview=[&](const std::vector<CueRawRouteTrack>& audio,
+                                   FileAction action,const std::vector<bool>& staged,
+                                   std::string_view root,std::string_view name,
+                                   std::string_view text) {
+        const auto graph=inspect_cue_raw_route_impact(complete_files,complete,audio);
+        const auto side=inspect_cue_sidecar_raw_action(
+            graph,action,true,true,false,false,root,name);
+        return preview_raw_cue_references(text,graph,side,audio,staged,action,root,name);
+    };
+    const auto literal=literal_preview(all_moves,FileAction::Move,explicit_audio,
+        "Z:\\Library","Album.cue",source_cue);
+    require(literal.code=="CUE_RAW_REFERENCE_BYTES_CHANGED" &&
+            literal.rewrite.eligible && literal.rewrite.changed &&
+            literal.references.size()==2 &&
+            literal.rewrite.proposed_bytes==expected_cue,
+            "literal two-FILE move preserves BOM, REM, PREGAP, INDEX and line endings");
+    const auto literal_copy=literal_preview(all_copies,FileAction::Copy,explicit_audio,
+        "Z:\\Library","Album.cue",source_cue);
+    require(literal_copy.rewrite.eligible &&
+            literal_copy.rewrite.proposed_bytes==expected_cue,
+            "copy prepares hypothetical sidecar links without modifying source");
+    const auto literal_noop=literal_preview(all_moves,FileAction::Move,explicit_audio,
+        "Z:\\Library","Album.cue",expected_cue);
+    require(literal_noop.code=="CUE_RAW_REFERENCE_EXACT_NOOP" &&
+            literal_noop.rewrite.eligible && !literal_noop.rewrite.changed &&
+            literal_noop.rewrite.proposed_bytes==expected_cue,
+            "identical FILE references leave every byte unchanged");
+    auto unstaged=explicit_audio; unstaged[4]=false;
+    const auto no_intent=literal_preview(all_moves,FileAction::Move,unstaged,
+        "Z:\\Library","Album.cue",source_cue);
+    require(no_intent.code=="CUE_RAW_REFERENCE_AUDIO_ACTION_NOT_EXPLICIT" &&
+            !no_intent.rewrite.eligible && no_intent.references.empty(),
+            "a default audio Move is not an explicit sidecar plan");
+    auto alternate=all_moves;
+    alternate[4].raw_relative_path="CD1/01";
+    require(literal_preview(alternate,FileAction::Move,explicit_audio,
+        "Z:\\Library","Album.cue",source_cue).code==
+        "CUE_RAW_REFERENCE_EXPLICIT_EXTENSION_REQUIRED","never guess extension");
+    alternate=all_moves;
+    alternate[4].destination_root="Z:\\Other";
+    require(!literal_preview(alternate,FileAction::Move,explicit_audio,
+        "Z:\\Library","Album.cue",source_cue).rewrite.eligible,"different literal roots refused");
+    require(literal_preview(all_moves,FileAction::Move,explicit_audio,
+        "Z:\\Library","CD1/Album.cue",source_cue).code==
+        "CUE_RAW_REFERENCE_PARENT_UNQUALIFIED","no invented parent traversal");
+    alternate=all_moves;
+    alternate[1].raw_relative_path="cd1\\01.WAV";
+    const auto same_name=literal_preview(alternate,FileAction::Move,explicit_audio,
+        "Z:\\Library","Album.cue",source_cue);
+    require(same_name.code=="CUE_RAW_REFERENCE_LITERAL_COLLISION" &&
+            !same_name.rewrite.eligible,"case/separator collisions refuse whole postimage");
+    alternate=all_moves;
+    alternate[1].raw_relative_path="CD2/Äther Mix.wav";
+    const auto unicode=literal_preview(alternate,FileAction::Move,explicit_audio,
+        "Z:\\Library","Album.cue",source_cue);
+    require(unicode.rewrite.eligible &&
+            unicode.rewrite.proposed_bytes.find("FILE \"CD2\\Äther Mix.wav\" WAVE")!=std::string::npos,
+            "UTF-8 nested names and required quoting");
+    require(!literal_preview(mixed_moves,FileAction::Move,explicit_audio,
+        "Z:\\Library","Album.cue",source_cue).rewrite.eligible,"mixed graph remains blocked");
+    require(!literal_preview(all_moves,FileAction::Move,explicit_audio,
+        "Z:\\Library","Album.cue","FILE \"only.wav\" WAVE\n").rewrite.eligible,
+        "complete graph and exact FILE count required");
+
     // Native candidate source_id encodes stable captured physical row IDs
     // only. File locations sorting/filtering cannot rebind an activated row.
     const auto nav_id=cue_file_navigation_id(0,4);
@@ -338,7 +417,16 @@ int main() {
     auto moved=inspect_cue_sidecar_raw_action(
         all_move_impact,FileAction::Move,true,true,false,false,
         "Z:\\Library","Album.cue");
-    queue.record(8,all_move_impact,moved);
+    queue.record(8,all_move_impact,moved,literal.code);
+    require(queue.counts(cues).literal_changed==1 &&
+            queue.export_tsv(cues).find("CUE_RAW_REFERENCE_BYTES_CHANGED")!=std::string::npos &&
+            queue.export_tsv(cues).find("CD1")==std::string::npos,
+            "literal preview receipt records only fixed path-free status");
+    try {
+        queue.record(8,all_move_impact,moved,"CUE_RAW_REFERENCE_PRIVATE");
+        require(false,"unknown reference receipt code");
+    } catch(const std::invalid_argument&) {}
+    require(queue.counts(cues).literal_changed==1,"rejected code preserves prior receipt");
     require(queue.stage(8)==CueQueueStage::RawOnly,
             "CUE FILE move is only RAW, not final FileOps");
     auto kept=inspect_cue_sidecar_raw_action(
@@ -415,6 +503,7 @@ int main() {
     snapshot[11].raw_filename="different-hidden.flac";
     queue.observe(snapshot);
     require(queue.epoch!=epoch && queue.counts(cues).stale==2 &&
+            queue.counts(cues).literal_changed==0 &&
             queue.stage(8)==CueQueueStage::Stale,
             "changing hidden source invalidates ALL prior CUE inspections");
     require(related_inspected_cue_carriers(queue,cues,4).empty(),

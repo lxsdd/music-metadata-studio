@@ -264,6 +264,10 @@ struct PreviewState {
     fb2k::CCoreDarkModeHooks dark;
     bool precision_page_visible = false;
     std::vector<HWND> precision_hidden_controls;
+    // Explicit, session-only review surface in the existing File plan tab.
+    bool plan_review_visible=false;
+    HWND plan_review=nullptr;
+    std::vector<HWND> plan_review_hidden_controls;
     HWND list = nullptr;
     HWND metadata_list = nullptr;
     HWND metadata_track_list = nullptr;
@@ -404,8 +408,26 @@ HWND g_workspace = nullptr;
 std::uint64_t g_workspace_generation = 0;
 PreviewState* g_pending_state = nullptr;
 
+// Retire the captured review before any model or page transition. Never
+// cache this receipt as a plan/approval, or carry it over a Refresh.
+void hide_plan_review(PreviewState& state) {
+    if(!state.plan_review_visible) return;
+    state.plan_review_visible=false;
+    auto controls=std::move(state.plan_review_hidden_controls);
+    state.plan_review_hidden_controls.clear();
+    if(IsWindow(state.plan_review)) {
+        ShowWindow(state.plan_review,SW_HIDE);
+        SetWindowTextW(state.plan_review,L"");
+    }
+    for(const HWND control:controls)
+        if(IsWindow(control)) ShowWindow(control,SW_SHOW);
+    if(IsWindow(state.dialog))
+        SetDlgItemTextW(state.dialog,IDC_BATCH_AUDIT,L"Audit batch");
+}
+
 // Edited search context cancels pending results without ever joining on UI.
 void invalidate_online_request(PreviewState& state) {
+    hide_plan_review(state);
     state.online_context_version.invalidate();
     state.cue_postimage_snapshot.reset();
     state.cue_value_preview.reset();
@@ -936,6 +958,7 @@ std::vector<djmeta::CueQueuePlanRow> current_cue_plan_rows(
 }
 
 void update_table(PreviewState& state) {
+    hide_plan_review(state);
     // Invalidate the display cache before owner-data notifications remap rows.
     state.file_preview_gate_ready=false;
     state.file_preview_visible_scope_valid=false;
@@ -1068,7 +1091,9 @@ std::wstring cue_inspection_summary(const PreviewState& state) {
         L", blocked "+std::to_wstring(s.blocked)+
         L", RAW-only "+std::to_wstring(s.raw_only)+
         L", original kept "+std::to_wstring(s.kept)+
-        L". No final FILE links qualified.";
+        L". Literal FILE previews (previous inspection; RAW ONLY): "+
+        std::to_wstring(s.literal_changed)+L" changed, "+
+        std::to_wstring(s.literal_noop)+L" exact no-op. No final FILE links qualified.";
 }
 
 // Independently bind the exact local staging and its cached raw name to
@@ -1335,10 +1360,59 @@ std::wstring workflow_audit_summary(
     return report;
 }
 
-void show_workflow_audit(HWND dialog,const PreviewState& state) {
+void show_workflow_audit(HWND dialog,PreviewState& state) {
+    if(state.plan_review_visible) {
+        hide_plan_review(state);
+        SetFocus(state.list);
+        return;
+    }
+    if(dialog!=state.dialog || !IsWindow(state.plan_review) || state.stale ||
+       state.refreshing || !state.tabs || TabCtrl_GetCurSel(state.tabs)!=2 ||
+       state.show_metadata || state.precision_page_visible)
+        throw std::invalid_argument("Plan review requires the current File plan page.");
+    // The existing full native audit is the sole source of truth. Construct
+    // and validate the report completely before replacing any visible UI.
+    const auto owner=reinterpret_cast<LONG_PTR>(&state);
+    const auto generation=state.workspace_generation;
     const auto report=workflow_audit_summary(state);
-    MessageBoxW(dialog,report.c_str(),L"Music Metadata Studio - Batch audit",
-                MB_OK|MB_ICONINFORMATION);
+    // The CUE child can revalidate its parent during the shared audit.
+    // Do not publish a report for a retired or newly stale workspace.
+    if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation ||
+       GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner) return;
+    if(state.stale || state.refreshing || TabCtrl_GetCurSel(state.tabs)!=2)
+        throw std::invalid_argument("Plan review expired during source revalidation.");
+    std::wstring text=L"PLAN REVIEW - READ-ONLY SNAPSHOT\r\n"
+        L"Review the combined metadata, file-location and Precision CUE evidence. "
+        L"No execution or overwrite is authorized. Back to files returns to your unchanged selection. "
+        L"Copy audit and Copy issues independently recheck the complete batch.\r\n\r\n";
+    for(std::size_t i=0;i<report.size();++i) {
+        if(report[i]==L'\n' && (i==0 || report[i-1]!=L'\r')) text+=L'\r';
+        text+=report[i];
+    }
+    if(text.size()>65536)
+        throw std::invalid_argument("Plan review exceeds its display bound; use Copy audit.");
+    std::vector<HWND> hidden;
+    for(HWND child=GetWindow(dialog,GW_CHILD);child;
+        child=GetWindow(child,GW_HWNDNEXT)) {
+        if(child==state.plan_review || child==state.tabs) continue;
+        const int id=GetDlgCtrlID(child);
+        if(id==IDC_BATCH_AUDIT || id==IDC_BATCH_COPY_AUDIT ||
+           id==IDC_BATCH_COPY_ISSUES || id==IDC_BATCH_REFRESH ||
+           id==IDC_BATCH_HELP || id==IDCANCEL) continue;
+        if(GetWindowLongPtrW(child,GWL_STYLE)&WS_VISIBLE) hidden.push_back(child);
+    }
+    if(!SetWindowTextW(state.plan_review,text.c_str()))
+        throw std::runtime_error("Cannot display native plan review.");
+    native_workspace_pop_tooltips(state.help_tooltips,
+        {state.metadata_track_list,state.metadata_list,state.musicbrainz_details,state.list});
+    state.plan_review_hidden_controls=std::move(hidden);
+    state.plan_review_visible=true;
+    for(const HWND child:state.plan_review_hidden_controls) ShowWindow(child,SW_HIDE);
+    SetDlgItemTextW(dialog,IDC_BATCH_AUDIT,L"Back to files");
+    ShowWindow(state.plan_review,SW_SHOW);
+    SendMessageW(state.plan_review,EM_SETSEL,0,0);
+    SendMessageW(state.plan_review,EM_SCROLLCARET,0,0);
+    SetFocus(state.plan_review);
 }
 
 std::string status_text(const djmeta::BatchPreviewRow& row) {
@@ -3182,6 +3256,7 @@ std::size_t record_preview_history(PreviewState& state,PreviewHistoryKind kind,
                             std::size_t sources,std::size_t items,unsigned scope,
                             std::size_t source_index=static_cast<std::size_t>(-1)) {
     if(!state.preview_history.append(kind,sources,items,scope,source_index)) return 0;
+    hide_plan_review(state);
     const auto sequence=state.preview_history.events().back().sequence;
     if(state.tabs && TabCtrl_GetCurSel(state.tabs)==3) refresh_preview_history_list(state);
     return sequence;
@@ -3238,6 +3313,7 @@ void layout_precision_page(PreviewState& state) {
 bool show_precision_page(PreviewState& state) {
     const HWND pane=studio_precision_cue_view(state.dialog);
     if (!pane || state.stale || state.refreshing) return false;
+    hide_plan_review(state);
     if (!state.precision_page_visible) {
         state.precision_hidden_controls.clear();
         for (HWND child=GetWindow(state.dialog,GW_CHILD);child;
@@ -3259,6 +3335,7 @@ bool show_precision_page(PreviewState& state) {
 
 void show_preview_page(HWND dialog, PreviewState& state,
                        bool metadata, bool candidate = false) {
+    hide_plan_review(state);
     hide_precision_page(state);
     if(state.history_list) ShowWindow(state.history_list,SW_HIDE);
     for(int id:{IDC_BATCH_HISTORY_FILTER,IDC_BATCH_HISTORY_FILTER_LABEL,
@@ -4050,16 +4127,19 @@ void capture_resize_layout(PreviewState& state) {
         const int id = GetDlgCtrlID(control);
         layout.stretch_width =
             id == IDC_BATCH_LIST || id == IDC_BATCH_HISTORY_LIST ||
+            id == IDC_BATCH_PLAN_REVIEW ||
             id == IDC_BATCH_TABS || id == IDC_BATCH_PROFILE_PICKER ||
             id == IDC_BATCH_DESTINATION || id == IDC_BATCH_PATTERN ||
             id == IDC_METADATA_MANUAL_INPUT ||
             (id == -1 && layout.original.right >
              current.initial_client_width - 24);
         layout.stretch_height = id == IDC_BATCH_LIST ||
+                                id == IDC_BATCH_PLAN_REVIEW ||
                                 id == IDC_BATCH_HISTORY_LIST ||
                                 id == IDC_METADATA_LIST ||
                                 id == IDC_METADATA_TRACK_LIST;
         layout.shift_down = id != IDC_BATCH_LIST &&
+            id != IDC_BATCH_PLAN_REVIEW &&
             id != IDC_BATCH_HISTORY_LIST && id != IDC_METADATA_LIST &&
             id != IDC_METADATA_TRACK_LIST &&
             id != IDC_BATCH_TABS &&
@@ -5091,7 +5171,8 @@ void undo_last_preview_action(HWND dialog, PreviewState& state) {
 void append_external_cue_file_reference_evidence(
     PreviewState& state, const PreviewEntry& entry,
     const djmeta::CueMetadataInventory& inventory,
-    std::vector<djmeta::online::FieldReviewRow>& rows) {
+    std::vector<djmeta::online::FieldReviewRow>& rows,
+    std::string_view raw_cue_bytes) {
     if (!is_external_cue_locator(entry.input.source_path)) return;
     const auto original = probe_host_file_readonly(entry.input.source_path);
     if (original.state != HostFileState::ExistingFile ||
@@ -5272,12 +5353,14 @@ void append_external_cue_file_reference_evidence(
     // user-visible impact assessment, not a new filename engine, and no RAW
     // spelling is ever promoted to a final foobar FileOps/CUE destination.
     std::vector<djmeta::CueRawRouteTrack> route_tracks(state.entries.size());
+    std::vector<bool> explicitly_staged(state.entries.size(),false);
     for(std::size_t i=0;i<state.entries.size();++i) {
         const auto& source=state.entries[i];
         auto& target=route_tracks[i];
         target.host_physical_key=source.observed_physical_key;
         target.source_guard=source.observed_source_guard;
         target.file_action=source.file_action;
+        explicitly_staged[i]=source.file_action_explicitly_staged;
         target.qualified_physical=source.input.physical_source_qualified &&
             source.handle->get_subsong_index()==0 &&
             !is_external_cue_locator(source.input.source_path);
@@ -5388,6 +5471,49 @@ void append_external_cue_file_reference_evidence(
     sidecar_row.state=djmeta::online::FieldReviewState::Blocked;
     sidecar_row.reason="cue_carrier_action_not_final_approval";
     rows.push_back(std::move(sidecar_row));
+    // Propose literal relative FILE spellings only for the already inspected
+    // complete graph. This is a byte-level what-if, not final FileOps.
+    auto literal=djmeta::CueRawReferencePreview{};
+    if(inventory.status==djmeta::CueSyntaxStatus::Parsed)
+        literal=djmeta::preview_raw_cue_references(
+            raw_cue_bytes,impact,sidecar,route_tracks,explicitly_staged,
+            entry.file_action,entry.input.destination_root,entry.input.raw_relative_path);
+    else literal.code="CUE_RAW_REFERENCE_SOURCE_SYNTAX_UNQUALIFIED";
+    // Re-read the exact carrier bytes before displaying any postimage or
+    // replacing its path-free receipt. No new file or writer is opened.
+    if(read_cue_raw_on_demand(entry.handle,entry.input.source_path).raw_text!=raw_cue_bytes)
+        throw std::runtime_error("External CUE bytes changed during literal reference preview.");
+    for(const auto& reference:literal.references) {
+        if(rows.size()>=10000)
+            throw std::invalid_argument("CUE literal reference display limit reached.");
+        djmeta::online::FieldReviewRow row;
+        row.field="FILE #"+std::to_string(reference.reference_index+1)+" / Literal reference preview";
+        row.original_values={reference.expected_filename};
+        row.candidate.field="Hypothetical relative FILE (RAW ONLY)";
+        row.candidate.provider="Local CUE byte preview (read-only)";
+        row.candidate.scope=djmeta::online::EvidenceScope::Edition;
+        row.candidate.source_id="cue-literal-reference:"+std::to_string(reference.reference_index+1);
+        row.candidate.values={reference.proposed_filename};
+        row.state=djmeta::online::FieldReviewState::Blocked;
+        row.reason="cue_literal_reference_not_final_approval";
+        rows.push_back(std::move(row));
+    }
+    if(rows.size()>=10000)
+        throw std::invalid_argument("CUE literal reference summary display limit reached.");
+    djmeta::online::FieldReviewRow literal_summary;
+    literal_summary.field="CUE / Literal FILE postimage";
+    literal_summary.candidate.field="Read-only byte preview; final host targets unqualified";
+    literal_summary.candidate.provider="Local CUE byte preview (read-only)";
+    literal_summary.candidate.scope=djmeta::online::EvidenceScope::Edition;
+    literal_summary.candidate.source_id="cue-literal-reference-summary";
+    literal_summary.candidate.values={literal.code+
+        (literal.rewrite.eligible
+            ? "; all FILE references covered; other CUE bytes preserved."
+            : "; no hypothetical FILE postimage produced.")+
+        std::string(" Final foobar FileOps targets and execution remain unqualified.")};
+    literal_summary.state=djmeta::online::FieldReviewState::Blocked;
+    literal_summary.reason="cue_literal_reference_not_final_approval";
+    rows.push_back(std::move(literal_summary));
     if(rows.size()>=10000)
         throw std::invalid_argument("CUE physical audit display limit reached.");
     djmeta::online::FieldReviewRow coverage;
@@ -5408,7 +5534,7 @@ void append_external_cue_file_reference_evidence(
     // Failed or truncated CUE inventory must never be recorded as inspected.
     state.cue_inspections.observe(current_cue_plan_rows(
         state,current_batch_route_inputs(state)));
-    state.cue_inspections.record(state.selected_track_index,impact,sidecar);
+    state.cue_inspections.record(state.selected_track_index,impact,sidecar,literal.code);
 }
 
 // Always independently derive the literal joint target from the current
@@ -5820,6 +5946,7 @@ std::vector<PreviewEntry> capture_preview(
 void mark_stale_workspace(PreviewState& state) {
     if (state.stale) return;
     state.stale = true;
+    hide_plan_review(state);
     hide_precision_page(state);
     if (TabCtrl_GetCurSel(state.tabs)==4) {
         TabCtrl_SetCurSel(state.tabs,0);
@@ -5951,6 +6078,7 @@ void refresh_workspace_snapshot(PreviewState& state) {
     // inspect only captured scalars and live HWND identity before touching it.
     if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation ||
        GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner) return;
+    hide_plan_review(state);
     hide_precision_page(state);
     if (TabCtrl_GetCurSel(state.tabs)==4) TabCtrl_SetCurSel(state.tabs,0);
     close_studio_precision_cue_generator(state.dialog);
@@ -6152,7 +6280,7 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_BATCH_APPLY_ALL,L"Preview every captured source, including hidden File queue rows; no writes."},
         {IDC_BATCH_REFRESH,L"Reload the original selection after a confirmation. Discards pending decisions, search hits and routing previews. Does not import a different selection."},
         {IDC_BATCH_HELP,L"Open the three-stage walkthrough and explain what each tab can and cannot do."},
-        {IDC_BATCH_AUDIT,L"Recheck every selected source, then show local explicit/no-op/pending decisions and raw FileOps blockers. Read-only; no approval."},
+        {IDC_BATCH_AUDIT,L"Recheck the whole batch and show the scrollable read-only metadata, File plan and CUE review in Studio. Back to files restores the existing selection. No approval."},
         {IDC_BATCH_NEXT_ISSUE,L"Navigate to pending REVIEW/CONFIDENT/SAFE proposals and raw route blockers; never searches, approves or writes."},
         {IDC_BATCH_COPY_AUDIT,L"Recheck every captured physical source and copy all source-order audit rows, including 54k+ libraries. No paths, tags, tokens or write approval."},
         {IDC_BATCH_COPY_ISSUES,L"Recheck the WHOLE batch, then copy only source rows needing attention: staged changes, pending decisions, raw conflicts or unqualified FileOps/CUE. Hidden rows are still validated. No writes."},
@@ -8436,6 +8564,11 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         try {
         state->dark.AddDialogWithControls(dialog);
         state->list = GetDlgItem(dialog, IDC_BATCH_LIST);
+        state->plan_review = GetDlgItem(dialog, IDC_BATCH_PLAN_REVIEW);
+        if(!state->plan_review ||
+           !(GetWindowLongPtrW(state->plan_review,GWL_STYLE)&ES_READONLY))
+            throw std::runtime_error("Required read-only plan review missing.");
+        ShowWindow(state->plan_review,SW_HIDE);
         state->history_list = GetDlgItem(dialog, IDC_BATCH_HISTORY_LIST);
         state->metadata_list = GetDlgItem(dialog, IDC_METADATA_LIST);
         state->musicbrainz_details = GetDlgItem(dialog, IDC_METADATA_MB_DETAILS);
@@ -8780,6 +8913,9 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         return TRUE;
     }
     if (message == WM_ACTIVATE && LOWORD(wp)!=WA_INACTIVE) {
+        // Do not present an old receipt as live after another application
+        // or foobar window had a chance to change the underlying files.
+        hide_plan_review(*state);
         revalidate_workspace(*state);
         return FALSE;
     }
@@ -10169,6 +10305,20 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
 
     if (message != WM_COMMAND) return FALSE;
     const int id = LOWORD(wp);
+    // Programmatic edit notifications from the read-only receipt are inert.
+    if(id==IDC_BATCH_PLAN_REVIEW) return TRUE;
+    if(state->plan_review_visible) {
+        // Back is navigation only and does not repeat the expensive audit.
+        if(id==IDC_BATCH_AUDIT && HIWORD(wp)==BN_CLICKED) {
+            hide_plan_review(*state);
+            SetFocus(state->list);
+            return TRUE;
+        }
+        // Copy commands always run the fresh existing whole-batch audit.
+        // Any other command retires the captured receipt before dispatch.
+        if(id!=IDC_BATCH_COPY_AUDIT && id!=IDC_BATCH_COPY_ISSUES)
+            hide_plan_review(*state);
+    }
     const auto native_command = native_preview_command(message, wp);
     try {
         if(native_dispatch_online_query_edit(message,wp,
@@ -10991,7 +11141,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
             // Shared source-only inventory for Inspect CUE and Discogs.
             auto fields=djmeta::online::cue_original_inventory_rows(inventory);
-            append_external_cue_file_reference_evidence(*state,entry,inventory,fields);
+            append_external_cue_file_reference_evidence(*state,entry,inventory,fields,raw.raw_text);
             state->candidate_rows = std::move(fields);
             state->candidate_source_index = state->selected_track_index;
             state->cue_inspection_mode = true;
@@ -11866,6 +12016,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             return TRUE;
         }
     } catch (const std::exception& error) {
+        // A modal command may have retired the workspace during dispatch.
+        if(IsWindow(dialog) && g_workspace==dialog &&
+           GetWindowLongPtrW(dialog,GWLP_USERDATA)==reinterpret_cast<LONG_PTR>(state))
+            hide_plan_review(*state);
         const std::wstring message_text = from_utf8(error.what());
         MessageBoxW(dialog, message_text.c_str(), L"Batch Preview",
                     MB_OK | MB_ICONWARNING);
