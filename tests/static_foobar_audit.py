@@ -2280,10 +2280,31 @@ for marker in (
     "raw_cue_bytes,impact,sidecar,route_tracks,explicitly_staged,",
     "read_cue_raw_on_demand(entry.handle,entry.input.source_path).raw_text!=raw_cue_bytes",
     "cue_literal_reference_not_final_approval",
-    "state.cue_inspections.record(state.selected_track_index,impact,sidecar,literal.code)",
+    "state.cue_inspections.record(state.selected_track_index,impact,sidecar,literal.code,target_code)",
+    "inspect_literal_cue_destination_graph(",
+    "cue_literal_target_not_final_approval",
 ):
     if marker not in cue_inspect_source:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: native literal CUE reference preview missing "+marker)
+# A literal CUE destination observation covers the complete graph, not
+# just the carrier or a selected FILE. It remains separate from final paths.
+cue_literal_targets=workspace_dialog.split(
+    "std::string inspect_literal_cue_destination_graph(",1)[1].split(
+    "void append_external_cue_file_reference_evidence(",1)[0]
+for marker in (
+    "probe_host_file_readonly(path)",
+    "probe_raw_destination_parent_chain_readonly(path,root)",
+    "direct.push_back(observe(sidecar.raw_candidate))",
+    "linked.push_back(observe(sibling.source_candidate))",
+    "stable_raw_target_observation(item.file,reference.file)",
+    "stable_raw_destination_parent_chain(item.parents,reference.parents)",
+    "std::all_of(direct.begin(),direct.end(),stable)",
+    "std::all_of(linked.begin(),linked.end(),stable)",
+    "CUE_RAW_TARGET_SOURCE_ALIAS",
+    "CUE_RAW_TARGET_ALL_MISSING_STABLE",
+):
+    if marker not in cue_literal_targets:
+        raise SystemExit("STATIC FOOBAR AUDIT FAIL: native CUE literal target graph missing "+marker)
 if "cue_physical_selection_audit.h" not in workspace_dialog:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: native CUE source bridge header missing")
 

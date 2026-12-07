@@ -417,8 +417,9 @@ int main() {
     auto moved=inspect_cue_sidecar_raw_action(
         all_move_impact,FileAction::Move,true,true,false,false,
         "Z:\\Library","Album.cue");
-    queue.record(8,all_move_impact,moved,literal.code);
-    require(queue.counts(cues).literal_changed==1 &&
+    queue.record(8,all_move_impact,moved,literal.code,"CUE_RAW_TARGET_ALL_MISSING_STABLE");
+    require(queue.counts(cues).literal_targets_missing==1 &&
+            queue.counts(cues).literal_changed==1 &&
             queue.export_tsv(cues).find("CUE_RAW_REFERENCE_BYTES_CHANGED")!=std::string::npos &&
             queue.export_tsv(cues).find("CD1")==std::string::npos,
             "literal preview receipt records only fixed path-free status");
@@ -426,7 +427,25 @@ int main() {
         queue.record(8,all_move_impact,moved,"CUE_RAW_REFERENCE_PRIVATE");
         require(false,"unknown reference receipt code");
     } catch(const std::invalid_argument&) {}
-    require(queue.counts(cues).literal_changed==1,"rejected code preserves prior receipt");
+    try {
+        queue.record(8,all_move_impact,moved,literal.code,"CUE_RAW_TARGET_PRIVATE");
+        require(false,"unknown target receipt code");
+    } catch(const std::invalid_argument&) {}
+    try {
+        queue.record(8,all_move_impact,moved,"CUE_RAW_REFERENCE_NOT_PREVIEWED",
+            "CUE_RAW_TARGET_ALL_MISSING_STABLE");
+        require(false,"no FILE postimage cannot have qualified literal targets");
+    } catch(const std::invalid_argument&) {}
+    require(queue.counts(cues).literal_targets_missing==1 &&
+            queue.counts(cues).literal_changed==1,"rejected code preserves prior receipt");
+    require(queue.export_tsv(cues).find("CUE_RAW_TARGET_ALL_MISSING_STABLE")!=std::string::npos,
+            "literal destination graph exports only fixed result");
+    queue.record(8,all_move_impact,moved,literal.code,"CUE_RAW_TARGET_EXISTS");
+    require(queue.counts(cues).literal_targets_missing==0 &&
+            queue.counts(cues).literal_targets_blocked==1 &&
+            queue.stage(8)==CueQueueStage::RawOnly,
+            "existing target remains advisory, never final permission");
+    queue.record(8,all_move_impact,moved,literal.code,"CUE_RAW_TARGET_ALL_MISSING_STABLE");
     require(queue.stage(8)==CueQueueStage::RawOnly,
             "CUE FILE move is only RAW, not final FileOps");
     auto kept=inspect_cue_sidecar_raw_action(
@@ -503,6 +522,7 @@ int main() {
     snapshot[11].raw_filename="different-hidden.flac";
     queue.observe(snapshot);
     require(queue.epoch!=epoch && queue.counts(cues).stale==2 &&
+            queue.counts(cues).literal_targets_missing==0 &&
             queue.counts(cues).literal_changed==0 &&
             queue.stage(8)==CueQueueStage::Stale,
             "changing hidden source invalidates ALL prior CUE inspections");
