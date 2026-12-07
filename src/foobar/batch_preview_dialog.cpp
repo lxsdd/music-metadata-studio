@@ -230,6 +230,10 @@ struct PreviewState {
 #endif
     bool checking_snapshot = false;
     bool refreshing = false;
+    // Display-only cache of the last full File-plan gate. Selection notifications
+    // must not rerun the whole-batch audit; dispatch always recomputes it.
+    bool file_preview_gate_ready = false;
+    bool file_preview_visible_scope_valid = false;
     int initial_client_width = 0;
     int initial_client_height = 0;
     int active_dpi = 96;
@@ -811,6 +815,38 @@ std::vector<djmeta::CueRelatedCarrier> related_cues_for_selected_file(
 NativeUnifiedPreviewDecision current_unified_preview_decision(
     const PreviewState& state,std::size_t selected_count);
 
+void update_file_preview_scope_controls(PreviewState& state) {
+    if(!state.dialog || !state.tabs || !state.list) return;
+    const bool all=state.file_preview_gate_ready && !state.show_metadata &&
+        native_route_preview_snapshot_ready(state.stale,state.refreshing,
+            TabCtrl_GetCurSel(state.tabs)) &&
+        !state.entries.empty() && state.entries.size()<=100000;
+    const int displayed=ListView_GetItemCount(state.list);
+    const bool visible=all && state.file_preview_visible_scope_valid &&
+        displayed>0 && static_cast<std::size_t>(displayed)==state.view_order.size();
+    const auto marked=static_cast<std::size_t>(ListView_GetSelectedCount(state.list));
+    EnableWindow(GetDlgItem(state.dialog,IDC_BATCH_APPLY_SELECTED),
+        visible && marked>0 && marked<=state.view_order.size() ? TRUE : FALSE);
+    EnableWindow(GetDlgItem(state.dialog,IDC_BATCH_APPLY_VISIBLE),visible ? TRUE : FALSE);
+    EnableWindow(GetDlgItem(state.dialog,IDC_BATCH_APPLY_ALL),all ? TRUE : FALSE);
+}
+
+void publish_file_preview_gate(PreviewState& state,bool allowed) {
+    state.file_preview_gate_ready=allowed;
+    state.file_preview_visible_scope_valid=false;
+    if(allowed && !state.view_order.empty()) {
+        try {
+            (void)native_route_preview_source_ids(NativeRoutePreviewScope::Visible,
+                state.entries.size(),state.view_order,{});
+            state.file_preview_visible_scope_valid=true;
+        } catch(...) {
+            // An invalid visible projection must not enable selected/visible
+            // actions. All still denotes the independently captured batch.
+        }
+    }
+    update_file_preview_scope_controls(state);
+}
+
 void update_workflow_audit_hint(PreviewState& state) {
     if(!state.dialog || state.show_metadata) return;
     // A stale synthetic or live file plan may make the raw audit throw.
@@ -818,6 +854,7 @@ void update_workflow_audit_hint(PreviewState& state) {
     // never let the diagnostic display path abort the original HWND.
     const auto gate=current_unified_preview_decision(
         state,state.entries.size());
+    publish_file_preview_gate(state,gate.preview_allowed);
     if(!gate.preview_allowed) {
         const std::wstring blocked=L"Unified review/file/CUE: "+gate.reason+
             L" No writes.";
@@ -842,9 +879,7 @@ void update_workflow_audit_hint(PreviewState& state) {
         L". Action-stage filters show BLOCKED / RAW ONLY / SKIP from the "
         L"complete action ledger; Preview all and Audit still cover hidden "
         L"rows. No writes.";
-    const auto decision=current_unified_preview_decision(
-        state,state.entries.size());
-    const auto decision_hint=L" Unified review/file/CUE: "+decision.reason;
+    const auto decision_hint=L" Unified review/file/CUE: "+gate.reason;
     const auto cue_ids=captured_cue_carriers(state);
     const auto cue_summary=state.cue_inspections.plan.size()==state.entries.size()
         ? state.cue_inspections.counts(cue_ids) : djmeta::CueQueueCounts{};
@@ -901,6 +936,10 @@ std::vector<djmeta::CueQueuePlanRow> current_cue_plan_rows(
 }
 
 void update_table(PreviewState& state) {
+    // Invalidate the display cache before owner-data notifications remap rows.
+    state.file_preview_gate_ready=false;
+    state.file_preview_visible_scope_valid=false;
+    update_file_preview_scope_controls(state);
     // Preserve underlying identities, NOT virtual screen positions, when
     // a sort or user override causes displayed rows to change order.
     std::set<std::size_t> selected_entries;
@@ -1032,6 +1071,37 @@ std::wstring cue_inspection_summary(const PreviewState& state) {
         L". No final FILE links qualified.";
 }
 
+// Independently bind the exact local staging and its cached raw name to
+// the approved physical postimage. Use the same host title formatter as
+// the original File locations producer; this does not sanitize a final path.
+void verify_local_route_postimage(
+    const PreviewEntry& entry,const file_info& original_info,
+    const djmeta::PhysicalTagPostimage& reviewed,TitleformatBatchEvaluator& formatter) {
+    if(!reviewed.eligible || reviewed.planned!=entry.staged)
+        throw std::invalid_argument("Local metadata staging differs from reviewed postimage.");
+    if(formatter.evaluate(entry.handle->get_location(),original_info,
+           reviewed.planned,entry.route_expression)!=entry.input.raw_relative_path)
+        throw std::invalid_argument("Local raw filename differs from reviewed postimage; preview again.");
+}
+
+// A detached SDK projection is a second, independent representation of the
+// approved tag values. Never alter a live file_info or call an SDK writer.
+void verify_audit_sdk_postimage(
+    const file_info& original_info,const djmeta::PhysicalTagSourceSnapshot& captured,
+    const HostFileObservation& latest,const djmeta::PhysicalTagPostimage& reviewed) {
+    file_info_impl detached;
+    const auto approvals=djmeta::physical_sdk_changed_field_approvals(
+        captured.original,reviewed.planned);
+    const auto result=djmeta::project_explicit_physical_sdk_postimage(
+        original_info,detached,captured,latest.host_physical_key,
+        latest.source_guard,approvals,reviewed,
+        [](const file_info& source) { return metadata_from_file_info(source); });
+    if(result.status!=(reviewed.changed?djmeta::PhysicalSdkPostimageStatus::Detached:
+                                        djmeta::PhysicalSdkPostimageStatus::ExactNoop) ||
+       (reviewed.changed && !file_info::g_is_info_equal(original_info,detached)))
+        throw std::invalid_argument("Detached SDK postimage differs from reviewed tags or technical information.");
+}
+
 std::wstring workflow_audit_summary(
     const PreviewState& state,
     std::optional<djmeta::WorkflowOnlineSourceCounts>* verified_online=nullptr) {
@@ -1087,6 +1157,10 @@ std::wstring workflow_audit_summary(
     std::size_t verified_local_sources=0;
     std::size_t verified_local_changes=0;
     std::size_t deferred_nonphysical_sources=0;
+    std::size_t verified_local_raw_names=0;
+    std::size_t verified_joint_raw_names=0;
+    std::size_t sdk_exact_noops=0;
+    TitleformatBatchEvaluator audit_formatter;
     for(std::size_t track=0;track<state.entries.size();++track) {
         const auto& entry=state.entries[track];
         if(!entry.input.physical_source_qualified ||
@@ -1105,8 +1179,8 @@ std::wstring workflow_audit_summary(
            latest.source_guard!=entry.observed_source_guard)
             throw std::runtime_error(
                 "Batch audit: physical source changed; refresh whole batch.");
-        const auto current=metadata_from_file_info(
-            entry.handle->get_info_ref()->info());
+        const auto info=entry.handle->get_info_ref();
+        const auto current=metadata_from_file_info(info->info());
         djmeta::UnifiedReviewBatchReprobe local;
         local.normalizer.live.captured={
             true,false,entry.observed_physical_key,
@@ -1123,6 +1197,10 @@ std::wstring workflow_audit_summary(
             throw std::invalid_argument(
                 "Batch audit: local physical source postimage unqualified: "+
                 post.rejection);
+        verify_local_route_postimage(entry,info->info(),post.physical,audit_formatter);
+        verify_audit_sdk_postimage(info->info(),local.normalizer.live.captured,latest,post.physical);
+        ++verified_local_raw_names;
+        if(!post.physical.changed) ++sdk_exact_noops;
         ++verified_local_sources;
         verified_local_changes+=post.physical.explicitly_changed;
     }
@@ -1156,8 +1234,8 @@ std::wstring workflow_audit_summary(
            latest.source_guard!=entry.observed_source_guard)
             throw std::runtime_error(
                 "Batch audit: selected online physical source changed; refresh.");
-        const auto current=metadata_from_file_info(
-            entry.handle->get_info_ref()->info());
+        const auto info=entry.handle->get_info_ref();
+        const auto current=metadata_from_file_info(info->info());
         djmeta::UnifiedReviewBatchReprobe unified;
         unified.normalizer.live.captured={
             true,false,entry.observed_physical_key,
@@ -1177,6 +1255,31 @@ std::wstring workflow_audit_summary(
             throw std::invalid_argument(
                 "Batch audit: local + Discogs field selection unqualified: "+
                 combined.rejection);
+        // Keep the local-only row and the provider overlay independent. A
+        // valid joint tag projection cannot legitimize a stale local name.
+        const auto local= djmeta::preview_explicit_normalizer_physical_tags(
+            unified.normalizer.live.captured,current,latest.host_physical_key,
+            latest.source_guard,state.analyses[track],
+            state.analyses[track].ruleset_revision,state.review_decisions[track]);
+        verify_local_route_postimage(entry,info->info(),local,audit_formatter);
+        verify_audit_sdk_postimage(info->info(),unified.normalizer.live.captured,
+            latest,combined.physical);
+        ++verified_local_raw_names;
+        if(!combined.physical.changed) ++sdk_exact_noops;
+        if(state.online_raw_route_valid) {
+            const auto before=audit_formatter.evaluate(entry.handle->get_location(),
+                info->info(),current,entry.route_expression);
+            const auto after=audit_formatter.evaluate(entry.handle->get_location(),
+                info->info(),combined.physical.planned,entry.route_expression);
+            if(before!=state.online_raw_route_before ||
+               after!=state.online_raw_route_after ||
+               before.size()>2048 || after.size()>2048 ||
+               !djmeta::raw_destination_root_lexically_safe(entry.input.destination_root) ||
+               !djmeta::raw_relative_path_lexically_safe(before) ||
+               !djmeta::raw_relative_path_lexically_safe(after))
+                throw std::invalid_argument("Joint raw filename differs from reviewed postimage; preview again.");
+            ++verified_joint_raw_names;
+        }
         if(verified_online)
             *verified_online=djmeta::WorkflowOnlineSourceCounts{
                 track,combined.physical.explicitly_changed,
@@ -1202,7 +1305,13 @@ std::wstring workflow_audit_summary(
         report+=L"\nDiscogs field selection: none. "
                 L"Only explicitly accepted local normalization is staged.";
     }
+    report+=L"\nRaw name postimages independently rederived: local "+
+        std::to_wstring(verified_local_raw_names)+L", joint online "+
+        std::to_wstring(verified_joint_raw_names)+
+        L". Detached SDK tag checks include "+std::to_wstring(sdk_exact_noops)+
+        L" exact no-op sources. Raw names remain advisory, not final FileOps targets.";
     report+=L"\n"+cue_inspection_summary(state);
+    report+=L"\n"+studio_precision_cue_audit_summary(state.dialog);
     if(state.cue_value_preview)
         report+=L"\nCUE: independent read-only postimage; not a batch write.";
     std::size_t listed=0;
@@ -5367,6 +5476,30 @@ std::string recheck_joint_raw_target_candidate(
     return choice.destination_root+"\\"+after;
 }
 
+// The explicit inspector already re-probes the physical source and rules
+// before and after the target pass. Re-derive local names at both boundaries
+// just as the joint-online path does, instead of trusting a cached string.
+std::string recheck_local_raw_target_candidate(
+    const PreviewState& state,std::size_t index,TitleformatBatchEvaluator& formatter) {
+    const auto& entry=state.entries.at(index);
+    verify_snapshot(entry);
+    const auto info=entry.handle->get_info_ref();
+    const auto current=metadata_from_file_info(info->info());
+    const djmeta::PhysicalTagSourceSnapshot physical{
+        entry.input.physical_source_qualified,entry.handle->get_subsong_index()!=0,
+        entry.observed_physical_key,entry.observed_source_guard,current};
+    const auto reviewed=djmeta::preview_explicit_normalizer_physical_tags(
+        physical,current,entry.observed_physical_key,entry.observed_source_guard,
+        state.analyses.at(index),state.analyses.at(index).ruleset_revision,
+        state.review_decisions.at(index));
+    verify_local_route_postimage(entry,info->info(),reviewed,formatter);
+    if(is_external_cue_locator(entry.input.source_path) ||
+       !djmeta::raw_destination_root_lexically_safe(entry.input.destination_root) ||
+       !djmeta::raw_relative_path_lexically_safe(entry.input.raw_relative_path))
+        throw std::invalid_argument("Local raw target is unqualified.");
+    return entry.input.destination_root+"\\"+entry.input.raw_relative_path;
+}
+
 void inspect_selected_raw_targets(HWND dialog, PreviewState& state) {
     const RoutePreviewChoice typed = read_choice(dialog);
     if (typed.display_name != state.current_choice.display_name ||
@@ -5403,6 +5536,7 @@ void inspect_selected_raw_targets(HWND dialog, PreviewState& state) {
     };
     std::vector<RawObservation> observations;
     observations.reserve(selected.size());
+    TitleformatBatchEvaluator local_formatter;
     for (const auto index : selected) {
         const PreviewEntry& entry = state.entries.at(index);
         verify_snapshot(entry);
@@ -5433,7 +5567,7 @@ void inspect_selected_raw_targets(HWND dialog, PreviewState& state) {
         // sanitization or automatic source-extension handling.
         const std::string raw_candidate=joint
             ? recheck_joint_raw_target_candidate(state,index,typed)
-            : entry.input.destination_root+"\\"+entry.input.raw_relative_path;
+            : recheck_local_raw_target_candidate(state,index,local_formatter);
         observations.push_back({index,raw_candidate,
             probe_host_file_readonly(raw_candidate),
             probe_raw_destination_parent_chain_readonly(
@@ -5469,6 +5603,11 @@ void inspect_selected_raw_targets(HWND dialog, PreviewState& state) {
                result.raw_candidate)
             throw std::runtime_error(
                 "Joint raw route changed while inspecting destinations.");
+        if(!result.joint &&
+           recheck_local_raw_target_candidate(state,result.index,local_formatter)!=
+               result.raw_candidate)
+            throw std::runtime_error(
+                "Local raw route changed while inspecting destinations.");
         const HostFileObservation current =
             probe_host_file_readonly(result.raw_candidate);
         if (!stable_raw_target_observation(result.observed, current))
@@ -5918,8 +6057,7 @@ void refresh_workspace_snapshot(PreviewState& state) {
         state.stale=false;
         prefill_musicbrainz_query(state);
         for (int id : {IDC_METADATA_ACCEPT, IDC_METADATA_REJECT,
-                       IDC_METADATA_RESET, IDC_METADATA_USE_VALUE,
-                       IDC_BATCH_APPLY_SELECTED, IDC_BATCH_APPLY_VISIBLE, IDC_BATCH_APPLY_ALL})
+                       IDC_METADATA_RESET, IDC_METADATA_USE_VALUE})
             EnableWindow(GetDlgItem(state.dialog,id), TRUE);
         SetWindowTextW(state.dialog,L"Music Metadata Studio - Prepare Tracks (Read-only)");
         update_table(state);
@@ -5935,6 +6073,11 @@ void refresh_workspace_snapshot(PreviewState& state) {
         throw;
     }
     state.refreshing=false;
+    // The rebuilding snapshot was deliberately ineligible during refresh.
+    // Re-publish the read-only File-plan gate after the completed transition.
+    if(TabCtrl_GetCurSel(state.tabs)==2 && !state.show_metadata)
+        publish_file_preview_gate(state,current_unified_preview_decision(
+            state,state.entries.size()).preview_allowed);
 }
 
 // Native context help, using HWND-owned tooltip storage and static immutable
@@ -9601,6 +9744,20 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             return TRUE;
         }
         if (header && header->idFrom == IDC_BATCH_LIST &&
+            header->hwndFrom==state->list &&
+            (header->code==LVN_ITEMCHANGED || header->code==LVN_ODSTATECHANGED)) {
+            // Native single-row and owner-data range selection share the
+            // cheap display projection; neither grants approval or audits
+            // the batch again. The command handler still rechecks the IDs.
+            const bool selection_changed=header->code==LVN_ITEMCHANGED
+                ? ((reinterpret_cast<const NMLISTVIEW*>(lp)->uNewState ^
+                    reinterpret_cast<const NMLISTVIEW*>(lp)->uOldState)&LVIS_SELECTED)!=0
+                : ((reinterpret_cast<const NMLVODSTATECHANGE*>(lp)->uNewState ^
+                    reinterpret_cast<const NMLVODSTATECHANGE*>(lp)->uOldState)&LVIS_SELECTED)!=0;
+            if(selection_changed) update_file_preview_scope_controls(*state);
+            return TRUE;
+        }
+        if (header && header->idFrom == IDC_BATCH_LIST &&
             header->code == LVN_GETINFOTIPW) {
             auto* tip = reinterpret_cast<NMLVGETINFOTIPW*>(lp);
             if (tip->iItem >= 0 && tip->pszText && tip->cchTextMax > 0) {
@@ -11869,6 +12026,10 @@ void show_batch_preview_dialog(
                 return decision.preview_allowed?std::wstring{}:decision.reason;
             }),[created](std::size_t sequence,bool expected) {
                 activate_precision_history_qa(created,sequence,expected);
+            },[created]() {
+                const auto* live=reinterpret_cast<const PreviewState*>(GetWindowLongPtrW(created,GWLP_USERDATA));
+                if(!live) throw std::runtime_error("Studio audit QA state missing");
+                return workflow_audit_summary(*live);
             });
             // Exercise the actual single-instance reopen, not a manually
             // marked stale flag. Keep the original synthetic source count,
