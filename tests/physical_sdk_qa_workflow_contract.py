@@ -13,14 +13,14 @@ CONFIG = (ROOT / ".github/workflows/foobar.yml").read_text(encoding="utf-8")
 SCRIPT = (ROOT / "scripts/qa-physical-writer-host.ps1").read_text(encoding="utf-8")
 TITLE_QA = (ROOT / "scripts/qa-native-title-prefill.ps1").read_text(encoding="utf-8")
 CORE_CONFIG = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-PUSH_ROUTE = "branches: [ main, feature/online-metadata-discovery-foundation-20261009, fix/studio-c4456-isolated-20261101 ]"
+PUSH_ROUTE = "branches: [ main, feature/online-metadata-discovery-foundation-20261009, fix/studio-c4456-isolated-20261101, chat/studio-native-ci-repair-20261103 ]"
 
 def push_route_violations(core: str, native: str) -> list[str]:
     issues = []
     for name, workflow in (("core", core), ("native", native)):
         push = workflow.split("  pull_request:", 1)[0]
         if push.count(PUSH_ROUTE) != 1:
-            issues.append("isolated PR64 exact push route missing/ambiguous: " + name)
+            issues.append("exact source-only PR64/AGENT PR65 push routes missing/ambiguous: " + name)
         if "branches: ['*']" in push or "branches: [ '**' ]" in push:
             issues.append("unrestricted push route: " + name)
     return issues
@@ -124,6 +124,15 @@ def main() -> None:
         assert violations(altered, SCRIPT), "negative workflow mutation escaped"
     assert violations(CONFIG.replace(PUSH_ROUTE, "branches: [ main ]", 1), SCRIPT), "native push route removal escaped"
     assert violations(CONFIG, SCRIPT, CORE_CONFIG.replace(PUSH_ROUTE, "branches: [ main ]", 1)), "core push route removal escaped"
+    # Keep old routes while proving the exact AGENT source lane is present;
+    # no CHAT lane, wildcard, or prefix may expand this source-only fallback.
+    for route in (
+        PUSH_ROUTE.replace(", chat/studio-native-ci-repair-20261103", ""),
+        PUSH_ROUTE.replace("chat/studio-native-ci-repair-20261103", "chat/studio-product-development"),
+        PUSH_ROUTE.replace("chat/studio-native-ci-repair-20261103", "chat/studio-*"),
+    ):
+        assert violations(CONFIG.replace(PUSH_ROUTE, route, 1), SCRIPT), "native AGENT route mutation escaped"
+        assert violations(CONFIG, SCRIPT, CORE_CONFIG.replace(PUSH_ROUTE, route, 1)), "core AGENT route mutation escaped"
     for mutated in (
         SCRIPT.replace("$env:GITHUB_ACTIONS -cne 'true'",
                        "$env:GITHUB_ACTIONS -ceq 'true'", 1),
