@@ -255,6 +255,52 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             }
             SetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,L"Synthetic album");
         }
+        // Original parser -> worker-shaped completion -> actual timer/result
+        // HWND. Synthetic JSON only: no HTTP, credentials or provider QA claim.
+        {
+            const auto publish_catalog=[&](const std::string& json,bool deezer=false) {
+                SetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,L"Synthetic album");
+                state->lookup_url="Synthetic album";
+                reset_disc_controls(*state); clear_search_results(*state); state->deezer_reference.reset();
+                state->input_revision.begin_request();
+                state->job=std::make_shared<LookupJob>();
+                state->job->kind=deezer?PrecisionCueJobKind::DeezerSearch:PrecisionCueJobKind::AppleSearch;
+                try {
+                    if(deezer) state->job->deezer_reference=djmeta::parse_deezer_precision_cue_album(json,"12345");
+                    else state->job->hits=djmeta::parse_apple_precision_cue_album_search(json);
+                } catch(const std::exception& error) {state->job->error=error.what();}
+                update_lookup_ui(*state,true);
+                state->job->ready.store(true);
+                SendMessageW(dialog,WM_TIMER,kPollTimer,0);
+            };
+            const std::string title="Über 東京 Café 👩‍🎤 می‌کس";
+            const auto safe_json=std::string(R"({"resultCount":1,"results":[{"wrapperType":"collection","collectionId":12345,"collectionName":")")+
+                title+R"(","artistName":"Artist","trackCount":4}]})";
+            publish_catalog(safe_json);
+            require(!state->job && state->search_hits.size()==1 && state->search_hits[0].title==title);
+            const auto combo=GetDlgItem(dialog,IDC_PRECISION_ALBUM_RESULTS);
+            const auto expected=from_utf8(title+" / Artist (4 tracks; Apple 12345)");
+            const auto length=SendMessageW(combo,CB_GETLBTEXTLEN,0,0);
+            require(length==static_cast<LRESULT>(expected.size()));
+            std::wstring label(expected.size()+1,L'\0');
+            require(SendMessageW(combo,CB_GETLBTEXT,0,reinterpret_cast<LPARAM>(label.data()))==length);
+            label.resize(expected.size()); require(label==expected);
+            for(const auto* control:{R"(\u202e)",R"(\u0085)"}) {
+                // A later poisoned hit must not publish the earlier safe hit.
+                const auto poisoned=std::string(R"({"resultCount":2,"results":[{"wrapperType":"collection","collectionId":12345,"collectionName":"Safe","artistName":"Artist","trackCount":4},{"wrapperType":"collection","collectionId":67890,"collectionName":"Unsafe)")+
+                    control+R"(","artistName":"Artist","trackCount":4}]})";
+                publish_catalog(poisoned);
+                require(!state->job && state->search_hits.empty() &&
+                        SendMessageW(combo,CB_GETCOUNT,0,0)==0 && !state->reviewed_preview_ready &&
+                        SendMessageW(combo,CB_GETCURSEL,0,0)==CB_ERR &&
+                        !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                wchar_t error[1024]{}; GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,error,1024);
+                require(std::wstring(error).find(L"malformed Unicode or hidden controls")!=std::wstring::npos);
+            }
+            publish_catalog(R"({"id":12345,"title":"Unsafe\u202e","artist":{"name":"Artist"},"nb_tracks":1,"tracks":{"data":[{"id":1,"title":"Track","artist":{"name":"Artist"},"disk_number":1,"track_position":1,"duration":60}],"total":1}})",true);
+            require(!state->job && !state->deezer_reference && state->search_hits.empty() &&
+                    SendMessageW(combo,CB_GETCOUNT,0,0)==0 && !state->reviewed_preview_ready);
+        }
         // A current synthetic search response must populate the real COMBOBOX.
         state->lookup_url="Synthetic album";
         state->input_revision.begin_request();

@@ -93,6 +93,19 @@ int main() {
     const auto one=row(11,1,1);
     const auto two=row(12,1,2);
     const auto good=album(one+","+two);
+    const auto changed_text=[](std::string json,const std::string& from,const std::string& to) {
+        const auto at=json.find(from); CHECK(at!=std::string::npos); json.replace(at,from.size(),to); return json;
+    };
+    for(const auto* unsafe : {R"(\u0085)",R"(\u202e)",R"(\u2066)",R"(\u200b)",
+                              R"(\u00ad)",R"(\ufeff)",R"(\ufdd0)",R"(\uffff)",R"(\udbff\udfff)"}) {
+        const std::string bad=std::string("Unsafe")+unsafe;
+        for(const auto* field:{"Synthetic Édition","Example Artist","Synthetic Track"})
+            rejects(changed_text(good,field,bad));
+    }
+    const std::string safe="Über 東京 Café 👩‍🎤 می‌کس";
+    const auto unicode=parse_deezer_precision_cue_album(changed_text(good,"Synthetic Track",safe),"1071045032");
+    CHECK(unicode.tracks[0].title==safe);
+    rejects(changed_text(good,"Synthetic Track",std::string("Unsafe")+"\xE2\x80\xAE"));
     const auto parsed=parse_deezer_precision_cue_album(good,"1071045032");
     CHECK(parsed.provider=="deezer" && parsed.provider_release_id=="1071045032");
     CHECK(parsed.tracks.size()==2 && parsed.tracks[0].duration_ms==123000);
