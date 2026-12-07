@@ -1721,7 +1721,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     "Album/Trailing. ","Album/Bad\nname.wav"})
                 require(sdk_filename_variant_review(unsafe).starts_with(L"Unavailable:"));
             require(sdk_filename_variant_review(std::string(513,'a')).starts_with(L"Unavailable:"));
-            require(sdk_filename_variant_review(std::string("Bad")+char(0xff)).starts_with(L"Unavailable:"));
+            require(sdk_filename_variant_review(std::string("Bad\xFF",4)).starts_with(L"Unavailable:"));
             const auto checked_local_report=workflow_audit_summary(*state);
             require(checked_local_report.find(L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos);
             require(checked_local_report.find(L"Detached SDK tag checks include ")!=std::wstring::npos);
