@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <utility>
 #include <string>
 #include <string_view>
@@ -26,6 +27,10 @@ struct UnifiedCueHostObservation {
     bool cue_target_reprobed=false;
     std::vector<CueObservedFileSource> file_sources;
     std::vector<CueHostReference> file_destinations;
+    // Independently observed complete carrier FilePlan row, including the
+    // final destination key, presence, identity and guard. A boolean alone
+    // cannot attest that the destination still matches the captured plan.
+    std::optional<FilePlanItem> cue_carrier_observed_item;
 };
 
 struct UnifiedCueFilePlanPreview {
@@ -149,8 +154,11 @@ inline UnifiedCueFilePlanPreview preview_unified_cue_file_plan(
        host.cue_carrier_source_guard!=carrier.source_guard)
         return refuse("UNIFIED_CUE_CARRIER_HOST_EVIDENCE_STALE");
 
+    if(!host.cue_carrier_observed_item)
+        return refuse("UNIFIED_CUE_CARRIER_TARGET_EVIDENCE_MISSING");
     UnifiedCueFilePlanPreview out;
     out.items=captured;
+    out.items[cue_index]=*host.cue_carrier_observed_item;
     out.audio_postimages.reserve(audio_reprobes.size());
     std::vector<CueSelectedAudio> selected_audio;
     std::vector<CueSelectedPhysicalSource> physical_selected;

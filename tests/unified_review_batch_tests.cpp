@@ -111,6 +111,7 @@ static void test_joint_audio_online_normalizer_and_cue_fileplan() {
     host.cue_carrier_source_guard=cue.source_guard;
     host.cue_carrier_reprobed=host.cue_bytes_reread=
         host.cue_target_reprobed=true;
+    host.cue_carrier_observed_item=cue;
     host.file_sources={
         {0,a.normalizer.live.live_physical_key,
            a.normalizer.live.live_source_guard,true,
@@ -134,6 +135,62 @@ static void test_joint_audio_online_normalizer_and_cue_fileplan() {
     check(checked.eligible && !checked.exact_noop &&
           checked.changed_audio_sources==1 && checked.cue_bytes_change,
           "real second-pass evidence reproduces identical detached joint plan");
+    // The carrier target is part of the same freshly observed plan as the
+    // audio rows. A successful re-probe flag alone must not reuse old facts.
+    const auto refuse_carrier=[&](const UnifiedCueHostObservation& observation,
+                                  const char* reason) {
+        const auto first=preview_unified_cue_file_plan(
+            original,1,audio,bytes,observation);
+        const auto second=recheck_unified_cue_file_plan(
+            joined,original,1,audio,bytes,observation);
+        check(!first.eligible && !second.eligible,reason);
+    };
+    auto changed_carrier=host;
+    changed_carrier.cue_carrier_observed_item.reset();
+    refuse_carrier(changed_carrier,"carrier probe flag cannot stand in for observed row");
+    check(preview_unified_cue_file_plan(
+          original,1,audio,bytes,changed_carrier).rejection==
+          "UNIFIED_CUE_CARRIER_TARGET_EVIDENCE_MISSING",
+          "missing independent carrier row has an explicit reason");
+    changed_carrier=host;
+    changed_carrier.cue_carrier_observed_item->target_path+=".new";
+    refuse_carrier(changed_carrier,"carrier target spelling changed");
+    changed_carrier=host;
+    changed_carrier.cue_carrier_observed_item->target_key+=".new";
+    refuse_carrier(changed_carrier,"carrier final target canonical identity changed");
+    changed_carrier=host;
+    changed_carrier.cue_carrier_observed_item->source_key+=".alias";
+    refuse_carrier(changed_carrier,"carrier canonical source identity changed");
+    changed_carrier=host;
+    changed_carrier.cue_carrier_observed_item->action=FileAction::Copy;
+    refuse_carrier(changed_carrier,"carrier action changed");
+    changed_carrier=host;
+    changed_carrier.cue_carrier_observed_item->target_presence=TargetPresence::Unchecked;
+    refuse_carrier(changed_carrier,"carrier target became unchecked");
+    auto existing_original=original;
+    existing_original[1].target_presence=TargetPresence::Existing;
+    existing_original[1].target_guard="guard:existing-target";
+    existing_original[1].target_physical_id="disk:existing-target";
+    auto existing_host=host;
+    existing_host.cue_carrier_observed_item=existing_original[1];
+    refuse_carrier(existing_host,"previously missing carrier target now exists");
+    const auto existing=preview_unified_cue_file_plan(
+        existing_original,1,audio,bytes,existing_host);
+    check(existing.eligible && existing.review.requires_overwrite==1 &&
+          !existing.review.ready_to_apply &&
+          recheck_unified_cue_file_plan(
+              existing,existing_original,1,audio,bytes,existing_host).eligible,
+          "stable existing carrier target stays subject to separate overwrite review");
+    auto changed_existing=existing_host;
+    changed_existing.cue_carrier_observed_item->target_guard="guard:new-target";
+    check(!recheck_unified_cue_file_plan(
+        existing,existing_original,1,audio,bytes,changed_existing).eligible,
+        "existing carrier target version drift blocks second pass");
+    changed_existing=existing_host;
+    changed_existing.cue_carrier_observed_item->target_physical_id="disk:other-target";
+    check(!recheck_unified_cue_file_plan(
+        existing,existing_original,1,audio,bytes,changed_existing).eligible,
+        "existing carrier target physical replacement blocks second pass");
     auto changed_consent=audio;
     changed_consent[1].normalizer.decisions[0].action=ReviewAction::Reject;
     check(!recheck_unified_cue_file_plan(
@@ -315,6 +372,7 @@ static void test_joint_audio_online_normalizer_and_cue_fileplan() {
     nopcue.target_path=nopcue.source_path;
     nopcue.target_presence=TargetPresence::Unchecked;
     auto nop_host=host;
+    nop_host.cue_carrier_observed_item=nopcue;
     nop_host.file_destinations={
         {0,"A.flac",nop.normalizer.live.observed_item.source_key,
            "A.flac",true,true,nop.normalizer.live.observed_item.source_key},

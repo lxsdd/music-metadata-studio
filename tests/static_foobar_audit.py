@@ -2352,6 +2352,8 @@ for marker in (
     "preview_cue_bound_file_batch(",
     "cue_bytes_change=out.review.decisions[cue_index].cue_bytes_write_needed",
     "UNIFIED_CUE_WHOLE_HOST_PLAN_CHANGED",
+    "UNIFIED_CUE_CARRIER_TARGET_EVIDENCE_MISSING",
+    "out.items[cue_index]=*host.cue_carrier_observed_item;",
 ):
     if marker not in unified_cue_header:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: detached combined CUE metadata/FileOps preflight missing "+marker)
