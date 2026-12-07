@@ -2210,6 +2210,30 @@ for marker in (
     if marker not in native_target_inspect:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: local raw target inspection recheck missing "+marker)
 
+# The unified plan review uses the original modeless workspace, not a
+# successful audit MessageBox that blocks foobar and truncates long reports.
+native_plan_review=workspace_dialog.split(
+    "void show_workflow_audit(",1)[1].split("std::string status_text(",1)[0]
+for marker in (
+    "workflow_audit_summary(state)",
+    "SetWindowTextW(state.plan_review,text.c_str())",
+    "state.plan_review_visible=true",
+    "ShowWindow(state.plan_review,SW_SHOW)",
+    "SetFocus(state.plan_review)",
+):
+    if marker not in native_plan_review:
+        raise SystemExit("STATIC FOOBAR AUDIT FAIL: integrated plan review missing "+marker)
+if "MessageBoxW(" in native_plan_review:
+    raise SystemExit("STATIC FOOBAR AUDIT FAIL: successful plan review must be modeless")
+for marker in (
+    "void update_table(PreviewState& state) {\n    hide_plan_review(state);",
+    "void invalidate_online_request(PreviewState& state) {\n    hide_plan_review(state);",
+    "state.stale = true;\n    hide_plan_review(state);",
+    "if(id==IDC_BATCH_PLAN_REVIEW) return TRUE;",
+):
+    if marker not in workspace_dialog:
+        raise SystemExit("STATIC FOOBAR AUDIT FAIL: plan review retirement/dispatch missing "+marker)
+
 for marker in (
     "IDC_BATCH_COPY_AUDIT",
     "native_copy_audit_text_to_clipboard(dialog,report);",
