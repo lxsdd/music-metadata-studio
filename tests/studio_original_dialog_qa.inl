@@ -1722,6 +1722,47 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 require(sdk_filename_variant_review(unsafe).starts_with(L"Unavailable:"));
             require(sdk_filename_variant_review(std::string(513,'a')).starts_with(L"Unavailable:"));
             require(sdk_filename_variant_review(std::string("Bad\xFF",4)).starts_with(L"Unavailable:"));
+            // The route-race fixture above deliberately retains the original
+            // profile (which may yield an unsafe or empty raw directory).
+            // Do not assume that fixture renders a valid SDK filename.
+            // Drive the real route preview twice with exact synthetic
+            // expressions, then exercise the original Audit command.
+            const auto stage_sdk_route=[&](const wchar_t* pattern,
+                                          const std::string& expected) {
+                SendDlgItemMessageW(dialog,IDC_BATCH_FILE_ACTION,CB_SETCURSEL,0,0);
+                SetDlgItemTextW(dialog,IDC_BATCH_PATTERN,pattern);
+                route_modal(IDYES,[] {});
+                require(state->entries.size()==2);
+                for(const auto& row:state->entries)
+                    require(row.file_action_explicitly_staged &&
+                        row.file_action==djmeta::FileAction::Move &&
+                        row.input.raw_relative_path==expected &&
+                        !row.input.filesystem_target_checked &&
+                        !row.input.cue_dependencies_checked);
+            };
+            const auto sdk_audit_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_AUDIT,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_BATCH_AUDIT)));
+            };
+            stage_sdk_route(L"Album//Reviewed.wav","Album//Reviewed.wav");
+            const auto unsafe_history=state->preview_history.events().size();
+            const auto unsafe_marks=selected_native_view_ids(state->list,state->view_order);
+            sdk_audit_command();
+            require(state->plan_review_visible);
+            const auto unsafe_sdk_report=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
+            require(unsafe_sdk_report.find(L"SDK filename comparison - ADVISORY ONLY")!=std::wstring::npos);
+            require(unsafe_sdk_report.find(L"Unavailable: unsafe or oversized raw name.")!=std::wstring::npos);
+            require(unsafe_sdk_report.find(L"SDK classic:")==std::wstring::npos &&
+                    unsafe_sdk_report.find(L"SDK modern:")==std::wstring::npos);
+            sdk_audit_command();
+            require(!state->plan_review_visible &&
+                selected_native_view_ids(state->list,state->view_order)==unsafe_marks &&
+                state->preview_history.events().size()==unsafe_history);
+            // Both rows intentionally share a literal route in this
+            // disposable fixture. Collision findings stay advisory-blocked;
+            // filename comparison must not make them executable.
+            stage_sdk_route(L"Album/Reviewed.wav","Album/Reviewed.wav");
+            require(state->table.raw_collision_items==2);
             const auto checked_local_report=workflow_audit_summary(*state);
             require(checked_local_report.find(L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos);
             require(checked_local_report.find(L"Detached SDK tag checks include ")!=std::wstring::npos);
@@ -1757,16 +1798,20 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     IsWindowEnabled(dialog) && GetFocus()==plan_control);
             require(read_control(dialog,IDC_BATCH_AUDIT)==L"Back to files");
             const auto plan_report=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
+            // Reuse the AGENT's per-marker diagnostic, tightened to
+            // the explicitly staged safe names. Never print route data
+            // or report contents into the host failure title.
             require(plan_report.find(L"PLAN REVIEW - READ-ONLY SNAPSHOT")==0);
             for(const auto* marker:{
                     L"Raw name postimages independently rederived: local 2, joint online 0",
                     L"Precision CUE:",L"SDK filename comparison - ADVISORY ONLY",
-                    L"SDK classic:",L"SDK modern:",L"No extension appended",
-                    L"No execution or overwrite is authorized."}) {
+                    L"Raw filename: Reviewed.wav",L"SDK classic: Reviewed.wav",
+                    L"SDK modern: Reviewed.wav",L"Replacement results agree.",
+                    L"No extension appended",L"No execution or overwrite is authorized."}) {
                 if(plan_report.find(marker)==std::wstring::npos)
-                    throw std::runtime_error("Plan Review missing "+to_utf8(marker)+
-                        "; synthetic SDK fixture: "+to_utf8(native_sdk_filename_review(*state)).substr(0,1000));
+                    throw std::runtime_error("Plan Review missing "+to_utf8(marker));
             }
+            require(plan_report.find(L"Unavailable: unsafe or oversized raw name.")==std::wstring::npos);
             RECT plan_bounds{},button_bounds{},file_bounds{};
             require(GetWindowRect(plan_control,&plan_bounds)!=FALSE &&
                     GetWindowRect(plan_button,&button_bounds)!=FALSE &&
