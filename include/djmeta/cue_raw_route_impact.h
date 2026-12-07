@@ -5,8 +5,10 @@
 #include "djmeta/batch_preview.h"
 #include "djmeta/file_action_intent.h"
 #include "djmeta/cue_physical_selection_audit.h"
+#include "djmeta/external_cue.h"
 #include <algorithm>
 #include <cstddef>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -273,4 +275,103 @@ inline std::string_view describe_cue_sidecar_action(std::string_view code) noexc
         return "Rename requires host-final same-parent foobar File Operations target";
     return code;
 }
+// A deliberately limited lexical what-if, NOT host-final target resolution.
+// Only full explicitly staged same-action graphs under an identical literal
+// root are considered. No inferred extension, traversal, or alias resolution.
+struct CueRawReferencePreview {
+    std::string code="CUE_RAW_REFERENCE_NOT_PREVIEWED";
+    ExternalCueRewritePreview rewrite;
+    std::vector<CueReferenceRename> references;
+};
+
+inline CueRawReferencePreview preview_raw_cue_references(
+    std::string_view source_bytes,const CueRawRouteImpact& impact,
+    const CueSidecarRawImpact& sidecar,const std::vector<CueRawRouteTrack>& tracks,
+    const std::vector<bool>& explicitly_staged,FileAction action,
+    std::string_view root,std::string_view carrier_name) {
+    const auto refuse=[](const char* code) {
+        CueRawReferencePreview out;out.code=code;return out;
+    };
+    if(!sidecar.raw_only_candidate || !impact.source_graph_qualified ||
+       impact.unselected || impact.selected_blocked ||
+       (action!=FileAction::Move && action!=FileAction::Copy) ||
+       explicitly_staged.size()!=tracks.size() || tracks.size()>100000 ||
+       impact.references.empty() || impact.references.size()>128 ||
+       source_bytes.empty() || source_bytes.size()>2u*1024u*1024u)
+        return refuse("CUE_RAW_REFERENCE_GRAPH_UNQUALIFIED");
+    const auto expected_sidecar=inspect_cue_sidecar_raw_action(
+        impact,action,true,true,false,false,root,carrier_name);
+    if(!expected_sidecar.raw_only_candidate ||
+       expected_sidecar.code!=sidecar.code ||
+       expected_sidecar.raw_candidate!=sidecar.raw_candidate)
+        return refuse("CUE_RAW_REFERENCE_CARRIER_MISMATCH");
+    const auto slash=[](std::string value) {
+        std::replace(value.begin(),value.end(),'/','\\');return value;
+    };
+    const auto fold=[](std::string value) {
+        for(char& ch:value) if(ch>='A'&&ch<='Z')ch=static_cast<char>(ch-'A'+'a');
+        return value;
+    };
+    const auto extension=[&](std::string_view value) {
+        const auto start=value.find_last_of("/\\");
+        const auto dot=value.find_last_of('.');
+        if(dot==std::string_view::npos || (start!=std::string_view::npos && dot<=start+1) ||
+           dot==0 || dot+1>=value.size()) return std::string{};
+        return fold(std::string(value.substr(dot)));
+    };
+    if(extension(carrier_name)!=".cue")
+        return refuse("CUE_RAW_REFERENCE_EXPLICIT_EXTENSION_REQUIRED");
+    const auto inventory=inspect_external_cue(source_bytes);
+    if(inventory.status!=CueSyntaxStatus::Parsed ||
+       inventory.references.size()!=impact.references.size())
+        return refuse("CUE_RAW_REFERENCE_SOURCE_SYNTAX_UNQUALIFIED");
+    const auto carrier=slash(std::string(carrier_name));
+    const auto delimiter=carrier.find_last_of('\\');
+    const auto parent=delimiter==std::string::npos
+        ? std::string{} : carrier.substr(0,delimiter+1);
+    std::set<std::size_t> source_ids;
+    std::set<std::string> raw_names{fold(carrier)};
+    CueRawReferencePreview out;
+    for(std::size_t i=0;i<impact.references.size();++i) {
+        const auto& file=impact.references[i];
+        const auto id=file.selected_source_row;
+        if(file.reference_index!=i || id>=tracks.size() ||
+           !source_ids.insert(id).second || !explicitly_staged[id])
+            return refuse("CUE_RAW_REFERENCE_AUDIO_ACTION_NOT_EXPLICIT");
+        const auto& track=tracks[id];
+        if(!track.qualified_physical || track.host_physical_key.empty() ||
+           track.source_guard.empty() || track.pending_metadata_review ||
+           track.raw_batch_collision || track.file_action!=action ||
+           file.requested_action!=action ||
+           track.destination_root!=root ||
+           !raw_relative_path_lexically_safe(track.raw_relative_path) ||
+           file.raw_candidate!=track.destination_root+"\\"+track.raw_relative_path)
+            return refuse("CUE_RAW_REFERENCE_AUDIO_ROUTE_UNQUALIFIED");
+        const auto target=slash(track.raw_relative_path);
+        if(!raw_names.insert(fold(target)).second)
+            return refuse("CUE_RAW_REFERENCE_LITERAL_COLLISION");
+        // Do not guess what extension foobar may add or remove.
+        const auto& original=inventory.references[i];
+        if(!raw_relative_path_lexically_safe(original.filename))
+            return refuse("CUE_RAW_REFERENCE_SOURCE_SYNTAX_UNQUALIFIED");
+        const auto original_ext=extension(original.filename);
+        if(original_ext.empty() || extension(target)!=original_ext)
+            return refuse("CUE_RAW_REFERENCE_EXPLICIT_EXTENSION_REQUIRED");
+        // Only same-directory and descendant links. Do not invent ".."
+        // paths, drive aliases, or case-equivalence for different folders.
+        if(!target.starts_with(parent) || target.size()<=parent.size())
+            return refuse("CUE_RAW_REFERENCE_PARENT_UNQUALIFIED");
+        const auto relative=target.substr(parent.size());
+        if(!raw_relative_path_lexically_safe(relative))
+            return refuse("CUE_RAW_REFERENCE_PARENT_UNQUALIFIED");
+        out.references.push_back({i,original.filename,relative});
+    }
+    out.rewrite=preview_external_cue_reference_rewrite(source_bytes,out.references);
+    if(!out.rewrite.eligible)
+        return refuse("CUE_RAW_REFERENCE_BYTE_PREVIEW_UNQUALIFIED");
+    out.code=out.rewrite.changed ? "CUE_RAW_REFERENCE_BYTES_CHANGED"
+                                : "CUE_RAW_REFERENCE_EXACT_NOOP";
+    return out;
+}
+
 } // namespace djmeta

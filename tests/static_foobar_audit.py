@@ -2271,8 +2271,19 @@ for marker in (
 ):
     if marker not in cue_inspect_source:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: CUE physical-selection source-only bridge missing "+marker)
-if "append_external_cue_file_reference_evidence(*state,entry,inventory,fields)" not in workspace_dialog:
+if "append_external_cue_file_reference_evidence(*state,entry,inventory,fields,raw.raw_text)" not in workspace_dialog:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: native CUE source bridge not invoked")
+# The provisional reference postimage must consume the exact original bytes
+# and complete source-linked graph, not act as a final FileOps resolver.
+for marker in (
+    "djmeta::preview_raw_cue_references(",
+    "raw_cue_bytes,impact,sidecar,route_tracks,explicitly_staged,",
+    "read_cue_raw_on_demand(entry.handle,entry.input.source_path).raw_text!=raw_cue_bytes",
+    "cue_literal_reference_not_final_approval",
+    "state.cue_inspections.record(state.selected_track_index,impact,sidecar,literal.code)",
+):
+    if marker not in cue_inspect_source:
+        raise SystemExit("STATIC FOOBAR AUDIT FAIL: native literal CUE reference preview missing "+marker)
 if "cue_physical_selection_audit.h" not in workspace_dialog:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: native CUE source bridge header missing")
 

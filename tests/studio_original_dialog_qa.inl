@@ -2021,6 +2021,96 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         !state->entries[0].input.filesystem_target_checked && !state->entries[0].input.cue_dependencies_checked &&
                         !IsWindowEnabled(GetDlgItem(dialog,IDC_BATCH_UNDO)));
             }
+            // Exercise the actual native Inspect CUE row producer in this
+            // original-host QA, with the disposable WAV and a real sibling
+            // CUE. This is not a guessed mapping or fake filesystem probe.
+            {
+                const auto cue_fixture_path=copy_directory/L"Synthetic-sidecar.cue";
+                const std::string cue_fixture_bytes=
+                    "REM COMMENT \"Preserved synthetic text\"\r\n"
+                    "FILE \"Synthetic-review.wav\" WAVE\r\n"
+                    "  TRACK 01 AUDIO\r\n    INDEX 01 00:00:00\r\n";
+                { std::ofstream out(cue_fixture_path,std::ios::binary);
+                  out.write(cue_fixture_bytes.data(),static_cast<std::streamsize>(cue_fixture_bytes.size()));
+                  require(out.good()); }
+                const auto cue_fixture_time=std::filesystem::last_write_time(cue_fixture_path);
+                const auto cue_fixture_u8=cue_fixture_path.u8string();
+                const std::string cue_fixture_native(
+                    reinterpret_cast<const char*>(cue_fixture_u8.data()),cue_fixture_u8.size());
+                pfc::string8 cue_fixture_canonical;
+                filesystem::g_get_canonical_path(cue_fixture_native.c_str(),cue_fixture_canonical);
+                const std::string cue_fixture_url=cue_fixture_canonical.c_str();
+                metadb_handle_ptr cue_fixture_handle;
+                metadb::get()->handle_create(cue_fixture_handle,make_playable_location(cue_fixture_url.c_str(),0));
+                const auto cue_observed=probe_host_file_readonly(cue_fixture_url);
+                require(cue_observed.state==HostFileState::ExistingFile);
+                PreviewState cue_model;
+                cue_model.captured_rules=state->captured_rules;
+                cue_model.entries.push_back(state->entries[0]);
+                auto& audio=cue_model.entries[0];
+                audio.file_action=djmeta::FileAction::Move;
+                audio.file_action_explicitly_staged=true;
+                audio.input.destination_root="Z:\\Library";
+                audio.input.raw_relative_path="Album/Audio/Reviewed mix.wav";
+                audio.input.semantic_proposals_pending=false;
+                reset_raw_target_observation(audio);
+                PreviewEntry carrier;
+                carrier.handle=cue_fixture_handle;
+                carrier.input.source_path=cue_fixture_url;
+                carrier.input.physical_id=cue_fixture_url;
+                carrier.input.source_physical_key=cue_observed.host_physical_key;
+                carrier.input.physical_source_qualified=true;
+                carrier.observed_physical_key=cue_observed.host_physical_key;
+                carrier.observed_source_guard=cue_observed.source_guard;
+                carrier.file_action=djmeta::FileAction::Move;
+                carrier.file_action_explicitly_staged=true;
+                carrier.input.destination_root="Z:\\Library";
+                carrier.input.raw_relative_path="Album/Reviewed.cue";
+                cue_model.entries.push_back(carrier);
+                cue_model.selected_track_index=1;
+                const auto raw=read_cue_raw_on_demand(cue_fixture_handle,cue_fixture_url);
+                const auto inv=djmeta::inspect_cue_metadata(raw.raw_text,raw.carrier);
+                require(raw.raw_text==cue_fixture_bytes && inv.status==djmeta::CueSyntaxStatus::Parsed);
+                const auto inspect_literal=[&](std::string_view expected_code,
+                                               std::string_view expected_reference) {
+                    cue_model.table=djmeta::describe_batch_preview(current_batch_route_inputs(cue_model));
+                    std::vector<djmeta::online::FieldReviewRow> fields;
+                    append_external_cue_file_reference_evidence(cue_model,
+                        cue_model.entries[1],inv,fields,raw.raw_text);
+                    const auto summary=std::find_if(fields.begin(),fields.end(),[](const auto& row) {
+                        return row.candidate.source_id=="cue-literal-reference-summary";
+                    });
+                    require(summary!=fields.end() && summary->state==djmeta::online::FieldReviewState::Blocked &&
+                        summary->candidate.values.size()==1 &&
+                        summary->candidate.values[0].starts_with(expected_code));
+                    const auto reference=std::find_if(fields.begin(),fields.end(),[](const auto& row) {
+                        return row.candidate.source_id=="cue-literal-reference:1";
+                    });
+                    if(expected_reference.empty()) require(reference==fields.end());
+                    else require(reference!=fields.end() &&
+                        reference->state==djmeta::online::FieldReviewState::Blocked &&
+                        reference->original_values==std::vector<std::string>{"Synthetic-review.wav"} &&
+                        reference->candidate.values==std::vector<std::string>{std::string(expected_reference)});
+                    const auto ledger=cue_model.cue_inspections.export_tsv({1});
+                    require(ledger.find(expected_code)!=std::string::npos &&
+                        ledger.find("Synthetic-review.wav")==std::string::npos &&
+                        ledger.find("Reviewed mix.wav")==std::string::npos &&
+                        ledger.find("FINAL_HOST_TARGET_NOT_QUALIFIED")!=std::string::npos);
+                };
+                inspect_literal("CUE_RAW_REFERENCE_BYTES_CHANGED","Audio\\Reviewed mix.wav");
+                require(cue_model.cue_inspections.stage(1)==djmeta::CueQueueStage::RawOnly &&
+                    cue_model.cue_inspections.counts({1}).literal_changed==1);
+                cue_model.entries[0].file_action_explicitly_staged=false;
+                inspect_literal("CUE_RAW_REFERENCE_AUDIO_ACTION_NOT_EXPLICIT","");
+                require(cue_model.cue_inspections.counts({1}).literal_changed==0);
+                cue_model.entries[0].file_action_explicitly_staged=true;
+                cue_model.entries[0].input.raw_relative_path="Album/Audio/Extension missing";
+                inspect_literal("CUE_RAW_REFERENCE_EXPLICIT_EXTENSION_REQUIRED","");
+                cue_model.entries[0].input.raw_relative_path="Album/Audio/Reviewed mix.wav";
+                inspect_literal("CUE_RAW_REFERENCE_BYTES_CHANGED","Audio\\Reviewed mix.wav");
+                require(read_cue_raw_on_demand(cue_fixture_handle,cue_fixture_url).raw_text==cue_fixture_bytes &&
+                    std::filesystem::last_write_time(cue_fixture_path)==cue_fixture_time);
+            }
             std::ifstream bulk_readback(copy_path,std::ios::binary);
             require(std::string(std::istreambuf_iterator<char>(bulk_readback),std::istreambuf_iterator<char>())==copy_wave);
 

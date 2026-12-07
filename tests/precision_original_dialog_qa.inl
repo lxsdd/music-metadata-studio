@@ -1710,4 +1710,46 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
     invalidate(studio);
     require(!IsWindow(stale_panel) && studio_precision_cue_view(studio)==nullptr);
     require(TabCtrl_GetCurSel(tabs)==0 && IsWindowEnabled(studio));
+    // Reentrant parent review may synchronously destroy the real child and
+    // its Workspace. Each read-only consumer must own the callable until it
+    // returns and refuse the retired frame before touching any more state.
+    for(const int consumer:{0,1,2,3}) {
+        auto retiring=std::make_unique<Workspace>();
+        auto* retiring_state=retiring.get();
+        const HWND retiring_dialog=create_precision_dialog(studio,std::move(retiring));
+        bool called=false,callback_survived=false;
+        auto lifetime=std::make_shared<int>(42);
+        const std::weak_ptr<int> observed=lifetime;
+        retiring_state->studio_review_check=[&,lifetime,retiring_dialog]() -> std::wstring {
+            called=true;
+            DestroyWindow(retiring_dialog); // actual WM_NCDESTROY deletes Workspace
+            callback_survived=!observed.expired();
+            return {};
+        };
+        lifetime.reset();
+        try {
+            if(consumer==0) {
+                const auto decision=current_cue_review_decision(*retiring_state);
+                require(!decision.copy_ready && !decision.single_ready &&
+                    !decision.batch_ready && !decision.all_postimages_current &&
+                    decision.reason==L"BLOCKED: Precision CUE workspace changed.");
+            } else if(consumer==1) {
+                update_reviewed_actions(*retiring_state);
+            } else if(consumer==2) {
+                require(studio_precision_cue_audit_summary(studio)==
+                    L"Precision CUE: blocked or not confirmed; inspect the Precision CUE tab.");
+            } else {
+                native_copy_audit_text_to_clipboard(studio,L"Synthetic retired CUE marker");
+                SendMessageW(retiring_dialog,WM_COMMAND,
+                    MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
+                require(precision_qa_clipboard_text(studio)==L"Synthetic retired CUE marker");
+            }
+            require(called && callback_survived && observed.expired());
+            require(!IsWindow(retiring_dialog) && g_precision_workspace==nullptr &&
+                    IsWindow(studio) && IsWindowEnabled(studio));
+        } catch(...) {
+            if(IsWindow(retiring_dialog)) DestroyWindow(retiring_dialog);
+            throw;
+        }
+    }
 }

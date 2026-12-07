@@ -1091,7 +1091,9 @@ std::wstring cue_inspection_summary(const PreviewState& state) {
         L", blocked "+std::to_wstring(s.blocked)+
         L", RAW-only "+std::to_wstring(s.raw_only)+
         L", original kept "+std::to_wstring(s.kept)+
-        L". No final FILE links qualified.";
+        L". Literal FILE previews (previous inspection; RAW ONLY): "+
+        std::to_wstring(s.literal_changed)+L" changed, "+
+        std::to_wstring(s.literal_noop)+L" exact no-op. No final FILE links qualified.";
 }
 
 // Independently bind the exact local staging and its cached raw name to
@@ -5169,7 +5171,8 @@ void undo_last_preview_action(HWND dialog, PreviewState& state) {
 void append_external_cue_file_reference_evidence(
     PreviewState& state, const PreviewEntry& entry,
     const djmeta::CueMetadataInventory& inventory,
-    std::vector<djmeta::online::FieldReviewRow>& rows) {
+    std::vector<djmeta::online::FieldReviewRow>& rows,
+    std::string_view raw_cue_bytes) {
     if (!is_external_cue_locator(entry.input.source_path)) return;
     const auto original = probe_host_file_readonly(entry.input.source_path);
     if (original.state != HostFileState::ExistingFile ||
@@ -5350,12 +5353,14 @@ void append_external_cue_file_reference_evidence(
     // user-visible impact assessment, not a new filename engine, and no RAW
     // spelling is ever promoted to a final foobar FileOps/CUE destination.
     std::vector<djmeta::CueRawRouteTrack> route_tracks(state.entries.size());
+    std::vector<bool> explicitly_staged(state.entries.size(),false);
     for(std::size_t i=0;i<state.entries.size();++i) {
         const auto& source=state.entries[i];
         auto& target=route_tracks[i];
         target.host_physical_key=source.observed_physical_key;
         target.source_guard=source.observed_source_guard;
         target.file_action=source.file_action;
+        explicitly_staged[i]=source.file_action_explicitly_staged;
         target.qualified_physical=source.input.physical_source_qualified &&
             source.handle->get_subsong_index()==0 &&
             !is_external_cue_locator(source.input.source_path);
@@ -5466,6 +5471,49 @@ void append_external_cue_file_reference_evidence(
     sidecar_row.state=djmeta::online::FieldReviewState::Blocked;
     sidecar_row.reason="cue_carrier_action_not_final_approval";
     rows.push_back(std::move(sidecar_row));
+    // Propose literal relative FILE spellings only for the already inspected
+    // complete graph. This is a byte-level what-if, not final FileOps.
+    auto literal=djmeta::CueRawReferencePreview{};
+    if(inventory.status==djmeta::CueSyntaxStatus::Parsed)
+        literal=djmeta::preview_raw_cue_references(
+            raw_cue_bytes,impact,sidecar,route_tracks,explicitly_staged,
+            entry.file_action,entry.input.destination_root,entry.input.raw_relative_path);
+    else literal.code="CUE_RAW_REFERENCE_SOURCE_SYNTAX_UNQUALIFIED";
+    // Re-read the exact carrier bytes before displaying any postimage or
+    // replacing its path-free receipt. No new file or writer is opened.
+    if(read_cue_raw_on_demand(entry.handle,entry.input.source_path).raw_text!=raw_cue_bytes)
+        throw std::runtime_error("External CUE bytes changed during literal reference preview.");
+    for(const auto& reference:literal.references) {
+        if(rows.size()>=10000)
+            throw std::invalid_argument("CUE literal reference display limit reached.");
+        djmeta::online::FieldReviewRow row;
+        row.field="FILE #"+std::to_string(reference.reference_index+1)+" / Literal reference preview";
+        row.original_values={reference.expected_filename};
+        row.candidate.field="Hypothetical relative FILE (RAW ONLY)";
+        row.candidate.provider="Local CUE byte preview (read-only)";
+        row.candidate.scope=djmeta::online::EvidenceScope::Edition;
+        row.candidate.source_id="cue-literal-reference:"+std::to_string(reference.reference_index+1);
+        row.candidate.values={reference.proposed_filename};
+        row.state=djmeta::online::FieldReviewState::Blocked;
+        row.reason="cue_literal_reference_not_final_approval";
+        rows.push_back(std::move(row));
+    }
+    if(rows.size()>=10000)
+        throw std::invalid_argument("CUE literal reference summary display limit reached.");
+    djmeta::online::FieldReviewRow literal_summary;
+    literal_summary.field="CUE / Literal FILE postimage";
+    literal_summary.candidate.field="Read-only byte preview; final host targets unqualified";
+    literal_summary.candidate.provider="Local CUE byte preview (read-only)";
+    literal_summary.candidate.scope=djmeta::online::EvidenceScope::Edition;
+    literal_summary.candidate.source_id="cue-literal-reference-summary";
+    literal_summary.candidate.values={literal.code+
+        (literal.rewrite.eligible
+            ? "; all FILE references covered; other CUE bytes preserved."
+            : "; no hypothetical FILE postimage produced.")+
+        std::string(" Final foobar FileOps targets and execution remain unqualified.")};
+    literal_summary.state=djmeta::online::FieldReviewState::Blocked;
+    literal_summary.reason="cue_literal_reference_not_final_approval";
+    rows.push_back(std::move(literal_summary));
     if(rows.size()>=10000)
         throw std::invalid_argument("CUE physical audit display limit reached.");
     djmeta::online::FieldReviewRow coverage;
@@ -5486,7 +5534,7 @@ void append_external_cue_file_reference_evidence(
     // Failed or truncated CUE inventory must never be recorded as inspected.
     state.cue_inspections.observe(current_cue_plan_rows(
         state,current_batch_route_inputs(state)));
-    state.cue_inspections.record(state.selected_track_index,impact,sidecar);
+    state.cue_inspections.record(state.selected_track_index,impact,sidecar,literal.code);
 }
 
 // Always independently derive the literal joint target from the current
@@ -11093,7 +11141,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
             // Shared source-only inventory for Inspect CUE and Discogs.
             auto fields=djmeta::online::cue_original_inventory_rows(inventory);
-            append_external_cue_file_reference_evidence(*state,entry,inventory,fields);
+            append_external_cue_file_reference_evidence(*state,entry,inventory,fields,raw.raw_text);
             state->candidate_rows = std::move(fields);
             state->candidate_source_index = state->selected_track_index;
             state->cue_inspection_mode = true;
