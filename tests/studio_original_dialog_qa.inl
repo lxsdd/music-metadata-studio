@@ -1652,6 +1652,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->online_raw_route_valid=false;
                     state->online_raw_route_before.clear(); state->online_raw_route_after.clear();
                     state->online_raw_target_observation.reset();
+                    update_table(*state); // same atomic queue refresh as the original field producer
                 };
                 stage_route_online();
                 SetDlgItemTextW(dialog,IDC_BATCH_PATTERN,
