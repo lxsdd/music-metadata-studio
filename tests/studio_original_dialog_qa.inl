@@ -403,11 +403,67 @@ void run_studio_original_dialog_qa(HWND dialog) {
         TabCtrl_SetCurSel(state->tabs,2);
         show_preview_page(dialog,*state,false,false);
         assert_display(ready);
+        // Original owner-data File plan: show actual scope eligibility on
+        // native controls, including mark loss after a real filter rebuild.
+        // None of these gestures authorizes a file or metadata writer.
+        require(ready.preview_allowed);
+        const auto previous_queue=state->location_queue;
+        const auto previous_file_marks=selected_native_view_ids(state->list,state->view_order);
+        const auto previous_sort=state->layout.sort_descending;
+        std::vector<djmeta::FileAction> previous_actions;
+        for(auto& entry:state->entries) {
+            previous_actions.push_back(entry.file_action);
+            entry.file_action=djmeta::FileAction::Move;
+        }
+        const auto file_scope_buttons=[&](bool selected,bool visible,bool all) {
+            require((IsWindowEnabled(GetDlgItem(dialog,IDC_BATCH_APPLY_SELECTED))!=FALSE)==selected);
+            require((IsWindowEnabled(GetDlgItem(dialog,IDC_BATCH_APPLY_VISIBLE))!=FALSE)==visible);
+            require((IsWindowEnabled(GetDlgItem(dialog,IDC_BATCH_APPLY_ALL))!=FALSE)==all);
+        };
+        state->location_queue=djmeta::BatchLocationQueue::All;
+        update_table(*state);
+        require(!state->view_order.empty());
+        ListView_SetItemState(state->list,-1,0,LVIS_SELECTED);
+        file_scope_buttons(false,true,true);
+        const auto marked_source=state->view_order.front();
+        ListView_SetItemState(state->list,0,LVIS_SELECTED,LVIS_SELECTED);
+        file_scope_buttons(true,true,true);
+        state->layout.sort_descending=!previous_sort;
+        update_table(*state);
+        require(selected_native_view_ids(state->list,state->view_order)==
+            std::vector<std::size_t>{marked_source});
+        file_scope_buttons(true,true,true);
+        state->location_queue=djmeta::BatchLocationQueue::FileActionSkipped;
+        update_table(*state);
+        require(state->view_order.empty() && ListView_GetSelectedCount(state->list)==0);
+        file_scope_buttons(false,false,true);
+        state->location_queue=djmeta::BatchLocationQueue::All;
+        update_table(*state);
+        file_scope_buttons(false,true,true); // no synthetic mark after filter
+        ListView_SetItemState(state->list,0,LVIS_SELECTED,LVIS_SELECTED);
+        file_scope_buttons(true,true,true);
+        state->refreshing=true;
+        update_workflow_audit_hint(*state);
+        file_scope_buttons(false,false,false);
+        state->refreshing=false;
+        update_workflow_audit_hint(*state);
+        file_scope_buttons(true,true,true);
+        state->layout.sort_descending=previous_sort;
+        state->location_queue=previous_queue;
+        for(std::size_t i=0;i<state->entries.size();++i)
+            state->entries[i].file_action=previous_actions[i];
+        update_table(*state);
+        ListView_SetItemState(state->list,-1,0,LVIS_SELECTED);
+        for(std::size_t i=0;i<state->view_order.size();++i)
+            if(std::find(previous_file_marks.begin(),previous_file_marks.end(),
+                         state->view_order[i])!=previous_file_marks.end())
+                ListView_SetItemState(state->list,static_cast<int>(i),LVIS_SELECTED,LVIS_SELECTED);
         ++state->table.raw_collision_items;
         const auto stale=current_unified_preview_decision(*state,state->entries.size());
         require(!stale.preview_allowed && stale.reason.find(L"file plan stale")!=std::wstring::npos);
         update_workflow_audit_hint(*state);
         assert_display(stale);
+        file_scope_buttons(false,false,false);
         TabCtrl_SetCurSel(state->tabs,1);
         show_preview_page(dialog,*state,true,false);
         assert_display(stale);

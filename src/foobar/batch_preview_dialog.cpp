@@ -230,6 +230,10 @@ struct PreviewState {
 #endif
     bool checking_snapshot = false;
     bool refreshing = false;
+    // Display-only cache of the last full File-plan gate. Selection notifications
+    // must not rerun the whole-batch audit; dispatch always recomputes it.
+    bool file_preview_gate_ready = false;
+    bool file_preview_visible_scope_valid = false;
     int initial_client_width = 0;
     int initial_client_height = 0;
     int active_dpi = 96;
@@ -811,6 +815,38 @@ std::vector<djmeta::CueRelatedCarrier> related_cues_for_selected_file(
 NativeUnifiedPreviewDecision current_unified_preview_decision(
     const PreviewState& state,std::size_t selected_count);
 
+void update_file_preview_scope_controls(PreviewState& state) {
+    if(!state.dialog || !state.tabs || !state.list) return;
+    const bool all=state.file_preview_gate_ready && !state.show_metadata &&
+        native_route_preview_snapshot_ready(state.stale,state.refreshing,
+            TabCtrl_GetCurSel(state.tabs)) &&
+        !state.entries.empty() && state.entries.size()<=100000;
+    const int displayed=ListView_GetItemCount(state.list);
+    const bool visible=all && state.file_preview_visible_scope_valid &&
+        displayed>0 && static_cast<std::size_t>(displayed)==state.view_order.size();
+    const auto marked=static_cast<std::size_t>(ListView_GetSelectedCount(state.list));
+    EnableWindow(GetDlgItem(state.dialog,IDC_BATCH_APPLY_SELECTED),
+        visible && marked>0 && marked<=state.view_order.size() ? TRUE : FALSE);
+    EnableWindow(GetDlgItem(state.dialog,IDC_BATCH_APPLY_VISIBLE),visible ? TRUE : FALSE);
+    EnableWindow(GetDlgItem(state.dialog,IDC_BATCH_APPLY_ALL),all ? TRUE : FALSE);
+}
+
+void publish_file_preview_gate(PreviewState& state,bool allowed) {
+    state.file_preview_gate_ready=allowed;
+    state.file_preview_visible_scope_valid=false;
+    if(allowed && !state.view_order.empty()) {
+        try {
+            (void)native_route_preview_source_ids(NativeRoutePreviewScope::Visible,
+                state.entries.size(),state.view_order,{});
+            state.file_preview_visible_scope_valid=true;
+        } catch(...) {
+            // An invalid visible projection must not enable selected/visible
+            // actions. All still denotes the independently captured batch.
+        }
+    }
+    update_file_preview_scope_controls(state);
+}
+
 void update_workflow_audit_hint(PreviewState& state) {
     if(!state.dialog || state.show_metadata) return;
     // A stale synthetic or live file plan may make the raw audit throw.
@@ -818,6 +854,7 @@ void update_workflow_audit_hint(PreviewState& state) {
     // never let the diagnostic display path abort the original HWND.
     const auto gate=current_unified_preview_decision(
         state,state.entries.size());
+    publish_file_preview_gate(state,gate.preview_allowed);
     if(!gate.preview_allowed) {
         const std::wstring blocked=L"Unified review/file/CUE: "+gate.reason+
             L" No writes.";
@@ -842,9 +879,7 @@ void update_workflow_audit_hint(PreviewState& state) {
         L". Action-stage filters show BLOCKED / RAW ONLY / SKIP from the "
         L"complete action ledger; Preview all and Audit still cover hidden "
         L"rows. No writes.";
-    const auto decision=current_unified_preview_decision(
-        state,state.entries.size());
-    const auto decision_hint=L" Unified review/file/CUE: "+decision.reason;
+    const auto decision_hint=L" Unified review/file/CUE: "+gate.reason;
     const auto cue_ids=captured_cue_carriers(state);
     const auto cue_summary=state.cue_inspections.plan.size()==state.entries.size()
         ? state.cue_inspections.counts(cue_ids) : djmeta::CueQueueCounts{};
@@ -901,6 +936,10 @@ std::vector<djmeta::CueQueuePlanRow> current_cue_plan_rows(
 }
 
 void update_table(PreviewState& state) {
+    // Invalidate the display cache before owner-data notifications remap rows.
+    state.file_preview_gate_ready=false;
+    state.file_preview_visible_scope_valid=false;
+    update_file_preview_scope_controls(state);
     // Preserve underlying identities, NOT virtual screen positions, when
     // a sort or user override causes displayed rows to change order.
     std::set<std::size_t> selected_entries;
@@ -5918,8 +5957,7 @@ void refresh_workspace_snapshot(PreviewState& state) {
         state.stale=false;
         prefill_musicbrainz_query(state);
         for (int id : {IDC_METADATA_ACCEPT, IDC_METADATA_REJECT,
-                       IDC_METADATA_RESET, IDC_METADATA_USE_VALUE,
-                       IDC_BATCH_APPLY_SELECTED, IDC_BATCH_APPLY_VISIBLE, IDC_BATCH_APPLY_ALL})
+                       IDC_METADATA_RESET, IDC_METADATA_USE_VALUE})
             EnableWindow(GetDlgItem(state.dialog,id), TRUE);
         SetWindowTextW(state.dialog,L"Music Metadata Studio - Prepare Tracks (Read-only)");
         update_table(state);
@@ -5935,6 +5973,11 @@ void refresh_workspace_snapshot(PreviewState& state) {
         throw;
     }
     state.refreshing=false;
+    // The rebuilding snapshot was deliberately ineligible during refresh.
+    // Re-publish the read-only File-plan gate after the completed transition.
+    if(TabCtrl_GetCurSel(state.tabs)==2 && !state.show_metadata)
+        publish_file_preview_gate(state,current_unified_preview_decision(
+            state,state.entries.size()).preview_allowed);
 }
 
 // Native context help, using HWND-owned tooltip storage and static immutable
@@ -9598,6 +9641,20 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                     static_cast<std::size_t>(info->item.iItem), info->item.iSubItem);
                 info->item.pszText = state->cell_buffer.data();
             }
+            return TRUE;
+        }
+        if (header && header->idFrom == IDC_BATCH_LIST &&
+            header->hwndFrom==state->list &&
+            (header->code==LVN_ITEMCHANGED || header->code==LVN_ODSTATECHANGED)) {
+            // Native single-row and owner-data range selection share the
+            // cheap display projection; neither grants approval or audits
+            // the batch again. The command handler still rechecks the IDs.
+            const bool selection_changed=header->code==LVN_ITEMCHANGED
+                ? ((reinterpret_cast<const NMLISTVIEW*>(lp)->uNewState ^
+                    reinterpret_cast<const NMLISTVIEW*>(lp)->uOldState)&LVIS_SELECTED)!=0
+                : ((reinterpret_cast<const NMLVODSTATECHANGE*>(lp)->uNewState ^
+                    reinterpret_cast<const NMLVODSTATECHANGE*>(lp)->uOldState)&LVIS_SELECTED)!=0;
+            if(selection_changed) update_file_preview_scope_controls(*state);
             return TRUE;
         }
         if (header && header->idFrom == IDC_BATCH_LIST &&
