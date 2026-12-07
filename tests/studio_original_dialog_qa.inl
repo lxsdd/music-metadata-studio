@@ -1703,9 +1703,29 @@ void run_studio_original_dialog_qa(HWND dialog) {
             // Exercise the real read-only batch audit against the actual WAV
             // and its reviewed local title-formatting output. Clipboard is
             // deliberately synthetic; a refused audit must not replace it.
+            // Exercise the same pinned SDK helpers used in the real Plan
+            // Review. Illegal punctuation may differ by SDK policy, but
+            // unsafe parents, drive-relative inputs and malformed leaf
+            // names must never become qualified paths or trigger I/O.
+            const auto sdk_plain=sdk_filename_variant_review("Album/Reviewed.wav");
+            require(sdk_plain.find(L"SDK classic: Reviewed.wav")!=std::wstring::npos &&
+                    sdk_plain.find(L"SDK modern: Reviewed.wav")!=std::wstring::npos &&
+                    sdk_plain.find(L"Replacement results agree.")!=std::wstring::npos);
+            const auto sdk_punct=sdk_filename_variant_review("Album/Artist: Mix?.wav");
+            require(sdk_punct.find(L"SDK classic: Artist- Mix.wav")!=std::wstring::npos &&
+                    sdk_punct.find(L"Replacement results differ.")!=std::wstring::npos);
+            const auto sdk_no_extension=sdk_filename_variant_review("Reviewed");
+            require(sdk_no_extension.find(L"SDK classic: Reviewed\n")!=std::wstring::npos);
+            for(const auto* unsafe:{"../Reviewed.wav","C:relative.wav","C:/Reviewed.wav",
+                    "/Reviewed.wav","Album//Reviewed.wav","Album/CON.mp3","Album/",
+                    "Album/Trailing. ","Album/Bad\nname.wav"})
+                require(sdk_filename_variant_review(unsafe).starts_with(L"Unavailable:"));
+            require(sdk_filename_variant_review(std::string(513,'a')).starts_with(L"Unavailable:"));
+            require(sdk_filename_variant_review(std::string("Bad\xFF",4)).starts_with(L"Unavailable:"));
             const auto checked_local_report=workflow_audit_summary(*state);
             require(checked_local_report.find(L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos);
             require(checked_local_report.find(L"Detached SDK tag checks include ")!=std::wstring::npos);
+            require(checked_local_report.find(L"SDK filename comparison")==std::wstring::npos);
             // Exercise the real Audit button, not a second dialog/test-only
             // renderer. The original workspace remains modeless and the
             // captured physical marks and local/online decisions stay intact.
@@ -1740,6 +1760,10 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(plan_report.find(L"PLAN REVIEW - READ-ONLY SNAPSHOT")==0 &&
                     plan_report.find(L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos &&
                     plan_report.find(L"Precision CUE:")!=std::wstring::npos &&
+                    plan_report.find(L"SDK filename comparison - ADVISORY ONLY")!=std::wstring::npos &&
+                    plan_report.find(L"SDK classic:")!=std::wstring::npos &&
+                    plan_report.find(L"SDK modern:")!=std::wstring::npos &&
+                    plan_report.find(L"No extension appended")!=std::wstring::npos &&
                     plan_report.find(L"No execution or overwrite is authorized.")!=std::wstring::npos);
             RECT plan_bounds{},button_bounds{},file_bounds{};
             require(GetWindowRect(plan_control,&plan_bounds)!=FALSE &&
@@ -1775,8 +1799,10 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(selected_native_view_ids(state->list,state->view_order)==plan_marked &&
                     state->preview_history.events().size()==plan_history);
             copy_workflow_audit(dialog,*state);
-            require(from_utf8(read_manual_clipboard_text(dialog)).find(
-                L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos);
+            const auto copied_plan_report=from_utf8(read_manual_clipboard_text(dialog));
+            require(copied_plan_report.find(
+                L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos &&
+                copied_plan_report.find(L"SDK filename comparison")==std::wstring::npos);
             const auto audit_must_refuse=[&](std::string_view expected) {
                 native_copy_audit_text_to_clipboard(dialog,L"Synthetic stale audit marker");
                 for(const bool attention_only:{false,true}) {
@@ -2050,7 +2076,12 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 auto& audio=cue_model.entries[0];
                 audio.file_action=djmeta::FileAction::Move;
                 audio.file_action_explicitly_staged=true;
-                audio.input.destination_root="Z:\\Library";
+                const auto destination_fixture=copy_directory/L"Synthetic-destination";
+                require(std::filesystem::create_directory(destination_fixture));
+                const auto destination_u8=destination_fixture.u8string();
+                const std::string destination_root(
+                    reinterpret_cast<const char*>(destination_u8.data()),destination_u8.size());
+                audio.input.destination_root=destination_root;
                 audio.input.raw_relative_path="Album/Audio/Reviewed mix.wav";
                 audio.input.semantic_proposals_pending=false;
                 reset_raw_target_observation(audio);
@@ -2064,7 +2095,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 carrier.observed_source_guard=cue_observed.source_guard;
                 carrier.file_action=djmeta::FileAction::Move;
                 carrier.file_action_explicitly_staged=true;
-                carrier.input.destination_root="Z:\\Library";
+                carrier.input.destination_root=destination_root;
                 carrier.input.raw_relative_path="Album/Reviewed.cue";
                 cue_model.entries.push_back(carrier);
                 cue_model.selected_track_index=1;
@@ -2072,7 +2103,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 const auto inv=djmeta::inspect_cue_metadata(raw.raw_text,raw.carrier);
                 require(raw.raw_text==cue_fixture_bytes && inv.status==djmeta::CueSyntaxStatus::Parsed);
                 const auto inspect_literal=[&](std::string_view expected_code,
-                                               std::string_view expected_reference) {
+                                               std::string_view expected_reference,
+                                               std::string_view expected_target="CUE_RAW_TARGET_ALL_MISSING_STABLE") {
                     cue_model.table=djmeta::describe_batch_preview(current_batch_route_inputs(cue_model));
                     std::vector<djmeta::online::FieldReviewRow> fields;
                     append_external_cue_file_reference_evidence(cue_model,
@@ -2091,7 +2123,34 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         reference->state==djmeta::online::FieldReviewState::Blocked &&
                         reference->original_values==std::vector<std::string>{"Synthetic-review.wav"} &&
                         reference->candidate.values==std::vector<std::string>{std::string(expected_reference)});
+                    const auto target=std::find_if(fields.begin(),fields.end(),[](const auto& row) {
+                        return row.candidate.source_id=="cue-literal-target-summary";
+                    });
+                    require(target!=fields.end() && target->state==djmeta::online::FieldReviewState::Blocked &&
+                        target->candidate.values.size()==1 &&
+                        target->candidate.values.front().starts_with(expected_target));
                     const auto ledger=cue_model.cue_inspections.export_tsv({1});
+                    require(ledger.find(expected_target)!=std::string::npos);
+                    // The actual native cell producer and complete queue
+                    // filter must agree with the inspected destination graph.
+                    cue_model.location_queue=djmeta::BatchLocationQueue::CueAll;
+                    const bool raw_ready=expected_target=="CUE_RAW_TARGET_ALL_MISSING_STABLE";
+                    const auto counts=cue_model.cue_inspections.counts({1});
+                    require(cue_model.cue_inspections.stage(1)==(raw_ready
+                        ? djmeta::CueQueueStage::RawOnly : djmeta::CueQueueStage::Blocked));
+                    require(counts.blocked==(raw_ready?0u:1u) &&
+                        counts.raw_only==(raw_ready?1u:0u));
+                    const auto status=cell_text(cue_model,1,3);
+                    require(status.find(raw_ready?L"RAW_ONLY_FINAL_CUE_UNQUALIFIED":L"BLOCKED")!=std::wstring::npos);
+                    const auto finding=expected_reference.empty()?expected_code:expected_target;
+                    if(!raw_ready)require(status.find(from_utf8(finding))!=std::wstring::npos);
+                    require(djmeta::filter_cue_queue_view(cue_model.cue_inspections,{1},{1,0},
+                            djmeta::BatchLocationQueue::CueAttention)==(raw_ready
+                        ? std::vector<std::size_t>{}:std::vector<std::size_t>{1}));
+                    require(cue_model.cue_inspections.next_attention({1},1)==(raw_ready?2u:1u));
+                    const auto attention=cue_model.cue_inspections.export_tsv({1},true);
+                    if(!raw_ready)require(attention.find("#2\tBLOCKED\tNOT_QUALIFIED")!=std::string::npos &&
+                        attention.find(finding)!=std::string::npos);
                     require(ledger.find(expected_code)!=std::string::npos &&
                         ledger.find("Synthetic-review.wav")==std::string::npos &&
                         ledger.find("Reviewed mix.wav")==std::string::npos &&
@@ -2101,13 +2160,47 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 require(cue_model.cue_inspections.stage(1)==djmeta::CueQueueStage::RawOnly &&
                     cue_model.cue_inspections.counts({1}).literal_changed==1);
                 cue_model.entries[0].file_action_explicitly_staged=false;
-                inspect_literal("CUE_RAW_REFERENCE_AUDIO_ACTION_NOT_EXPLICIT","");
+                inspect_literal("CUE_RAW_REFERENCE_AUDIO_ACTION_NOT_EXPLICIT","","CUE_RAW_TARGET_NOT_PREVIEWED");
                 require(cue_model.cue_inspections.counts({1}).literal_changed==0);
                 cue_model.entries[0].file_action_explicitly_staged=true;
                 cue_model.entries[0].input.raw_relative_path="Album/Audio/Extension missing";
-                inspect_literal("CUE_RAW_REFERENCE_EXPLICIT_EXTENSION_REQUIRED","");
+                inspect_literal("CUE_RAW_REFERENCE_EXPLICIT_EXTENSION_REQUIRED","","CUE_RAW_TARGET_NOT_PREVIEWED");
                 cue_model.entries[0].input.raw_relative_path="Album/Audio/Reviewed mix.wav";
                 inspect_literal("CUE_RAW_REFERENCE_BYTES_CHANGED","Audio\\Reviewed mix.wav");
+                require(cue_model.cue_inspections.counts({1}).literal_targets_missing==1);
+                require(!std::filesystem::exists(destination_fixture/L"Album"));
+                // Existing unrelated target must be reported, never
+                // overwritten. Creating/removing this fixture is QA only.
+                const auto target_folder=destination_fixture/L"Album"/L"Audio";
+                require(std::filesystem::create_directories(target_folder));
+                const auto target_file=target_folder/L"Reviewed mix.wav";
+                const std::string target_marker="Synthetic existing destination";
+                {std::ofstream out(target_file,std::ios::binary);
+                 out.write(target_marker.data(),static_cast<std::streamsize>(target_marker.size()));
+                 require(out.good());}
+                const auto target_time=std::filesystem::last_write_time(target_file);
+                inspect_literal("CUE_RAW_REFERENCE_BYTES_CHANGED","Audio\\Reviewed mix.wav","CUE_RAW_TARGET_EXISTS");
+                require(cue_model.cue_inspections.counts({1}).literal_targets_blocked==1);
+                {std::ifstream in(target_file,std::ios::binary);
+                 require(std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>())==target_marker);}
+                require(std::filesystem::last_write_time(target_file)==target_time);
+                require(std::filesystem::remove(target_file));
+                // A hardlink to the captured audio is a source alias, not a
+                // normal overwrite. Runner temp and fixture share a volume.
+                std::filesystem::create_hard_link(copy_path,target_file);
+                inspect_literal("CUE_RAW_REFERENCE_BYTES_CHANGED","Audio\\Reviewed mix.wav","CUE_RAW_TARGET_SOURCE_ALIAS");
+                require(std::filesystem::remove(target_file));
+                inspect_literal("CUE_RAW_REFERENCE_BYTES_CHANGED","Audio\\Reviewed mix.wav");
+                require(cue_model.cue_inspections.counts({1}).literal_targets_missing==1);
+                // An absent selected root cannot be treated as a merely
+                // absent child target, nor may the inspector create it.
+                const auto missing_root=destination_fixture/L"Absent root";
+                const auto missing_u8=missing_root.u8string();
+                const std::string absent(reinterpret_cast<const char*>(missing_u8.data()),missing_u8.size());
+                cue_model.entries[0].input.destination_root=absent;
+                cue_model.entries[1].input.destination_root=absent;
+                inspect_literal("CUE_RAW_REFERENCE_BYTES_CHANGED","Audio\\Reviewed mix.wav","CUE_RAW_TARGET_HOST_UNQUALIFIED");
+                require(!std::filesystem::exists(missing_root));
                 require(read_cue_raw_on_demand(cue_fixture_handle,cue_fixture_url).raw_text==cue_fixture_bytes &&
                     std::filesystem::last_write_time(cue_fixture_path)==cue_fixture_time);
             }

@@ -2280,10 +2280,31 @@ for marker in (
     "raw_cue_bytes,impact,sidecar,route_tracks,explicitly_staged,",
     "read_cue_raw_on_demand(entry.handle,entry.input.source_path).raw_text!=raw_cue_bytes",
     "cue_literal_reference_not_final_approval",
-    "state.cue_inspections.record(state.selected_track_index,impact,sidecar,literal.code)",
+    "state.cue_inspections.record(state.selected_track_index,impact,sidecar,literal.code,target_code)",
+    "inspect_literal_cue_destination_graph(",
+    "cue_literal_target_not_final_approval",
 ):
     if marker not in cue_inspect_source:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: native literal CUE reference preview missing "+marker)
+# A literal CUE destination observation covers the complete graph, not
+# just the carrier or a selected FILE. It remains separate from final paths.
+cue_literal_targets=workspace_dialog.split(
+    "std::string inspect_literal_cue_destination_graph(",1)[1].split(
+    "void append_external_cue_file_reference_evidence(",1)[0]
+for marker in (
+    "probe_host_file_readonly(path)",
+    "probe_raw_destination_parent_chain_readonly(path,root)",
+    "direct.push_back(observe(sidecar.raw_candidate))",
+    "linked.push_back(observe(sibling.source_candidate))",
+    "stable_raw_target_observation(item.file,reference.file)",
+    "stable_raw_destination_parent_chain(item.parents,reference.parents)",
+    "std::all_of(direct.begin(),direct.end(),stable)",
+    "std::all_of(linked.begin(),linked.end(),stable)",
+    "CUE_RAW_TARGET_SOURCE_ALIAS",
+    "CUE_RAW_TARGET_ALL_MISSING_STABLE",
+):
+    if marker not in cue_literal_targets:
+        raise SystemExit("STATIC FOOBAR AUDIT FAIL: native CUE literal target graph missing "+marker)
 if "cue_physical_selection_audit.h" not in workspace_dialog:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: native CUE source bridge header missing")
 
@@ -2331,6 +2352,8 @@ for marker in (
     "preview_cue_bound_file_batch(",
     "cue_bytes_change=out.review.decisions[cue_index].cue_bytes_write_needed",
     "UNIFIED_CUE_WHOLE_HOST_PLAN_CHANGED",
+    "UNIFIED_CUE_CARRIER_TARGET_EVIDENCE_MISSING",
+    "out.items[cue_index]=*host.cue_carrier_observed_item;",
 ):
     if marker not in unified_cue_header:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: detached combined CUE metadata/FileOps preflight missing "+marker)
@@ -2578,6 +2601,16 @@ for marker in ("void observe(", "void record(", "STALE_REINSPECT",
                "next_attention(", "export_tsv(", "NOT_QUALIFIED"):
     if marker not in cue_queue:
         raise SystemExit("STATIC CUE INSPECTION QUEUE FAIL: "+marker)
+# A successful literal byte preview without matching missing-target evidence
+# is still an actionable CUE blocker, not a clean RAW-only queue entry.
+for marker in ("cue_literal_reference_ready(r.raw_reference_code)",
+               'r.raw_target_code=="CUE_RAW_TARGET_ALL_MISSING_STABLE"',
+               "std::string_view literal_finding(",
+               "literal_reference_blocked", "literal_targets_unchecked"):
+    if marker not in cue_queue:
+        raise SystemExit("STATIC CUE LITERAL ATTENTION FAIL: "+marker)
+if "state.cue_inspections.literal_finding(row)" not in workspace_dialog:
+    raise SystemExit("STATIC NATIVE CUE LITERAL ATTENTION FAIL: missing row reason")
 for marker in ("state.cue_inspections.observe(", "state.cue_inspections.record(",
                "cue_ledger=state.cue_inspections.export_tsv(",
                "IDC_BATCH_NEXT_CUE", "revalidate_workspace(*state,true);"):
@@ -2873,3 +2906,12 @@ assert "open_studio_precision_cue_generator(dialog,selected,std::move(check_revi
 assert "std::move(preview_notice)" in batch_rules_guard
 assert "state.studio_preview_notice(plans.size(),release.tracks.size())" in precision
 print("PASS: Studio stale/confirmed-refresh/close retire the owned CUE preview")
+
+# SDK filename variants are local, bounded and never promoted to a FilePlan.
+sdk_name_preview=batch_rules_guard.split("std::wstring sdk_filename_variant_review(",1)[1].split("void show_workflow_audit(",1)[0]
+for marker in ("pfc::io::path::validateFileName(", "pfc::io::path::charReplaceDefault", "pfc::io::path::charReplaceModern", "raw_relative_path_lexically_safe", "shown>=8", "ADVISORY ONLY"):
+    assert marker in sdk_name_preview, "Missing SDK filename comparison gate: "+marker
+for forbidden in ("probe_host_file_readonly(", "probe_raw_destination_parent_chain_readonly(", "filesystem_target_checked", "cue_dependencies_checked", "target_key="):
+    assert forbidden not in sdk_name_preview, "SDK filename comparison must not grant destination evidence: "+forbidden
+assert "report+native_sdk_filename_review(state)" in batch_rules_guard
+print("PASS: native local-only SDK filename comparison remains advisory")
