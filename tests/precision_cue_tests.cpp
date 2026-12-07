@@ -530,6 +530,11 @@ void test_cue_diff_rejects_incoherent_generated_plan() {
         assert(audit.state == PrecisionCueAuditState::Rejected);
         assert(audit.differences.empty()); // fail closed, never partial evidence
     };
+    for(std::int64_t start_ms=1;start_ms<=6;++start_ms) {
+        auto shifted=plan;
+        shifted.boundaries[0].elapsed_ms=start_ms; // still rounds to frame zero
+        reject(shifted); // a generated disc must start at exactly zero ms
+    }
     auto invalid = plan;
     invalid.boundaries[1].elapsed_ms = 20; // 20 ms is frame 2, not frame 1
     reject(invalid);

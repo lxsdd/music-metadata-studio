@@ -598,6 +598,25 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             // plan and assigned physical source; no external CUE is created.
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
             require(precision_qa_clipboard_text(dialog)==from_utf8(history_cues[0]));
+            {
+                // Audit the actual dialog's detached reviewed plan. A corrupt
+                // sub-frame origin is invalid, even if INDEX remains 00:00:00.
+                require(state->reviewed_exports.size()==1 && state->reviewed_exports[0]);
+                const auto reviewed=state->reviewed_exports[0]->request.plan;
+                std::vector<djmeta::PrecisionCueReferenceBoundary> reference;
+                for(const auto& boundary:reviewed.boundaries)
+                    reference.push_back({boundary.track_number,boundary.cue_frame});
+                require(djmeta::audit_precision_cue_boundaries(reviewed,reference).state==
+                        djmeta::PrecisionCueAuditState::ExactFrames);
+                for(std::int64_t start_ms=1;start_ms<=6;++start_ms) {
+                    auto shifted=reviewed; shifted.boundaries[0].elapsed_ms=start_ms;
+                    const auto audit=djmeta::audit_precision_cue_boundaries(shifted,reference);
+                    require(audit.state==djmeta::PrecisionCueAuditState::Rejected && audit.differences.empty() &&
+                            audit.exact_count==0 && audit.within_one_frame_count==0 && audit.review_count==0);
+                }
+                require(state->reviewed_cues==history_cues && current_cue_review_decision(*state).copy_ready &&
+                        precision_qa_clipboard_text(dialog)==from_utf8(history_cues[0]));
+            }
             TOOLINFOW release_copy_help{}; wchar_t release_copy_tip[512]{};
             release_copy_help.cbSize=sizeof(release_copy_help); release_copy_help.hwnd=dialog;
             release_copy_help.uId=reinterpret_cast<UINT_PTR>(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE));

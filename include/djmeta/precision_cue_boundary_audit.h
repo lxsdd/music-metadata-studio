@@ -90,7 +90,7 @@ inline PrecisionCueAuditResult audit_precision_cue_boundaries(
             // outside the physical audio clock, not merely a large drift.
             expected.cue_frame < 0 || expected.cue_frame >= total_frames ||
             expected.cue_frame > max_frame ||
-            (i == 0 && (predicted.cue_frame != 0 || expected.cue_frame != 0)) ||
+            (i == 0 && (predicted.elapsed_ms != 0 || predicted.cue_frame != 0 || expected.cue_frame != 0)) ||
             (i != 0 && (predicted.cue_frame <= last_predicted ||
                         expected.cue_frame <= last_reference))) {
             return PrecisionCueAuditResult{};
