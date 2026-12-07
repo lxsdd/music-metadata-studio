@@ -54,6 +54,7 @@
 #include <filesystem>
 #include <functional>
 #ifdef MMS_DIALOG_DISPATCH_QA
+#include <locale>
 #include <fstream>
 #include <source_location>
 #endif

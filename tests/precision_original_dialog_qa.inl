@@ -1,3 +1,9 @@
+// Mimic a host numeric locale without relying on installed OS languages.
+class PrecisionQaGroupedNumbers final : public std::numpunct<char> {
+    char do_thousands_sep() const override { return '.'; }
+    std::string do_grouping() const override { return "\3"; }
+};
+
 // Observe real commands and forward every message to the production HWND.
 struct PrecisionKeyboardQaCommands { unsigned searches=0, lookups=0, cancels=0; };
 LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
@@ -492,6 +498,44 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             SendMessageW(state->tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&release_copy_help));
             require(std::wstring(release_copy_tip).find(L"tracklist")!=std::wstring::npos &&
                     std::wstring(release_copy_tip).find(L"Preview again")!=std::wstring::npos);
+            {
+                // Synthetic long captured duration, not a decoded long MP3.
+                // Exercise actual assigned Preview and Copy under a grouped
+                // host locale, then revalidate after that locale is restored.
+                struct RestoreNumericLocale {
+                    std::locale previous=std::locale();
+                    ~RestoreNumericLocale() { std::locale::global(previous); }
+                } numeric_locale;
+                state->files[0].duration_ms=60001000;
+                state->release->tracks={{1,1,"Long synthetic opening","Synthetic artist",60000000},
+                                        {1,2,"Synthetic finale","Synthetic artist",1000}};
+                std::locale::global(std::locale(std::locale::classic(),new PrecisionQaGroupedNumbers));
+                (void)preview_history_report();
+                require(state->reviewed_cues.size()==1 &&
+                        state->reviewed_cues[0].find("INDEX 01 1000:00:00")!=std::string::npos &&
+                        state->reviewed_cues[0].find("1.000:")==std::string::npos &&
+                        IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                        !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                const auto locale_cue=state->reviewed_cues[0];
+                CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+                update_reviewed_actions(*state);
+                require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
+                require(precision_qa_clipboard_text(dialog)==from_utf8(locale_cue));
+                std::locale::global(numeric_locale.previous);
+                update_reviewed_actions(*state);
+                require(state->reviewed_preview_ready && state->reviewed_cues[0]==locale_cue &&
+                        IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_CHECKED &&
+                        IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                require(!fs::exists(directory/"Synthetic-history.cue"));
+                std::ifstream source_bytes(physical.physical_absolute_path,std::ios::binary);
+                require(std::string(std::istreambuf_iterator<char>(source_bytes),std::istreambuf_iterator<char>())==
+                        "synthetic history source bytes");
+                state->files[0].duration_ms=physical.duration_ms;
+                state->release=history_release;
+                (void)preview_history_report(); // New plan never inherits confirmation.
+                require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+            }
             const std::array<std::function<void()>,4> edition_changes{{
                 [&]{state->release->provider_release_id+="-other";},
                 [&]{++state->release->tracks[0].duration_ms;},
