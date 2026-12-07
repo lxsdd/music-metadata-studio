@@ -2906,3 +2906,12 @@ assert "open_studio_precision_cue_generator(dialog,selected,std::move(check_revi
 assert "std::move(preview_notice)" in batch_rules_guard
 assert "state.studio_preview_notice(plans.size(),release.tracks.size())" in precision
 print("PASS: Studio stale/confirmed-refresh/close retire the owned CUE preview")
+
+# SDK filename variants are local, bounded and never promoted to a FilePlan.
+sdk_name_preview=batch_rules_guard.split("std::wstring sdk_filename_variant_review(",1)[1].split("void show_workflow_audit(",1)[0]
+for marker in ("pfc::io::path::validateFileName(", "pfc::io::path::charReplaceDefault", "pfc::io::path::charReplaceModern", "raw_relative_path_lexically_safe", "shown>=8", "ADVISORY ONLY"):
+    assert marker in sdk_name_preview, "Missing SDK filename comparison gate: "+marker
+for forbidden in ("probe_host_file_readonly(", "probe_raw_destination_parent_chain_readonly(", "filesystem_target_checked", "cue_dependencies_checked", "target_key="):
+    assert forbidden not in sdk_name_preview, "SDK filename comparison must not grant destination evidence: "+forbidden
+assert "report+native_sdk_filename_review(state)" in batch_rules_guard
+print("PASS: native local-only SDK filename comparison remains advisory")

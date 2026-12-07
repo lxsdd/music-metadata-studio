@@ -1703,9 +1703,29 @@ void run_studio_original_dialog_qa(HWND dialog) {
             // Exercise the real read-only batch audit against the actual WAV
             // and its reviewed local title-formatting output. Clipboard is
             // deliberately synthetic; a refused audit must not replace it.
+            // Exercise the same pinned SDK helpers used in the real Plan
+            // Review. Illegal punctuation may differ by SDK policy, but
+            // unsafe parents, drive-relative inputs and malformed leaf
+            // names must never become qualified paths or trigger I/O.
+            const auto sdk_plain=sdk_filename_variant_review("Album/Reviewed.wav");
+            require(sdk_plain.find(L"SDK classic: Reviewed.wav")!=std::wstring::npos &&
+                    sdk_plain.find(L"SDK modern: Reviewed.wav")!=std::wstring::npos &&
+                    sdk_plain.find(L"Replacement results agree.")!=std::wstring::npos);
+            const auto sdk_punct=sdk_filename_variant_review("Album/Artist: Mix?.wav");
+            require(sdk_punct.find(L"SDK classic: Artist- Mix.wav")!=std::wstring::npos &&
+                    sdk_punct.find(L"Replacement results differ.")!=std::wstring::npos);
+            const auto sdk_no_extension=sdk_filename_variant_review("Reviewed");
+            require(sdk_no_extension.find(L"SDK classic: Reviewed\n")!=std::wstring::npos);
+            for(const auto* unsafe:{"../Reviewed.wav","C:relative.wav","C:/Reviewed.wav",
+                    "/Reviewed.wav","Album//Reviewed.wav","Album/CON.mp3","Album/",
+                    "Album/Trailing. ","Album/Bad\nname.wav"})
+                require(sdk_filename_variant_review(unsafe).starts_with(L"Unavailable:"));
+            require(sdk_filename_variant_review(std::string(513,'a')).starts_with(L"Unavailable:"));
+            require(sdk_filename_variant_review(std::string("Bad")+char(0xff)).starts_with(L"Unavailable:"));
             const auto checked_local_report=workflow_audit_summary(*state);
             require(checked_local_report.find(L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos);
             require(checked_local_report.find(L"Detached SDK tag checks include ")!=std::wstring::npos);
+            require(checked_local_report.find(L"SDK filename comparison")==std::wstring::npos);
             // Exercise the real Audit button, not a second dialog/test-only
             // renderer. The original workspace remains modeless and the
             // captured physical marks and local/online decisions stay intact.
@@ -1740,6 +1760,10 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(plan_report.find(L"PLAN REVIEW - READ-ONLY SNAPSHOT")==0 &&
                     plan_report.find(L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos &&
                     plan_report.find(L"Precision CUE:")!=std::wstring::npos &&
+                    plan_report.find(L"SDK filename comparison - ADVISORY ONLY")!=std::wstring::npos &&
+                    plan_report.find(L"SDK classic:")!=std::wstring::npos &&
+                    plan_report.find(L"SDK modern:")!=std::wstring::npos &&
+                    plan_report.find(L"No extension appended")!=std::wstring::npos &&
                     plan_report.find(L"No execution or overwrite is authorized.")!=std::wstring::npos);
             RECT plan_bounds{},button_bounds{},file_bounds{};
             require(GetWindowRect(plan_control,&plan_bounds)!=FALSE &&
@@ -1775,8 +1799,10 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(selected_native_view_ids(state->list,state->view_order)==plan_marked &&
                     state->preview_history.events().size()==plan_history);
             copy_workflow_audit(dialog,*state);
-            require(from_utf8(read_manual_clipboard_text(dialog)).find(
-                L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos);
+            const auto copied_plan_report=from_utf8(read_manual_clipboard_text(dialog));
+            require(copied_plan_report.find(
+                L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos &&
+                copied_plan_report.find(L"SDK filename comparison")==std::wstring::npos);
             const auto audit_must_refuse=[&](std::string_view expected) {
                 native_copy_audit_text_to_clipboard(dialog,L"Synthetic stale audit marker");
                 for(const bool attention_only:{false,true}) {

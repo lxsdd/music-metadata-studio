@@ -1364,6 +1364,69 @@ std::wstring workflow_audit_summary(
     return report;
 }
 
+// Compare the actual pinned SDK's two filename replacement policies on
+// the last component only. This is a local display, not a path renderer.
+// Never sanitize a root or a directory, infer extensions, inspect a
+// hypothetical destination or feed these strings back into the plan.
+std::wstring sdk_filename_variant_review(std::string_view raw) {
+    constexpr auto refused=L"Unavailable: unsafe or oversized raw name.";
+    if(raw.empty() || raw.size()>2048 || raw.front()=='/' || raw.front()=='\\' ||
+       (raw.size()>=2 && raw[1]==':'))
+        return refused;
+    const auto split=raw.find_last_of("/\\");
+    const auto leaf=std::string(raw.substr(split==std::string_view::npos?0:split+1));
+    if(leaf.empty() || leaf.size()>512 ||
+       (split!=std::string_view::npos &&
+        !djmeta::raw_relative_path_lexically_safe(raw.substr(0,split))))
+        return refused;
+    // Allow only ordinary illegal filename punctuation in the leaf for
+    // comparison. The existing conservative guard still rejects controls,
+    // bidi overrides, malformed UTF-8, traversal, reserved devices and
+    // ambiguous trailing spaces/dots. Do not repair the original input.
+    auto masked=leaf;
+    for(auto& ch:masked)
+        if(std::string_view("<>:\"|?*").find(ch)!=std::string_view::npos) ch='_';
+    if(!djmeta::raw_relative_path_lexically_safe(masked)) return refused;
+    const auto classic=pfc::io::path::validateFileName(
+        pfc::string(leaf.c_str()),false,true,pfc::io::path::charReplaceDefault);
+    const auto modern=pfc::io::path::validateFileName(
+        pfc::string(leaf.c_str()),false,true,pfc::io::path::charReplaceModern);
+    const std::string classic_name=classic.c_str(), modern_name=modern.c_str();
+    const auto display=[](const std::string& value) {
+        return djmeta::raw_relative_path_lexically_safe(value) &&
+               value.find_first_of("/\\")==std::string::npos
+            ? from_utf8(value):std::wstring(L"(blocked by lexical guard)");
+    };
+    return L"Raw filename: "+from_utf8(leaf)+
+        L"\n  SDK classic: "+display(classic_name)+
+        L"\n  SDK modern: "+display(modern_name)+
+        (classic_name==modern_name?L"\n  Replacement results agree.":
+                                    L"\n  Replacement results differ.");
+}
+
+std::wstring native_sdk_filename_review(const PreviewState& state) {
+    const auto inputs=current_batch_route_inputs(state);
+    std::wstring text=L"\n\nSDK filename comparison - ADVISORY ONLY\n"
+        L"Actual SDK helpers, preserveExt=true. No extension appended; no directory "
+        L"sanitization, final File Operations policy, destination probe or CUE link approval. "
+        L"First 8 explicitly staged file actions in source order; local display only.";
+    std::size_t active=0, shown=0;
+    for(std::size_t i=0;i<inputs.size();++i) {
+        const auto& row=state.entries[i];
+        if(!row.file_action_explicitly_staged || row.file_action==djmeta::FileAction::None)
+            continue;
+        ++active;
+        if(shown>=8) continue;
+        ++shown;
+        text+=L"\n#"+std::to_wstring(i+1)+L" "+
+            from_utf8(djmeta::file_action_label(row.file_action))+L": "+
+            sdk_filename_variant_review(inputs[i].raw_relative_path);
+    }
+    if(!active) text+=L"\nNo explicitly staged file actions.";
+    if(active>shown) text+=L"\nAdditional staged rows not displayed: "+std::to_wstring(active-shown);
+    return text;
+}
+
 void show_workflow_audit(HWND dialog,PreviewState& state) {
     if(state.plan_review_visible) {
         hide_plan_review(state);
@@ -1389,9 +1452,12 @@ void show_workflow_audit(HWND dialog,PreviewState& state) {
         L"Review the combined metadata, file-location and Precision CUE evidence. "
         L"No execution or overwrite is authorized. Back to files returns to your unchanged selection. "
         L"Copy audit and Copy issues independently recheck the complete batch.\r\n\r\n";
-    for(std::size_t i=0;i<report.size();++i) {
-        if(report[i]==L'\n' && (i==0 || report[i-1]!=L'\r')) text+=L'\r';
-        text+=report[i];
+    // Only the local modeless Plan Review gets filename examples. Keep
+    // copy/audit receipts path-free and leave the underlying plan untouched.
+    const auto local_report=report+native_sdk_filename_review(state);
+    for(std::size_t i=0;i<local_report.size();++i) {
+        if(local_report[i]==L'\n' && (i==0 || local_report[i-1]!=L'\r')) text+=L'\r';
+        text+=local_report[i];
     }
     if(text.size()>65536)
         throw std::invalid_argument("Plan review exceeds its display bound; use Copy audit.");
