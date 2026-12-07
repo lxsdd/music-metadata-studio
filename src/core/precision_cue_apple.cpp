@@ -1,5 +1,6 @@
 #include "djmeta/precision_cue_apple.h"
 #include "djmeta/precision_cue_deezer.h"
+#include "djmeta/precision_cue_unicode_text.h"
 
 #include <algorithm>
 #include <charconv>
@@ -235,8 +236,10 @@ const JsonValue& get(const JsonValue& root, std::string_view key, JsonValue::Typ
 
 std::string text(const JsonValue& v, std::string_view field) {
     auto x = get(v, field, JsonValue::Type::String).raw;
-    if (x.empty() || x.size() > 4096 || !utf8_valid(x)) reject("invalid Apple text");
-    for (unsigned char c : x) if (c < 0x20u || c == 0x7fu) reject("Apple control in metadata");
+    // Shared Apple/Deezer catalog boundary: reject deceptive controls
+    // before native result labels, not only when generating a later CUE.
+    if (x.empty() || x.size() > 4096 || !precision_cue_safe_unicode_text(x))
+        reject("Invalid provider text: malformed Unicode or hidden controls");
     return x;
 }
 

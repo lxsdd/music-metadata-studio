@@ -1,3 +1,21 @@
+// Mimic a host numeric locale without relying on installed OS languages.
+class PrecisionQaGroupedNumbers final : public std::numpunct<char> {
+    char do_thousands_sep() const override { return '.'; }
+    std::string do_grouping() const override { return "\3"; }
+};
+
+// Scoped fault injection on the original COMBOBOX, not a replacement UI.
+struct PrecisionCatalogQaInsertionFault {
+    std::size_t calls=0,fail_at=0;
+    LRESULT failure=CB_ERRSPACE;
+};
+LRESULT CALLBACK precision_catalog_qa_insertion_proc(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& fault=*reinterpret_cast<PrecisionCatalogQaInsertionFault*>(data);
+    if(message==CB_ADDSTRING && ++fault.calls==fault.fail_at) return fault.failure;
+    return DefSubclassProc(window,message,wp,lp);
+}
+
 // Observe real commands and forward every message to the production HWND.
 struct PrecisionKeyboardQaCommands { unsigned searches=0, lookups=0, cancels=0; };
 LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
@@ -249,6 +267,101 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             }
             SetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,L"Synthetic album");
         }
+        // Original parser -> worker-shaped completion -> actual timer/result
+        // HWND. Synthetic JSON only: no HTTP, credentials or provider QA claim.
+        {
+            const auto publish_catalog=[&](const std::string& json,bool deezer=false) {
+                SetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,L"Synthetic album");
+                state->lookup_url="Synthetic album";
+                reset_disc_controls(*state); clear_search_results(*state); state->deezer_reference.reset();
+                state->input_revision.begin_request();
+                state->job=std::make_shared<LookupJob>();
+                state->job->kind=deezer?PrecisionCueJobKind::DeezerSearch:PrecisionCueJobKind::AppleSearch;
+                try {
+                    if(deezer) state->job->deezer_reference=djmeta::parse_deezer_precision_cue_album(json,"12345");
+                    else state->job->hits=djmeta::parse_apple_precision_cue_album_search(json);
+                } catch(const std::exception& error) {state->job->error=error.what();}
+                update_lookup_ui(*state,true);
+                state->job->ready.store(true);
+                SendMessageW(dialog,WM_TIMER,kPollTimer,0);
+            };
+            const std::string title="Über 東京 Café 👩‍🎤 می‌کس";
+            const auto safe_json=std::string(R"({"resultCount":1,"results":[{"wrapperType":"collection","collectionId":12345,"collectionName":")")+
+                title+R"(","artistName":"Artist","trackCount":4}]})";
+            publish_catalog(safe_json);
+            require(!state->job && state->search_hits.size()==1 && state->search_hits[0].title==title);
+            const auto combo=GetDlgItem(dialog,IDC_PRECISION_ALBUM_RESULTS);
+            const auto expected=from_utf8(title+" / Artist (4 tracks; Apple 12345)");
+            const auto length=SendMessageW(combo,CB_GETLBTEXTLEN,0,0);
+            require(length==static_cast<LRESULT>(expected.size()));
+            std::wstring label(expected.size()+1,L'\0');
+            require(SendMessageW(combo,CB_GETLBTEXT,0,reinterpret_cast<LPARAM>(label.data()))==length);
+            label.resize(expected.size()); require(label==expected);
+            for(const auto* control:{R"(\u202e)",R"(\u0085)"}) {
+                // A later poisoned hit must not publish the earlier safe hit.
+                const auto poisoned=std::string(R"({"resultCount":2,"results":[{"wrapperType":"collection","collectionId":12345,"collectionName":"Safe","artistName":"Artist","trackCount":4},{"wrapperType":"collection","collectionId":67890,"collectionName":"Unsafe)")+
+                    control+R"(","artistName":"Artist","trackCount":4}]})";
+                publish_catalog(poisoned);
+                require(!state->job && state->search_hits.empty() &&
+                        SendMessageW(combo,CB_GETCOUNT,0,0)==0 && !state->reviewed_preview_ready &&
+                        SendMessageW(combo,CB_GETCURSEL,0,0)==CB_ERR &&
+                        !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                wchar_t error[1024]{}; GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,error,1024);
+                require(std::wstring(error).find(L"malformed Unicode or hidden controls")!=std::wstring::npos);
+            }
+            publish_catalog(R"({"id":12345,"title":"Unsafe\u202e","artist":{"name":"Artist"},"nb_tracks":1,"tracks":{"data":[{"id":1,"title":"Track","artist":{"name":"Artist"},"disk_number":1,"track_position":1,"duration":60}],"total":1}})",true);
+            require(!state->job && !state->deezer_reference && state->search_hits.empty() &&
+                    SendMessageW(combo,CB_GETCOUNT,0,0)==0 && !state->reviewed_preview_ready);
+        }
+        // A failed native insertion must publish neither a prefix of visible
+        // editions nor a hidden complete model. Retry stays source-ordered.
+        {
+            const HWND albums=GetDlgItem(dialog,IDC_PRECISION_ALBUM_RESULTS);
+            PrecisionCatalogQaInsertionFault fault;
+            require(SetWindowSubclass(albums,precision_catalog_qa_insertion_proc,75,
+                reinterpret_cast<DWORD_PTR>(&fault))!=FALSE);
+            struct RemoveInsertionFault {
+                HWND albums;
+                ~RemoveInsertionFault() {if(IsWindow(albums)) RemoveWindowSubclass(albums,precision_catalog_qa_insertion_proc,75);}
+            } remove_fault{albums};
+            const std::string json=R"({"resultCount":2,"results":[{"wrapperType":"collection","collectionId":12345,"collectionName":"First edition","artistName":"Artist","trackCount":4},{"wrapperType":"collection","collectionId":67890,"collectionName":"Second edition","artistName":"Artist","trackCount":5}]})";
+            const auto complete=[&](bool deezer) {
+                SetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,L"Synthetic album");
+                state->lookup_url="Synthetic album";
+                reset_disc_controls(*state); clear_search_results(*state); state->deezer_reference.reset();
+                state->input_revision.begin_request();
+                state->job=std::make_shared<LookupJob>();
+                state->job->kind=deezer?PrecisionCueJobKind::DeezerSearch:PrecisionCueJobKind::AppleSearch;
+                state->job->hits=djmeta::parse_apple_precision_cue_album_search(json);
+                if(deezer) {
+                    djmeta::PrecisionCueRelease reference;
+                    reference.provider="deezer"; reference.provider_release_id="synthetic-publication-reference";
+                    state->job->deezer_reference=std::move(reference); // cached synthetic identity, not API proof
+                }
+                update_lookup_ui(*state,true);
+                state->job->ready.store(true);
+                SendMessageW(dialog,WM_TIMER,kPollTimer,0);
+            };
+            for(const bool deezer:{false,true})
+                for(const LRESULT error:std::array<LRESULT,2>{CB_ERR,CB_ERRSPACE})
+                    for(const auto fail_at:{std::size_t{1},std::size_t{2}}) {
+                        fault={0,fail_at,error}; complete(deezer);
+                        require(fault.calls==fail_at && !state->job && state->search_hits.empty() &&
+                                state->search_query.empty() && !state->deezer_reference &&
+                                SendMessageW(albums,CB_GETCOUNT,0,0)==0 &&
+                                SendMessageW(albums,CB_GETCURSEL,0,0)==CB_ERR &&
+                                !state->reviewed_preview_ready &&
+                                !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                        wchar_t error_text[1024]{}; GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,error_text,1024);
+                        require(std::wstring(error_text).find(L"complete Apple candidate list; retry")!=std::wstring::npos);
+                        fault={0,0,error}; complete(deezer);
+                        require(fault.calls==2 && !state->job && state->search_hits.size()==2 &&
+                                state->search_hits[0].collection_id=="12345" && state->search_hits[1].collection_id=="67890" &&
+                                state->search_query=="Synthetic album" && state->deezer_reference.has_value()==deezer &&
+                                SendMessageW(albums,CB_GETCOUNT,0,0)==2 && !state->reviewed_preview_ready);
+                    }
+            clear_search_results(*state); state->deezer_reference.reset();
+        }
         // A current synthetic search response must populate the real COMBOBOX.
         state->lookup_url="Synthetic album";
         state->input_revision.begin_request();
@@ -485,6 +598,25 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             // plan and assigned physical source; no external CUE is created.
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
             require(precision_qa_clipboard_text(dialog)==from_utf8(history_cues[0]));
+            {
+                // Audit the actual dialog's detached reviewed plan. A corrupt
+                // sub-frame origin is invalid, even if INDEX remains 00:00:00.
+                require(state->reviewed_exports.size()==1 && state->reviewed_exports[0]);
+                const auto reviewed=state->reviewed_exports[0]->request.plan;
+                std::vector<djmeta::PrecisionCueReferenceBoundary> reference;
+                for(const auto& boundary:reviewed.boundaries)
+                    reference.push_back({boundary.track_number,boundary.cue_frame});
+                require(djmeta::audit_precision_cue_boundaries(reviewed,reference).state==
+                        djmeta::PrecisionCueAuditState::ExactFrames);
+                for(std::int64_t start_ms=1;start_ms<=6;++start_ms) {
+                    auto shifted=reviewed; shifted.boundaries[0].elapsed_ms=start_ms;
+                    const auto audit=djmeta::audit_precision_cue_boundaries(shifted,reference);
+                    require(audit.state==djmeta::PrecisionCueAuditState::Rejected && audit.differences.empty() &&
+                            audit.exact_count==0 && audit.within_one_frame_count==0 && audit.review_count==0);
+                }
+                require(state->reviewed_cues==history_cues && current_cue_review_decision(*state).copy_ready &&
+                        precision_qa_clipboard_text(dialog)==from_utf8(history_cues[0]));
+            }
             TOOLINFOW release_copy_help{}; wchar_t release_copy_tip[512]{};
             release_copy_help.cbSize=sizeof(release_copy_help); release_copy_help.hwnd=dialog;
             release_copy_help.uId=reinterpret_cast<UINT_PTR>(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE));
@@ -492,6 +624,44 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             SendMessageW(state->tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&release_copy_help));
             require(std::wstring(release_copy_tip).find(L"tracklist")!=std::wstring::npos &&
                     std::wstring(release_copy_tip).find(L"Preview again")!=std::wstring::npos);
+            {
+                // Synthetic long captured duration, not a decoded long MP3.
+                // Exercise actual assigned Preview and Copy under a grouped
+                // host locale, then revalidate after that locale is restored.
+                struct RestoreNumericLocale {
+                    std::locale previous=std::locale();
+                    ~RestoreNumericLocale() { std::locale::global(previous); }
+                } numeric_locale;
+                state->files[0].duration_ms=60001000;
+                state->release->tracks={{1,1,"Long synthetic opening","Synthetic artist",60000000},
+                                        {1,2,"Synthetic finale","Synthetic artist",1000}};
+                std::locale::global(std::locale(std::locale::classic(),new PrecisionQaGroupedNumbers));
+                (void)preview_history_report();
+                require(state->reviewed_cues.size()==1 &&
+                        state->reviewed_cues[0].find("INDEX 01 1000:00:00")!=std::string::npos &&
+                        state->reviewed_cues[0].find("1.000:")==std::string::npos &&
+                        IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                        !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                const auto locale_cue=state->reviewed_cues[0];
+                CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+                update_reviewed_actions(*state);
+                require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
+                require(precision_qa_clipboard_text(dialog)==from_utf8(locale_cue));
+                std::locale::global(numeric_locale.previous);
+                update_reviewed_actions(*state);
+                require(state->reviewed_preview_ready && state->reviewed_cues[0]==locale_cue &&
+                        IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_CHECKED &&
+                        IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                require(!fs::exists(directory/"Synthetic-history.cue"));
+                std::ifstream source_bytes(physical.physical_absolute_path,std::ios::binary);
+                require(std::string(std::istreambuf_iterator<char>(source_bytes),std::istreambuf_iterator<char>())==
+                        "synthetic history source bytes");
+                state->files[0].duration_ms=physical.duration_ms;
+                state->release=history_release;
+                (void)preview_history_report(); // New plan never inherits confirmation.
+                require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+            }
             const std::array<std::function<void()>,4> edition_changes{{
                 [&]{state->release->provider_release_id+="-other";},
                 [&]{++state->release->tracks[0].duration_ms;},
@@ -722,6 +892,37 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
             inspect_choice(); require(read_choice_report()==inspected_choices);
             SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,1,0);
+            {
+                // The original Assign command must use the same fresh parent
+                // and captured physical context as other mapping commits.
+                const auto before=state->reviewed_mapping;
+                const auto notices=preview_notices;
+                const auto parent_check=state->studio_review_check;
+                const auto assign_blocked=[&] {
+                    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+                    require(state->reviewed_mapping==before && !state->mapping_undo && !state->mapping_redo &&
+                            state->reviewed_cues.empty() && !state->reviewed_preview_ready && preview_notices==notices);
+                };
+                state->job=std::make_shared<LookupJob>(); assign_blocked(); state->job.reset();
+                require(SendMessageW(discs,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Stale extra disc"))==2);
+                assign_blocked(); SendMessageW(discs,CB_DELETESTRING,2,0);
+                state->studio_review_check={}; assign_blocked();
+                state->studio_review_check=[] {return std::wstring(L"BLOCKED: Synthetic stale parent");}; assign_blocked();
+                state->studio_review_check=[]() -> std::wstring {throw 42;}; assign_blocked();
+                state->studio_review_check=[&] {++state->release->tracks[0].duration_ms; return std::wstring{};};
+                assign_blocked(); --state->release->tracks[0].duration_ms;
+                state->studio_review_check=[&] {
+                    SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+                    return std::wstring{};
+                };
+                assign_blocked(); SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,1,0);
+                state->studio_review_check=[&] {state->job=std::make_shared<LookupJob>(); return std::wstring{};};
+                assign_blocked(); state->job.reset();
+                state->studio_review_check=parent_check;
+                const auto path=state->files[1].physical_absolute_path;
+                state->files[1].physical_absolute_path+=L".unavailable";
+                assign_blocked(); state->files[1].physical_absolute_path=path;
+            }
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
             choose_disc(1);
             SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);

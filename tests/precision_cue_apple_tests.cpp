@@ -253,6 +253,27 @@ void album_search() {
     });
 }
 
+void provider_unicode_admission() {
+    const std::string search=R"JSON({"resultCount":1,"results":[{"wrapperType":"collection","collectionId":12345,"collectionName":"Safe","artistName":"Artist","trackCount":4}]})JSON";
+    for(const auto* unsafe : {R"(\u0085)",R"(\u202e)",R"(\u2066)",R"(\u200b)",
+                              R"(\u00ad)",R"(\ufeff)",R"(\ufdd0)",R"(\uffff)",R"(\udbff\udfff)"}) {
+        const std::string bad=std::string("Unsafe")+unsafe;
+        rejects([&] {(void)djmeta::parse_apple_precision_cue_album_search(replace_once(search,"Safe",bad));});
+        rejects([&] {(void)djmeta::parse_apple_precision_cue_album_search(replace_once(search,"Artist",bad));});
+        rejects([&] {(void)djmeta::parse_apple_precision_cue_lookup(replace_once(valid,"Last",bad),"12345");});
+        rejects([&] {(void)djmeta::parse_apple_precision_cue_lookup(replace_once(valid,"Artist Four",bad),"12345");});
+        rejects([&] {(void)djmeta::parse_apple_precision_cue_lookup(replace_once(valid,
+            "\"trackCount\":4","\"primaryGenreName\":\""+bad+"\",\"trackCount\":4"),"12345");});
+    }
+    const std::string safe="Über 東京 Café 👩‍🎤 می‌کس";
+    const auto hit=djmeta::parse_apple_precision_cue_album_search(replace_once(search,"Safe",safe));
+    assert(hit.size()==1 && hit[0].title==safe);
+    const auto lookup=djmeta::parse_apple_precision_cue_lookup(replace_once(valid,"Last",safe),"12345");
+    assert(lookup.tracks.back().title==safe); // preserve bytes and linguistic joiners
+    rejects([&] {(void)djmeta::parse_apple_precision_cue_album_search(
+        replace_once(search,"Safe",std::string("Unsafe")+"\xE2\x80\xAE"));});
+}
+
 void lookup_negative() {
     rejects([] { (void)djmeta::apple_precision_cue_lookup_url("123&entity=podcast"); });
     rejects([] { (void)djmeta::apple_precision_cue_lookup_url("0"); });
@@ -296,4 +317,5 @@ int main() {
     sourced_apple_album_metadata();
     album_search();
     lookup_negative();
+    provider_unicode_admission();
 }

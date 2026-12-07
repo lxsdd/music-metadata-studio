@@ -72,6 +72,7 @@
 #include "djmeta/physical_write_confirmation.h"
 #endif
 #include "djmeta/review_decisions.h"
+#include "djmeta/review_confirmation.h"
 #include "djmeta/correction_rule_draft.h"
 #include "djmeta/workflow_preview_audit.h"
 #include "djmeta/workflow_file_action_audit.h"
@@ -106,6 +107,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <tuple>
 #include <vector>
 
 namespace djmeta_foobar {
@@ -114,7 +116,7 @@ namespace {
 struct PreviewEntry {
     metadb_handle_ptr handle;
     djmeta::MetadataDocument staged;
-    djmeta::BatchPreviewInputRow input;
+    djmeta::BatchPreviewInputRow input; // raw name is LOCAL-only; online naming stays in the advisory overlay
     std::string input_fingerprint;
     std::string route_expression; // per-row foobar titleformat for review recomputation
     djmeta::FileAction file_action=djmeta::FileAction::Move; // preview intent only
@@ -3340,7 +3342,8 @@ bool confirm_online_preview_navigation(HWND dialog,PreviewState& state,
            state.selected_track_index,next_source,
            state.online_included_fields.size(),changing_provider))
         return true;
-    if(state.stale || state.refreshing ||
+    if(state.stale || state.refreshing || !state.online_field_snapshot ||
+       state.online_edition_source!=state.selected_track_index ||
        state.selected_track_index>=state.entries.size() ||
        (!changing_provider && next_source>=state.entries.size())) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,
@@ -3354,6 +3357,31 @@ bool confirm_online_preview_navigation(HWND dialog,PreviewState& state,
         mark_stale_workspace(state);
         return false;
     }
+    const auto generation=state.workspace_generation;
+    const auto source=state.selected_track_index;
+    const auto source_count=state.entries.size();
+    const auto source_handle=state.entries[source].handle;
+    const auto source_fingerprint=state.entries[source].input_fingerprint;
+    const auto target_handle=changing_provider ? metadb_handle_ptr{} : state.entries[next_source].handle;
+    const auto provider_target=SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,CB_GETCURSEL,0,0);
+    const auto context=state.online_context_version.current();
+    const auto included=state.online_included_fields;
+    const auto dates=state.online_date_targets;
+    const auto capture=*state.online_field_snapshot;
+    const auto frame_current=[&] {
+        return IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation &&
+            GetWindowLongPtrW(dialog,GWLP_USERDATA)==reinterpret_cast<LONG_PTR>(&state);
+    };
+    const auto navigation_current=[&] {
+        return frame_current() && !state.stale && !state.refreshing &&
+            state.entries.size()==source_count && state.selected_track_index==source &&
+            state.entries[source].handle==source_handle && state.entries[source].input_fingerprint==source_fingerprint &&
+            state.online_edition_source==source && state.online_context_version.current()==context &&
+            state.online_included_fields==included && state.online_date_targets==dates && state.online_field_snapshot &&
+            djmeta::online::same_online_field_review_snapshot(capture,*state.online_field_snapshot) &&
+            (changing_provider ? SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,CB_GETCURSEL,0,0)==provider_target
+                               : state.entries[next_source].handle==target_handle);
+    };
     const std::wstring prompt=L"The current physical source has "+
         std::to_wstring(state.online_included_fields.size())+
         L" explicitly included online field(s).\n\n"
@@ -3362,14 +3390,49 @@ bool confirm_online_preview_navigation(HWND dialog,PreviewState& state,
         L" will discard ONLY these in-memory Include/date choices and "
         L"their raw naming overlay. Original tags, CUE data, local review "
         L"decisions and saved profiles remain unchanged.\n\n"
+        L"Dependent preview Undo and old raw-target checks will also be retired.\n\n"
         L"Discard this preview and continue? (Default: No)";
-    if(MessageBoxW(dialog,prompt.c_str(),L"Switch online preview source?",
-                   MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2)!=IDYES) {
+    const int answer=MessageBoxW(dialog,prompt.c_str(),L"Switch online preview source?",
+                   MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+    if(!frame_current()) return false;
+    if(answer!=IDYES) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,
             L"Online field choices preserved; source/provider unchanged. "
             L"Double-click/Enter again to switch, or Reset online preview.");
         return false;
     }
+    if(!navigation_current()) {
+        SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+            L"Online choices or navigation target changed during confirmation; nothing discarded. Review and retry.");
+        return false;
+    }
+    try {
+        verify_snapshot(state.entries[source]);
+        verify_rules_snapshot(state.captured_rules);
+    } catch(...) {if(frame_current()) mark_stale_workspace(state); return false;}
+    if(!navigation_current()) return false;
+    // Route previews may have baked the accepted joint postimage into this
+    // row. Rebuild from CURRENT local review before removing its evidence.
+    auto local=state.entries[source];
+    try {
+        TitleformatBatchEvaluator formatter;
+        const auto info=local.handle->get_info_ref();
+        local.input.raw_relative_path=formatter.evaluate(local.handle->get_location(),
+            info->info(),local.staged,local.route_expression);
+        reset_raw_target_observation(local);
+        local.input.filesystem_target_checked=false; local.input.cue_dependencies_checked=false;
+    } catch(...) {
+        if(frame_current()) SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Local route could not be rebuilt; online choices preserved. Review the file plan.");
+        return false;
+    }
+    if(!navigation_current()) {
+        if(frame_current()) SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Online choices changed while rebuilding the local route; nothing discarded.");
+        return false;
+    }
+    state.entries[source]=std::move(local);
+    if(state.last_preview_undo && state.last_preview_undo->previous_entries.contains(source))
+        state.last_preview_undo.reset();
+    EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),state.last_preview_undo ? TRUE : FALSE);
     invalidate_online_request(state);
     state.online_included_fields.clear();
     state.online_date_targets.clear();
@@ -4223,6 +4286,8 @@ void apply_review_action(HWND dialog, PreviewState& state,
             : djmeta::count_visible_review_action_changes(
                 captured_targets,state.review_decisions,action);
         if(changed==0) return;
+        const auto decision_preimage=djmeta::capture_review_decision_preimage(
+            captured_targets,state.review_decisions);
         const auto visible_sources=state.track_view_order;
         const auto filter=state.track_discovery;
         const auto focus=state.metadata_focus;
@@ -4293,7 +4358,7 @@ void apply_review_action(HWND dialog, PreviewState& state,
                 state.analyses,field_sources,field_name);
         }
         std::sort(fresh_targets.begin(),fresh_targets.end());
-        if(fresh_targets!=captured_targets ||
+        if(!djmeta::review_decision_preimage_matches(decision_preimage,fresh_targets,state.review_decisions) ||
            (action==djmeta::ReviewAction::ManualValue
                ? djmeta::count_manual_review_action_changes(
                    captured_targets,state.review_decisions,manual_value)
@@ -4610,14 +4675,32 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
         state,selected.size());
     if(!selection_decision.preview_allowed)
         throw std::invalid_argument("Unified review/file/CUE selection blocked: "+to_utf8(selection_decision.reason));
-    const bool online_source_scoped=
-        state.online_field_snapshot.has_value() &&
-        !state.online_included_fields.empty() &&
-        std::find(selected.begin(),selected.end(),
-                  state.online_edition_source)!=selected.end();
-
     revalidate_workspace(state,true);
     if(state.stale) throw std::runtime_error("Source changed; refresh preview.");
+    const auto scoped_online_source=[&] {
+        return state.online_field_snapshot.has_value() && !state.online_included_fields.empty() &&
+            std::find(selected.begin(),selected.end(),state.online_edition_source)!=selected.end();
+    };
+    const bool online_source_scoped=scoped_online_source();
+    const auto online_source=state.online_edition_source;
+    const auto online_version=state.online_context_version.current();
+    const auto online_selection=online_source_scoped ? state.online_included_fields : std::vector<std::size_t>{};
+    const auto online_targets=online_source_scoped ? state.online_date_targets : std::map<std::size_t,std::string>{};
+    const auto online_capture=online_source_scoped ? state.online_field_snapshot :
+        std::optional<djmeta::online::OnlineFieldReviewSnapshot>{};
+    // A modal can run a newer single-source route/Undo on the UI thread.
+    // Freeze the exact scoped routing state, independently of metadata and
+    // picker text. Own strings/handles; never retain references into rows.
+    const auto generation=state.workspace_generation;
+    const auto route_preimage=[](const PreviewEntry& row) {
+        return std::make_tuple(row.handle,row.input_fingerprint,
+            row.input.source_path,row.input.physical_id,
+            row.observed_physical_key,row.observed_source_guard,
+            row.input.profile,row.input.destination_root,row.route_expression,
+            row.input.raw_relative_path,row.file_action,row.file_action_explicitly_staged);
+    };
+    std::map<std::size_t,decltype(route_preimage(state.entries.front()))> route_preimages;
+    for(const auto source:selected) route_preimages.emplace(source,route_preimage(state.entries.at(source)));
     std::map<std::size_t,PreviewEntry> candidate;
     std::optional<std::pair<std::string,std::string>> refreshed_joint_route;
     TitleformatBatchEvaluator formatter;
@@ -4668,8 +4751,11 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
                         joint.rejection);
                 route_postimage=joint.physical.planned;
             }
+            // Never bake provider-derived spelling into the persistent
+            // local row or its Undo. Reset/Ignore/context invalidation retire
+            // the separate online overlay; they must expose local names.
             next.input.raw_relative_path=formatter.evaluate(
-                next.handle->get_location(),current->info(),route_postimage,
+                next.handle->get_location(),current->info(),next.staged,
                 choice.titleformat_expression);
             if(index==state.online_edition_source &&
                online_source_scoped) {
@@ -4677,14 +4763,23 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
                 const auto before=formatter.evaluate(
                     next.handle->get_location(),current->info(),original,
                     choice.titleformat_expression);
-                const auto& after=next.input.raw_relative_path;
+                const auto after=route_postimage==next.staged ? next.input.raw_relative_path : formatter.evaluate(
+                    next.handle->get_location(),current->info(),route_postimage,
+                    choice.titleformat_expression);
                 if(before.size()<=2048 && after.size()<=2048 &&
                    djmeta::raw_relative_path_lexically_safe(before) &&
                    djmeta::raw_relative_path_lexically_safe(after))
                     refreshed_joint_route=std::make_pair(before,after);
             }
         }
-        if(next.file_action==old.file_action &&
+        // An explicitly rebuilt online overlay can change while the local
+        // row remains identical (e.g. after editing the search context).
+        const bool overlay_changed=index==online_source && online_source_scoped &&
+            (state.online_raw_route_valid!=refreshed_joint_route.has_value() ||
+             (refreshed_joint_route &&
+              (state.online_raw_route_before!=refreshed_joint_route->first ||
+               state.online_raw_route_after!=refreshed_joint_route->second)));
+        if(!overlay_changed && next.file_action==old.file_action &&
            next.file_action_explicitly_staged==old.file_action_explicitly_staged &&
            next.input.profile==old.input.profile &&
            next.input.destination_root==old.input.destination_root &&
@@ -4702,6 +4797,14 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
             L"Identical route preview. No history, undo or file writes.");
         return;
     }
+    const auto route_review_targets=[&] {
+        auto targets=djmeta::visible_review_proposal_targets(state.analyses,selected);
+        std::sort(targets.begin(),targets.end());
+        return targets;
+    };
+    const auto captured_review_targets=route_review_targets();
+    const auto review_preimage=djmeta::capture_review_decision_preimage(
+        captured_review_targets,state.review_decisions);
     // Single-source previews are read-only and need no redundant modal
     // consent. Multi-source actions always disclose their exact scope.
     if(selected.size()>1) {
@@ -4724,7 +4827,7 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
             return;
     }
     if(!IsWindow(dialog) || g_workspace!=dialog ||
-       state.workspace_generation!=g_workspace_generation ||
+       generation!=g_workspace_generation ||
        GetWindowLongPtrW(dialog,GWLP_USERDATA)!=
            reinterpret_cast<LONG_PTR>(&state) ||
        TabCtrl_GetCurSel(state.tabs)!=2) return;
@@ -4741,6 +4844,21 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
        native_route_preview_source_ids(
            scope,state.entries.size(),state.view_order,selected_rows())!=selected)
         throw std::runtime_error("Route scope or settings changed during confirmation.");
+    if(scoped_online_source()!=online_source_scoped ||
+       (online_source_scoped && (state.online_edition_source!=online_source ||
+        state.online_context_version.current()!=online_version ||
+        state.online_included_fields!=online_selection || state.online_date_targets!=online_targets ||
+        !state.online_field_snapshot ||
+        !djmeta::online::same_online_field_review_snapshot(*online_capture,*state.online_field_snapshot))))
+        throw std::runtime_error("Online metadata selection changed during route confirmation. Retry.");
+    if(!djmeta::review_decision_preimage_matches(review_preimage,route_review_targets(),state.review_decisions))
+        throw std::runtime_error("Metadata review changed during route confirmation. Retry.");
+    for(const auto& [source,before]:route_preimages)
+        if(source>=state.entries.size() || route_preimage(state.entries[source])!=before)
+            throw std::runtime_error("File routing changed during route confirmation. Retry.");
+    for(const auto& [index,next]:candidate)
+        if(state.entries.at(index).staged!=next.staged)
+            throw std::runtime_error("Staged metadata changed during route confirmation. Retry.");
     verify_rules_snapshot(state.captured_rules);
     const auto changed=candidate.size();
     const auto single=changed==1 ? candidate.begin()->first
@@ -5678,7 +5796,10 @@ void refresh_workspace_snapshot(PreviewState& state) {
         throw std::runtime_error(
             "Wait for the pending physical write result before refreshing.");
 #endif
-    if (MessageBoxW(state.dialog,
+    const HWND dialog=state.dialog;
+    const auto generation=state.workspace_generation;
+    const auto owner=reinterpret_cast<LONG_PTR>(&state);
+    if (MessageBoxW(dialog,
             L"Reload the tracks already open in Music Metadata Studio?\n\n"
             L"All preview decisions, MusicBrainz hits, pasted comparisons and "
             L"file-location plans will be discarded.\n\n"
@@ -5687,6 +5808,10 @@ void refresh_workspace_snapshot(PreviewState& state) {
             L"No music files or tags will be changed.",
             L"Refresh preview only",MB_ICONQUESTION|MB_YESNO|MB_DEFBUTTON2)
         != IDYES) return;
+    // MessageBox pumps messages. The old model may already be destroyed;
+    // inspect only captured scalars and live HWND identity before touching it.
+    if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation ||
+       GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner) return;
     hide_precision_page(state);
     if (TabCtrl_GetCurSel(state.tabs)==4) TabCtrl_SetCurSel(state.tabs,0);
     close_studio_precision_cue_generator(state.dialog);
@@ -9909,8 +10034,11 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             return TRUE;
         }
         if(id==IDC_METADATA_ONLINE_PROVIDER && HIWORD(wp)==CBN_SELCHANGE) {
+            const auto provider_navigation_generation=state->workspace_generation;
             if(!confirm_online_preview_navigation(
                    dialog,*state,state->selected_track_index,true)) {
+                if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=provider_navigation_generation ||
+                   GetWindowLongPtrW(dialog,GWLP_USERDATA)!=reinterpret_cast<LONG_PTR>(state)) return TRUE;
                 const int original=state->beatport_offline_selected?2:
                     state->discogs_provider_selected?1:0;
                 SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,
@@ -11050,37 +11178,34 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             update_table(*state);
             return TRUE;
         }
-        if((id==IDC_METADATA_TAG_QUERY && HIWORD(wp)==EN_CHANGE) ||
-           (id==IDC_METADATA_TAG_CLEAR && HIWORD(wp)==BN_CLICKED)) {
-            if(!state->show_metadata || state->show_candidate || !state->existing_tags_view ||
-               state->stale || state->refreshing || state->checking_snapshot ||
-               reinterpret_cast<HWND>(lp)!=GetDlgItem(dialog,id) ||
-               !IsWindowVisible(GetDlgItem(dialog,id))) return TRUE;
-            const auto query=id==IDC_METADATA_TAG_CLEAR ? std::string{} :
-                to_utf8(read_control(dialog,IDC_METADATA_TAG_QUERY));
-            if(query==state->original_tag_query &&
-               (id!=IDC_METADATA_TAG_CLEAR || read_control(dialog,IDC_METADATA_TAG_QUERY).empty())) return TRUE;
-            if(query.size()>512) throw std::invalid_argument("Original field query is too long.");
-            state->original_tag_query=query;
-            if(id==IDC_METADATA_TAG_CLEAR) SetDlgItemTextW(dialog,IDC_METADATA_TAG_QUERY,L"");
-            update_metadata_table(*state);
-            return TRUE;
-        }
-        if((id==IDC_METADATA_NAME_QUERY && HIWORD(wp)==EN_CHANGE) ||
-           (id==IDC_METADATA_NAME_CLEAR && HIWORD(wp)==BN_CLICKED)) {
-            // Hidden Find/File/History controls and forged HWND notifications
-            // must not remap their unrelated source/result rows.
+        const bool original_tag_filter_notice=
+            (id==IDC_METADATA_TAG_QUERY && HIWORD(wp)==EN_CHANGE) ||
+            (id==IDC_METADATA_TAG_CLEAR && HIWORD(wp)==BN_CLICKED);
+        const bool track_name_filter_notice=
+            (id==IDC_METADATA_NAME_QUERY && HIWORD(wp)==EN_CHANGE) ||
+            (id==IDC_METADATA_NAME_CLEAR && HIWORD(wp)==BN_CLICKED);
+        if(original_tag_filter_notice || track_name_filter_notice) {
+            // Both filters share native origin/page checks and Clear semantics.
+            // Preserve the inventory's additional snapshot-check exclusions;
+            // filename discovery remains over its captured immutable labels.
             if(!state->show_metadata || state->show_candidate || state->stale ||
+               (original_tag_filter_notice && (!state->existing_tags_view ||
+                    state->refreshing || state->checking_snapshot)) ||
                reinterpret_cast<HWND>(lp)!=GetDlgItem(dialog,id) ||
                !IsWindowVisible(GetDlgItem(dialog,id))) return TRUE;
-            const auto query=id==IDC_METADATA_NAME_CLEAR ? std::string{} :
-                to_utf8(read_control(dialog,IDC_METADATA_NAME_QUERY));
-            if(query==state->track_name_query) return TRUE;
-            if(query.size()>512) throw std::invalid_argument("Filename query is too long.");
-            state->track_name_query=query;
-            if(id==IDC_METADATA_NAME_CLEAR)
-                SetDlgItemTextW(dialog,IDC_METADATA_NAME_QUERY,L"");
-            update_master_table(*state);
+            const int query_id=original_tag_filter_notice ? IDC_METADATA_TAG_QUERY : IDC_METADATA_NAME_QUERY;
+            const bool clear=id==IDC_METADATA_TAG_CLEAR || id==IDC_METADATA_NAME_CLEAR;
+            const auto displayed=read_control(dialog,query_id);
+            const auto query=clear ? std::string{} : to_utf8(displayed);
+            auto& current=original_tag_filter_notice ? state->original_tag_query : state->track_name_query;
+            // An ignored hidden EDIT notification can leave text different
+            // from the model. Clear is a no-op only when BOTH are empty.
+            if(query==current && (!clear || displayed.empty())) return TRUE;
+            if(query.size()>512) throw std::invalid_argument(original_tag_filter_notice
+                ? "Original field query is too long." : "Filename query is too long.");
+            current=query;
+            if(clear) SetDlgItemTextW(dialog,query_id,L"");
+            if(track_name_filter_notice) update_master_table(*state);
             update_metadata_table(*state);
             return TRUE;
         }

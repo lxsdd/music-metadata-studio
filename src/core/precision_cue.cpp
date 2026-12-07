@@ -8,6 +8,7 @@
 #include <cctype>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -61,6 +62,7 @@ std::string cue_frame_to_index(std::int64_t frame) {
     const auto seconds = (frame / kFramesPerSecond) % 60;
     const auto frames = frame % kFramesPerSecond;
     std::ostringstream out;
+    out.imbue(std::locale::classic()); // CUE grammar must ignore the host numeric locale.
     out << std::setfill('0') << std::setw(2) << minutes << ':'
         << std::setw(2) << seconds << ':' << std::setw(2) << frames;
     return out.str();
@@ -87,6 +89,7 @@ PrecisionCuePlan make_precision_cue(const PrecisionCueDisc& disc) {
 
     PrecisionCuePlan plan;
     std::ostringstream out;
+    out.imbue(std::locale::classic()); // CUE grammar must ignore the host numeric locale.
     if (!disc.genre.empty()) out << "REM GENRE " << quoted(disc.genre, "genre") << '\n';
     if (!disc.release_date.empty()) out << "REM DATE " << quoted(disc.release_date, "release date") << '\n';
     out << "REM DISCNUMBER " << disc.disc_number << '\n'

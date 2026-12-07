@@ -54,6 +54,7 @@
 #include <filesystem>
 #include <functional>
 #ifdef MMS_DIALOG_DISPATCH_QA
+#include <locale>
 #include <fstream>
 #include <source_location>
 #endif
@@ -1073,6 +1074,33 @@ void clear_search_results(Workspace& state) {
     SendDlgItemMessageW(state.dialog, IDC_PRECISION_ALBUM_RESULTS, CB_RESETCONTENT, 0, 0);
 }
 
+// Publish the full source-ordered catalog or none of it. The model/query
+// must not expose candidates that a failing native list omitted from review.
+void publish_catalog_candidates(Workspace& state,LookupJob& job) {
+    clear_search_results(state);
+    try {
+        std::vector<std::wstring> labels;
+        labels.reserve(job.hits.size());
+        for(const auto& hit:job.hits)
+            labels.push_back(from_utf8(hit.title+" / "+hit.performer+
+                " ("+std::to_string(hit.track_count)+" tracks; Apple "+hit.collection_id+")"));
+        for(std::size_t i=0;i<labels.size();++i) {
+            const auto added=SendDlgItemMessageW(state.dialog,IDC_PRECISION_ALBUM_RESULTS,
+                CB_ADDSTRING,0,reinterpret_cast<LPARAM>(labels[i].c_str()));
+            if(added!=static_cast<LRESULT>(i))
+                throw std::runtime_error("Could not populate the complete Apple candidate list; retry");
+        }
+        state.search_query=state.lookup_url;
+        state.search_hits=std::move(job.hits);
+        if(job.kind==PrecisionCueJobKind::DeezerSearch)
+            state.deezer_reference=std::move(job.deezer_reference);
+    } catch(...) {
+        clear_search_results(state);
+        if(job.kind==PrecisionCueJobKind::DeezerSearch) state.deezer_reference.reset();
+        throw;
+    }
+}
+
 void reset_disc_controls(Workspace& state) {
     invalidate_cue_copy(state);
     CheckDlgButton(state.dialog, IDC_PRECISION_EDITION_CONFIRMED, BST_UNCHECKED);
@@ -1227,6 +1255,15 @@ void inspect_disc_assignment_choices(Workspace& state) {
         L"Captured duration choices inspected. Use Assign explicitly; mapping and edition confirmation were not changed.");
 }
 
+// One owned release/source identity snapshot for mapping commits and history.
+DiscMappingUndo capture_disc_mapping_context(const Workspace& state) {
+    if(!state.release) throw std::invalid_argument("No current album mapping context.");
+    DiscMappingUndo context; context.release=*state.release;
+    for(const auto& file:state.files)
+        context.sources.push_back({file.basename,file.duration_ms,file.physical_absolute_path,file.snapshot});
+    return context;
+}
+
 std::optional<DiscMappingUndo> prepare_disc_mapping_undo(
     const Workspace& state,const std::vector<std::size_t>& applied) {
     if(applied==state.reviewed_mapping) return state.mapping_undo; // Keep the last genuine edit across no-op clicks.
@@ -1236,10 +1273,8 @@ std::optional<DiscMappingUndo> prepare_disc_mapping_undo(
     for(const auto& file:state.files) physicals.push_back({file.basename,file.duration_ms});
     try { (void)djmeta::restore_precision_cue_disc_mapping(totals,physicals,applied,state.reviewed_mapping,applied); }
     catch(const std::invalid_argument&) { return std::nullopt; } // Never retain an invalid preimage.
-    DiscMappingUndo undo;
-    undo.previous=state.reviewed_mapping; undo.applied=applied; undo.release=*state.release;
-    for(const auto& file:state.files)
-        undo.sources.push_back({file.basename,file.duration_ms,file.physical_absolute_path,file.snapshot});
+    auto undo=capture_disc_mapping_context(state);
+    undo.previous=state.reviewed_mapping; undo.applied=applied;
     return undo;
 }
 
@@ -1402,8 +1437,12 @@ void clear_selected_disc_assignment(Workspace& state) {
 }
 
 void assign_selected_disc(Workspace& state) {
-    if (!state.release || state.reviewed_mapping.empty())
-        throw std::invalid_argument("Look up an album before assigning discs");
+    if(state.job || !state.release || state.files.empty() || state.files.size()>8 ||
+       state.release->tracks.empty() || state.release->tracks.back().disc_number!=state.files.size() ||
+       state.reviewed_mapping.size()!=state.files.size() ||
+       SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCOUNT,0,0)!=static_cast<LRESULT>(state.files.size()) ||
+       SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_GETCOUNT,0,0)!=static_cast<LRESULT>(state.files.size()))
+        throw std::invalid_argument("Wait for a complete album and current disc controls.");
     const auto disc = SendDlgItemMessageW(state.dialog, IDC_PRECISION_DISC_PICKER,
                                            CB_GETCURSEL, 0, 0);
     const auto file = SendDlgItemMessageW(state.dialog, IDC_PRECISION_MP3_PICKER,
@@ -1435,6 +1474,26 @@ void assign_selected_disc(Workspace& state) {
         throw std::invalid_argument(
             "Disc assignment rejected: duplicate, invalid or incompatible MP3");
     }
+    const auto previous=state.reviewed_mapping;
+    const auto context=capture_disc_mapping_context(state);
+    const HWND dialog=state.dialog;
+    const auto owner=reinterpret_cast<LONG_PTR>(&state);
+    const auto check=state.studio_review_check; // own callback across its reentrant invocation
+    if(!check) throw std::invalid_argument("Studio selection is unavailable.");
+    std::wstring blocker;
+    try {blocker=check();}
+    catch(...) {throw std::invalid_argument("Studio selection could not be rechecked.");}
+    if(!IsWindow(dialog) || g_precision_workspace!=dialog || GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner)
+        throw std::invalid_argument("Studio mapping workspace changed.");
+    if(!blocker.empty()) throw std::invalid_argument(to_utf8(blocker));
+    for(const auto& source:context.sources)
+        if(!djmeta::precision_cue_external_detail::physical_source_unchanged(source.snapshot,
+            source.path,source.path.parent_path(),source.basename))
+            throw std::invalid_argument("A physical MP3 changed; disc assignment was not applied.");
+    if(!disc_mapping_context_current(state,context) || state.reviewed_mapping!=previous ||
+       SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0)!=disc ||
+       SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_GETCURSEL,0,0)!=file)
+        throw std::invalid_argument("Disc assignment context changed; choose again.");
     const bool mapping_changed=proposed!=state.reviewed_mapping;
     auto undo=prepare_disc_mapping_undo(state,proposed);
     invalidate_cue_copy(state);
@@ -1965,19 +2024,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
                     show_error(dialog, "Album text or selected release changed during provider request; retry");
                 } else if (!state->job->error.empty()) show_error(dialog, state->job->error);
                 else if (state->job->kind != PrecisionCueJobKind::AppleLookup) {
-                    if (state->job->kind == PrecisionCueJobKind::DeezerSearch)
-                        state->deezer_reference = std::move(state->job->deezer_reference);
-                    clear_search_results(*state);
-                    state->search_hits = std::move(state->job->hits);
-                    state->search_query = state->lookup_url;
-                    for (const auto& hit : state->search_hits) {
-                        const auto label = from_utf8(hit.title + " / " + hit.performer +
-                            " (" + std::to_string(hit.track_count) + " tracks; Apple " +
-                            hit.collection_id + ")");
-                        if (SendDlgItemMessageW(dialog, IDC_PRECISION_ALBUM_RESULTS,
-                                CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str())) < 0)
-                            throw std::runtime_error("Could not populate Apple candidates");
-                    }
+                    publish_catalog_candidates(*state,*state->job);
                     show_text(dialog, state->search_hits.empty()
                         ? L"No Apple albums found. Refine the album search or use an Apple link."
                         : state->deezer_reference
@@ -2169,7 +2216,11 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         }
         if (LOWORD(wp) == IDC_PRECISION_ASSIGN_DISC && HIWORD(wp) == BN_CLICKED) {
             try { assign_selected_disc(*state); }
-            catch (const std::exception& error) { show_error(dialog, error.what()); }
+            catch (const std::exception& error) {
+                if(IsWindow(dialog) && g_precision_workspace==dialog &&
+                   GetWindowLongPtrW(dialog,GWLP_USERDATA)==reinterpret_cast<LONG_PTR>(state))
+                    show_error(dialog,error.what());
+            }
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_PREVIEW_ASSIGNED && HIWORD(wp) == BN_CLICKED) {

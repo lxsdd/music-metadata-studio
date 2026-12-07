@@ -1,5 +1,24 @@
 // Compiled only into the disposable real-foobar QA component. Deliberately
 // included in the production TU: messages reach batch_dialog_proc itself.
+// Disposable QA only: intercept this thread's real review/route MessageBox activation.
+// Mutations execute on the original UI thread while MessageBox pumps messages;
+// production approval and error handling are not replaced with a fake dialog.
+thread_local std::function<void(HWND)> qa_bulk_review_dialog_action;
+thread_local std::wstring_view qa_review_modal_title=L"Confirm bulk metadata review";
+LRESULT CALLBACK qa_bulk_review_dialog_hook(int code,WPARAM wp,LPARAM lp) {
+    if(code==HCBT_ACTIVATE && qa_bulk_review_dialog_action) {
+        const auto window=reinterpret_cast<HWND>(wp);
+        wchar_t title[128]{};
+        GetWindowTextW(window,title,128);
+        if(std::wstring_view(title)==qa_review_modal_title) {
+            auto action=std::move(qa_bulk_review_dialog_action);
+            qa_bulk_review_dialog_action={};
+            action(window); // Callback itself catches every exception.
+        }
+    }
+    return CallNextHookEx(nullptr,code,wp,lp);
+}
+
 void run_studio_original_dialog_qa(HWND dialog) {
     auto* state=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
     // Each original HWND assertion gets a stable ordinal in the failure
@@ -14,6 +33,49 @@ void run_studio_original_dialog_qa(HWND dialog) {
             " at line "+std::to_string(where.line()));
     };
     require(state && !state->entries.empty() && !state->stale);
+    const auto modal_review=[&](std::wstring_view title,int answer,const std::function<void()>& mutation,
+                                const std::function<void()>& invoke) {
+        require(!qa_bulk_review_dialog_action);
+        qa_review_modal_title=title;
+        unsigned activations=0;
+        std::exception_ptr callback_error;
+        qa_bulk_review_dialog_action=[&](HWND modal) {
+            ++activations;
+            int reply=answer;
+            try {
+                require(GetDlgItem(modal,IDYES) && GetDlgItem(modal,IDNO));
+                require(LOWORD(SendMessageW(modal,DM_GETDEFID,0,0))==IDNO);
+                mutation();
+            } catch(...) {callback_error=std::current_exception(); reply=IDNO;}
+            PostMessageW(modal,WM_COMMAND,MAKEWPARAM(reply,BN_CLICKED),
+                reinterpret_cast<LPARAM>(GetDlgItem(modal,reply)));
+        };
+        const HHOOK hook=SetWindowsHookExW(WH_CBT,qa_bulk_review_dialog_hook,nullptr,GetCurrentThreadId());
+        if(!hook) {qa_bulk_review_dialog_action={}; throw std::runtime_error("Bulk QA hook unavailable");}
+        std::exception_ptr application_error;
+        try {invoke();}
+        catch(...) {application_error=std::current_exception();}
+        UnhookWindowsHookEx(hook); qa_bulk_review_dialog_action={};
+        qa_review_modal_title=L"Confirm bulk metadata review";
+        if(callback_error) std::rethrow_exception(callback_error);
+        if(activations==0 && application_error) std::rethrow_exception(application_error);
+        require(activations==1);
+        if(application_error) std::rethrow_exception(application_error);
+    };
+    {
+        const auto sources=state->entries.size();
+        const auto first=state->entries[0].handle;
+        const auto fingerprint=state->entries[0].input_fingerprint;
+        const auto refresh_version=state->online_context_version.current();
+        state->cue_value_preview.emplace();
+        modal_review(L"Refresh preview only",IDNO,[] {},[&] {refresh_workspace_snapshot(*state);});
+        require(state->online_context_version.matches(refresh_version) && state->cue_value_preview && !state->refreshing);
+        modal_review(L"Refresh preview only",IDYES,[] {},[&] {refresh_workspace_snapshot(*state);});
+        require(!state->online_context_version.matches(refresh_version) && !state->cue_value_preview &&
+                !state->refreshing && !state->stale && !state->last_preview_undo &&
+                state->entries.size()==sources && state->entries[0].handle==first &&
+                state->entries[0].input_fingerprint==fingerprint);
+    }
     const auto seed=[&] {
         state->online_raw_route_valid=true;
         state->online_raw_route_before="synthetic-before";
@@ -625,6 +687,11 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 std::vector<std::size_t> file_order;
                 SessionPreviewHistory history;
                 std::optional<PreviewUndoFrame> undo;
+                std::vector<std::string> source_labels,sort_labels;
+                std::vector<std::wstring> track_names;
+                std::vector<std::size_t> ascending,descending;
+                djmeta::BatchLocationQueue location_queue;
+                RoutePreviewChoice choice;
                 BYTE keys[256]{};
                 ~RestoreReviewCopy() {
                     SetKeyboardState(keys);
@@ -638,6 +705,14 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     model->track_summaries=std::move(summaries); model->table=std::move(table);
                     model->view_order=std::move(file_order); model->preview_history=std::move(history);
                     model->last_preview_undo=std::move(undo);
+                    model->source_labels=std::move(source_labels);
+                    model->cached_track_sort_labels=std::move(sort_labels);
+                    model->cached_track_names=std::move(track_names);
+                    model->cached_name_order_ascending=std::move(ascending);
+                    model->cached_name_order_descending=std::move(descending);
+                    model->location_queue=location_queue; model->current_choice=std::move(choice);
+                    SendDlgItemMessageW(model->dialog,IDC_BATCH_LOCATION_FILTER,CB_SETCURSEL,
+                        static_cast<WPARAM>(location_queue),0);
                     refresh_preview_history_list(*model);
                     update_master_table(*model);
                     SendDlgItemMessageW(model->dialog,IDC_METADATA_FILTER,CB_SETCURSEL,
@@ -651,7 +726,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 state->metadata_row_index,state->detail_grid,state->metadata_focus,state->review_group_expanded,
                 state->selected_track_index,state->existing_tags_view,state->review_pending_only,
                 load_review_pending_only(),state->track_summaries,state->table,state->view_order,
-                state->preview_history,state->last_preview_undo};
+                state->preview_history,state->last_preview_undo,state->source_labels,state->cached_track_sort_labels,
+                state->cached_track_names,state->cached_name_order_ascending,state->cached_name_order_descending,
+                state->location_queue,state->current_choice};
             require(GetKeyboardState(restore_review_copy.keys)!=FALSE);
             state->review_pending_only=false;
             // Generate initial fixture bytes; never write tags to a selected host source.
@@ -1344,6 +1421,35 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 reinterpret_cast<LPARAM>(name_clear));
             require(state->track_discovery==djmeta::TrackDiscovery::Unchanged &&
                     state->track_view_order==name_status_scope);
+            // Regression: hidden EDIT changes only presentation. The old
+            // filename Clear returned early because its model was empty.
+            // A real Clear must reconcile both, preserving the status queue.
+            const auto clear_name_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_NAME_CLEAR,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(name_clear));
+            };
+            for(const auto& ignored_text:std::array<std::wstring,2>{
+                    L"Ignored hidden filename query",std::wstring(1,static_cast<wchar_t>(0xd800))}) {
+                ShowWindow(name_query,SW_HIDE);
+                SetWindowTextW(name_query,ignored_text.c_str());
+                require(state->track_name_query.empty() &&
+                        read_control(dialog,IDC_METADATA_NAME_QUERY)==ignored_text);
+                ShowWindow(name_query,SW_SHOW);
+                clear_name_command(); // Clear does not parse transient UTF-16 text.
+                require(state->track_name_query.empty() && read_control(dialog,IDC_METADATA_NAME_QUERY).empty() &&
+                        state->track_discovery==djmeta::TrackDiscovery::Unchanged &&
+                        state->track_view_order==name_status_scope);
+            }
+            // Empty Clear is a genuine no-op; it cannot reselect hidden IDs,
+            // rebuild proposal selection or invalidate a provider generation.
+            const auto clear_name_selection=selected_native_view_ids(
+                state->metadata_track_list,state->track_view_order);
+            const auto clear_proposal_selection=selected_native_view_ids(
+                state->metadata_list,state->metadata_view_order);
+            clear_name_command();
+            require(selected_native_view_ids(state->metadata_track_list,state->track_view_order)==clear_name_selection &&
+                    selected_native_view_ids(state->metadata_list,state->metadata_view_order)==clear_proposal_selection &&
+                    state->online_context_version.matches(name_version));
             state->track_discovery=name_saved_discovery;
             state->track_name_query=name_saved_query;
             SetWindowTextW(name_query,from_utf8(name_saved_query).c_str());
@@ -1362,6 +1468,373 @@ void run_studio_original_dialog_qa(HWND dialog) {
             std::ifstream copy_input(copy_path,std::ios::binary);
             const std::string copy_after{std::istreambuf_iterator<char>(copy_input),std::istreambuf_iterator<char>()};
             require(copy_after==copy_wave);
+            // Actual modal confirmation: equal change COUNTS must not hide
+            // exchanged decision identities or changed exact Manual bytes.
+            require(state->analyses[0].proposals.size()==2);
+            state->existing_tags_view=false;
+            state->metadata_focus=djmeta::MetadataFocus::All;
+            state->track_discovery=djmeta::TrackDiscovery::All;
+            state->selected_track_index=0;
+            SendDlgItemMessageW(dialog,IDC_METADATA_REVIEW_SCOPE,CB_SETCURSEL,3,0);
+            const auto bulk_baseline=[&] {
+                state->review_decisions[0]={{djmeta::ReviewAction::Pending,{}},
+                                          {djmeta::ReviewAction::Accept,{}}};
+                refresh_review_summaries(*state);
+                update_master_table(*state); update_metadata_table(*state);
+            };
+            const auto modal_bulk_review=[&](int answer,const std::function<void()>& mutation) {
+                modal_review(L"Confirm bulk metadata review",answer,mutation,[&] {
+                    apply_review_action(dialog,*state,djmeta::ReviewAction::Accept);
+                });
+            };
+            bulk_baseline();
+            modal_bulk_review(IDNO,[] {});
+            require(state->review_decisions[0][0].action==djmeta::ReviewAction::Pending &&
+                    state->review_decisions[0][1].action==djmeta::ReviewAction::Accept);
+            bool bulk_race_blocked=false;
+            try {modal_bulk_review(IDYES,[&] {
+                state->review_decisions[0][0].action=djmeta::ReviewAction::Accept;
+                state->review_decisions[0][1].action=djmeta::ReviewAction::Reject;
+            });} catch(const std::invalid_argument&) {bulk_race_blocked=true;}
+            require(bulk_race_blocked && state->review_decisions[0][0].action==djmeta::ReviewAction::Accept &&
+                    state->review_decisions[0][1].action==djmeta::ReviewAction::Reject);
+            bulk_baseline();
+            state->review_decisions[0][0]={djmeta::ReviewAction::ManualValue,"Old exact Manual"};
+            bulk_race_blocked=false;
+            try {modal_bulk_review(IDYES,[&] {
+                state->review_decisions[0][0].manual_value="New exact Manual";
+            });} catch(const std::invalid_argument&) {bulk_race_blocked=true;}
+            require(bulk_race_blocked && state->review_decisions[0][0].action==djmeta::ReviewAction::ManualValue &&
+                    state->review_decisions[0][0].manual_value=="New exact Manual");
+            bulk_baseline();
+            modal_bulk_review(IDYES,[] {});
+            require(state->review_decisions[0][0].action==djmeta::ReviewAction::Accept &&
+                    state->review_decisions[0][1].action==djmeta::ReviewAction::Accept &&
+                    metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
+            // Both actual reviewed fields now have identical ACCEPT values.
+            // Their original proposal ordinals must still be nontransferable.
+            const auto native_exact_scope=djmeta::capture_review_decision_preimage(
+                {{0,0}},state->review_decisions);
+            require(djmeta::review_decision_preimage_matches(native_exact_scope,{{0,0}},state->review_decisions) &&
+                    !djmeta::review_decision_preimage_matches(native_exact_scope,{{0,1}},state->review_decisions));
+            // Two different physical fixtures qualify the actual multi-source
+            // route modal. Reentrant Manual uses the production review path,
+            // not a detached mutation of a displayed label or proposal count.
+            require(!restore_review_copy.entries.empty());
+            state->entries.push_back(restore_review_copy.entries[0]);
+            state->analyses.push_back(restore_review_copy.analyses[0]);
+            state->review_decisions.push_back(restore_review_copy.decisions[0]);
+            require(state->entries[0].handle!=state->entries[1].handle);
+            state->metadata_rows=djmeta::describe_metadata_diffs(state->analyses);
+            state->metadata_row_index=djmeta::index_track_diffs(state->metadata_rows,state->entries.size());
+            state->source_labels.clear(); state->cached_track_sort_labels.clear(); state->cached_track_names.clear();
+            state->cached_name_order_ascending.clear(); state->cached_name_order_descending.clear();
+            for(const auto& entry:state->entries) {
+                state->source_labels.push_back(entry.input.source_path);
+                const auto name=readable_track_name(entry.input.source_path);
+                state->cached_track_sort_labels.push_back(name); state->cached_track_names.push_back(from_utf8(name));
+            }
+            state->location_queue=djmeta::BatchLocationQueue::All;
+            SendDlgItemMessageW(dialog,IDC_BATCH_LOCATION_FILTER,CB_SETCURSEL,0,0);
+            refresh_review_summaries(*state); update_table(*state); update_master_table(*state);
+            require(state->view_order.size()==2);
+            const auto set_route_manual=[&](const wchar_t* value) {
+                state->review_pending_only=false;
+                state->review_group_expanded={true,true,true};
+                state->selected_track_index=0;
+                state->focused_track_index=static_cast<std::size_t>(-1);
+                update_metadata_table(*state);
+                ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                bool found=false;
+                for(std::size_t visible=0;visible<state->metadata_view_order.size();++visible) {
+                    const auto row=state->metadata_view_order[visible];
+                    if(state->metadata_view_group[visible]!=-1 ||
+                       state->focused_metadata_rows[row].proposal_index!=0) continue;
+                    ListView_SetItemState(state->metadata_list,static_cast<int>(visible),
+                        LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED); found=true; break;
+                }
+                require(found);
+                SendDlgItemMessageW(dialog,IDC_METADATA_REVIEW_SCOPE,CB_SETCURSEL,0,0);
+                SetDlgItemTextW(dialog,IDC_METADATA_MANUAL_INPUT,value);
+                apply_review_action(dialog,*state,djmeta::ReviewAction::ManualValue);
+            };
+            set_route_manual(L"Route old Manual");
+            for(auto& entry:state->entries) entry.file_action_explicitly_staged=false;
+            TabCtrl_SetCurSel(state->tabs,2); show_preview_page(dialog,*state,false,false);
+            const auto route_modal=[&](int answer,const std::function<void()>& mutation) {
+                modal_review(L"Confirm route preview scope",answer,mutation,[&] {
+                    apply_to_rows(dialog,*state,NativeRoutePreviewScope::Visible);
+                });
+            };
+            route_modal(IDNO,[] {});
+            require(!state->entries[0].file_action_explicitly_staged && !state->entries[1].file_action_explicitly_staged);
+            bool route_race_blocked=false;
+            try {route_modal(IDYES,[&] {set_route_manual(L"Route new Manual");});}
+            catch(const std::runtime_error& error) {
+                if(std::string_view(error.what()).find("Metadata review changed during route confirmation.")!=0) throw;
+                route_race_blocked=true;
+            }
+            require(route_race_blocked && state->review_decisions[0][0].manual_value=="Route new Manual" &&
+                    !state->entries[0].file_action_explicitly_staged && !state->entries[1].file_action_explicitly_staged &&
+                    state->last_preview_undo && state->last_preview_undo->kind==PreviewUndoFrame::Kind::Review);
+            const auto route_new_staged=state->entries[0].staged;
+            {
+                // Simulate retirement of this exact workspace epoch while
+                // the real refresh modal pumps. No actual HWND is destroyed.
+                const auto epoch=g_workspace_generation;
+                struct RestoreRefreshEpoch {
+                    decltype(g_workspace_generation) before;
+                    ~RestoreRefreshEpoch() {g_workspace_generation=before;}
+                } restore_epoch{epoch};
+                const auto context=state->online_context_version.current();
+                const auto events=state->preview_history.events().size();
+                const auto decisions=state->review_decisions;
+                modal_review(L"Refresh preview only",IDYES,[&] {++g_workspace_generation;},
+                    [&] {refresh_workspace_snapshot(*state);});
+                g_workspace_generation=epoch;
+                require(state->online_context_version.matches(context) && !state->refreshing &&
+                        state->entries[0].staged==route_new_staged && state->review_decisions.size()==decisions.size() &&
+                        state->review_decisions[0][0].manual_value==decisions[0][0].manual_value &&
+                        state->preview_history.events().size()==events && state->last_preview_undo &&
+                        state->last_preview_undo->kind==PreviewUndoFrame::Kind::Review);
+            }
+            // The real nested single-source route must survive an older
+            // multi-source confirmation. Restoring the picker does not undo
+            // a source's newer Copy intent or newer literal filename.
+            const auto nested_route=[&](bool change_name) {
+                ListView_SetItemState(state->list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                const auto visible=std::find(state->view_order.begin(),state->view_order.end(),std::size_t{0});
+                require(visible!=state->view_order.end());
+                ListView_SetItemState(state->list,static_cast<int>(visible-state->view_order.begin()),
+                    LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+                const auto picker=SendDlgItemMessageW(dialog,IDC_BATCH_FILE_ACTION,CB_GETCURSEL,0,0);
+                const auto pattern=read_control(dialog,IDC_BATCH_PATTERN);
+                if(change_name) SetDlgItemTextW(dialog,IDC_BATCH_PATTERN,L"Newer nested filename");
+                else SendDlgItemMessageW(dialog,IDC_BATCH_FILE_ACTION,CB_SETCURSEL,1,0);
+                apply_to_rows(dialog,*state,NativeRoutePreviewScope::Selected);
+                SendDlgItemMessageW(dialog,IDC_BATCH_FILE_ACTION,CB_SETCURSEL,picker,0);
+                SetDlgItemTextW(dialog,IDC_BATCH_PATTERN,pattern.c_str());
+            };
+            for(const bool change_name:{false,true}) {
+                const auto events_before=state->preview_history.events().size();
+                route_race_blocked=false;
+                try {route_modal(IDYES,[&] {nested_route(change_name);});}
+                catch(const std::runtime_error& error) {
+                    if(std::string_view(error.what()).find("File routing changed during route confirmation.")!=0) throw;
+                    route_race_blocked=true;
+                }
+                require(route_race_blocked && state->entries[0].file_action_explicitly_staged &&
+                        !state->entries[1].file_action_explicitly_staged &&
+                        state->entries[0].staged==route_new_staged &&
+                        state->entries[0].file_action==(change_name?djmeta::FileAction::Move:djmeta::FileAction::Copy) &&
+                        (!change_name || state->entries[0].input.raw_relative_path=="Newer nested filename") &&
+                        state->last_preview_undo && state->last_preview_undo->kind==PreviewUndoFrame::Kind::Route &&
+                        state->last_preview_undo->previous_entries.size()==1 &&
+                        state->last_preview_undo->previous_entries.contains(0) &&
+                        state->preview_history.events().size()==events_before+1);
+                undo_last_preview_action(dialog,*state);
+                require(!state->entries[0].file_action_explicitly_staged &&
+                        !state->entries[1].file_action_explicitly_staged && state->entries[0].staged==route_new_staged);
+            }
+            // An unrelated online generation cannot block a local-only route.
+            route_modal(IDYES,[&] {state->online_context_version.invalidate();});
+            require(state->entries[0].staged==route_new_staged &&
+                    state->review_decisions[0][0].manual_value=="Route new Manual" &&
+                    state->entries[0].file_action_explicitly_staged && state->entries[1].file_action_explicitly_staged);
+            const auto route_events=state->preview_history.events().size();
+            apply_to_rows(dialog,*state,NativeRoutePreviewScope::Visible); // exact no-op: no modal/hook
+            require(state->preview_history.events().size()==route_events && state->entries[0].staged==route_new_staged);
+            // Synthetic immutable provider captures, not network/OAuth proof.
+            // The original route consumer combines these with the real local
+            // review and actual physical files; all mutations stay read-only.
+            {
+                struct RestoreRouteOnline {
+                    PreviewState* state;
+                    decltype(PreviewState::online_field_snapshot) capture;
+                    decltype(PreviewState::online_field_preview) preview;
+                    decltype(PreviewState::online_included_fields) selection;
+                    decltype(PreviewState::online_date_targets) targets;
+                    decltype(PreviewState::online_raw_target_observation) observation;
+                    std::size_t source;
+                    bool raw_valid;
+                    std::string raw_before,raw_after;
+                    std::wstring pattern,query;
+                    ~RestoreRouteOnline() {
+                        SetDlgItemTextW(state->dialog,IDC_BATCH_PATTERN,pattern.c_str());
+                        SetDlgItemTextW(state->dialog,IDC_METADATA_MB_QUERY,query.c_str());
+                        state->online_field_snapshot=std::move(capture); state->online_field_preview=std::move(preview);
+                        state->online_included_fields=std::move(selection); state->online_date_targets=std::move(targets);
+                        state->online_raw_target_observation=std::move(observation); state->online_edition_source=source;
+                        state->online_raw_route_valid=raw_valid; state->online_raw_route_before=std::move(raw_before);
+                        state->online_raw_route_after=std::move(raw_after);
+                    }
+                } restore_online{state,state->online_field_snapshot,state->online_field_preview,
+                    state->online_included_fields,state->online_date_targets,state->online_raw_target_observation,
+                    state->online_edition_source,state->online_raw_route_valid,state->online_raw_route_before,
+                    state->online_raw_route_after,read_control(dialog,IDC_BATCH_PATTERN),read_control(dialog,IDC_METADATA_MB_QUERY)};
+                require(!state->online_field_snapshot && state->online_included_fields.empty());
+                std::vector<djmeta::online::FieldEvidence> route_evidence{
+                    {"X_ROUTE_ONLINE",{"Online old"},"discogs","qa-route-edition",djmeta::online::EvidenceScope::Edition},
+                    {"X_ROUTE_ALT",{"Online new"},"discogs","qa-route-edition",djmeta::online::EvidenceScope::Edition},
+                    {"DATE",{"2001-02-03"},"discogs","qa-route-edition",djmeta::online::EvidenceScope::Edition,
+                        djmeta::online::DateMeaning::EditionRelease}};
+                state->online_field_snapshot=djmeta::online::capture_online_field_review(copy_original_doc,route_evidence,true,true);
+                state->online_edition_source=0; state->online_included_fields={0}; state->online_date_targets.clear();
+                const auto stage_route_online=[&] {
+                    state->online_field_preview=djmeta::online::stage_selected_online_fields(
+                        *state->online_field_snapshot,copy_original_doc,state->online_included_fields,state->online_date_targets);
+                    state->online_raw_route_valid=false;
+                    state->online_raw_route_before.clear(); state->online_raw_route_after.clear();
+                    state->online_raw_target_observation.reset();
+                    update_table(*state); // same atomic queue refresh as the original field producer
+                };
+                stage_route_online();
+                SetDlgItemTextW(dialog,IDC_BATCH_PATTERN,
+                    L"$if2(%DATE_RAW%,$if2(%DATE%,$if2(%X_ROUTE_ONLINE%,$if2(%X_ROUTE_ALT%,offline))))");
+                for(auto& entry:state->entries) entry.file_action_explicitly_staged=false;
+                update_table(*state);
+                const auto online_route_blocked=[&](const std::function<void()>& mutation) {
+                    bool blocked=false;
+                    try {route_modal(IDYES,mutation);}
+                    catch(const std::runtime_error& error) {
+                        if(std::string_view(error.what()).find("Online metadata selection changed during route confirmation.")!=0) throw;
+                        blocked=true;
+                    }
+                    require(blocked && !state->entries[0].file_action_explicitly_staged &&
+                            !state->entries[1].file_action_explicitly_staged && state->entries[0].staged==route_new_staged &&
+                            state->review_decisions[0][0].manual_value=="Route new Manual");
+                };
+                online_route_blocked([&] {
+                    SetDlgItemTextW(dialog,IDC_METADATA_MB_QUERY,L"QA online context changed");
+                });
+                online_route_blocked([&] {state->online_included_fields={1}; stage_route_online();});
+                require(state->online_included_fields==std::vector<std::size_t>{1});
+                online_route_blocked([&] {
+                    route_evidence[1].source_id="qa-new-provenance";
+                    state->online_field_snapshot=djmeta::online::capture_online_field_review(copy_original_doc,route_evidence,true,true);
+                    stage_route_online();
+                });
+                state->online_included_fields={2}; state->online_date_targets={{2,"DATE"}}; stage_route_online();
+                online_route_blocked([&] {state->online_date_targets={{2,"DATE_RAW"}}; stage_route_online();});
+                route_modal(IDYES,[] {});
+                require(state->entries[0].input.raw_relative_path=="offline" &&
+                        current_batch_route_inputs(*state)[0].raw_relative_path=="2001-02-03" &&
+                        state->entries[0].staged==route_new_staged && state->online_date_targets.at(2)=="DATE_RAW" &&
+                        state->entries[0].file_action_explicitly_staged && state->entries[1].file_action_explicitly_staged);
+                state->selected_track_index=0;
+                const auto joint_events=state->preview_history.events().size();
+                apply_to_rows(dialog,*state,NativeRoutePreviewScope::Visible); // identical local AND online: no modal
+                require(state->preview_history.events().size()==joint_events);
+                SetDlgItemTextW(dialog,IDC_METADATA_MB_QUERY,L"QA retire joint spelling");
+                require(!state->online_raw_route_valid && state->online_included_fields==std::vector<std::size_t>{2} &&
+                        current_batch_route_inputs(*state)[0].raw_relative_path.empty() &&
+                        state->entries[0].input.raw_relative_path=="offline");
+                // Rebuild only the retired overlay. Local row is identical,
+                // but an explicit fresh preview must not be lost as a no-op.
+                route_modal(IDYES,[] {});
+                require(state->preview_history.events().size()==joint_events+1 &&
+                        current_batch_route_inputs(*state)[0].raw_relative_path=="2001-02-03" &&
+                        state->entries[0].input.raw_relative_path=="offline" &&
+                        state->last_preview_undo && state->last_preview_undo->previous_entries.size()==1);
+                bool reset_unqualified=false;
+                try {change_online_field_preview(*state,IDC_ONLINE_RESET_FIELDS);}
+                catch(const std::invalid_argument&) {reset_unqualified=true;}
+                require(reset_unqualified && state->online_included_fields==std::vector<std::size_t>{2});
+                {
+                    // Synthetic cached exact-edition mode exercises the real
+                    // Reset button/physical SDK projection, not OAuth proof.
+                    struct RestoreResetMode {
+                        PreviewState* state;
+                        decltype(PreviewState::online_physical_edition) edition;
+                        bool discogs,discogs_live,mb_live,loaded;
+                        std::size_t candidate;
+                        ~RestoreResetMode() {
+                            state->online_physical_edition=std::move(edition);
+                            state->discogs_provider_selected=discogs; state->discogs_live_view=discogs_live;
+                            state->musicbrainz_live_view=mb_live; state->musicbrainz_release_loaded=loaded;
+                            state->candidate_source_index=candidate;
+                        }
+                    } restore_reset{state,state->online_physical_edition,state->discogs_provider_selected,
+                        state->discogs_live_view,state->musicbrainz_live_view,state->musicbrainz_release_loaded,
+                        state->candidate_source_index};
+                    djmeta::online::ReleaseEdition reset_edition;
+                    reset_edition.provider="discogs"; reset_edition.edition_id="qa-route-edition";
+                    state->online_physical_edition=std::move(reset_edition);
+                    state->discogs_provider_selected=true; state->discogs_live_view=true;
+                    state->musicbrainz_live_view=true; state->musicbrainz_release_loaded=true;
+                    state->candidate_source_index=0;
+                    TabCtrl_SetCurSel(state->tabs,0); show_preview_page(dialog,*state,true,true);
+                    require(qualified_online_field_preview(*state));
+                    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_ONLINE_RESET_FIELDS,BN_CLICKED),
+                        reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_ONLINE_RESET_FIELDS)));
+                    require(state->online_included_fields.empty() && state->online_date_targets.empty() &&
+                            state->online_field_preview && state->entries[0].input.raw_relative_path=="offline" &&
+                            current_batch_route_inputs(*state)[0].raw_relative_path=="offline" &&
+                            state->entries[0].staged==route_new_staged &&
+                            state->preview_history.events().size()==joint_events+1);
+                }
+                TabCtrl_SetCurSel(state->tabs,2); show_preview_page(dialog,*state,false,false);
+                undo_last_preview_action(dialog,*state);
+                require(state->entries[0].input.raw_relative_path=="offline" &&
+                        current_batch_route_inputs(*state)[0].raw_relative_path=="offline" &&
+                        !state->last_preview_undo && !state->online_raw_route_valid &&
+                        state->entries[0].staged==route_new_staged);
+                // Recreate a reviewed online route for the independent
+                // source/provider discard regressions that follow.
+                state->online_included_fields={2}; state->online_date_targets={{2,"DATE_RAW"}}; stage_route_online();
+                route_modal(IDYES,[] {});
+                require(current_batch_route_inputs(*state)[0].raw_relative_path=="2001-02-03" &&
+                        state->entries[0].input.raw_relative_path=="offline");
+                const auto discard_navigation=[&](int answer,const std::function<void()>& mutation) {
+                    bool allowed=false;
+                    modal_review(L"Switch online preview source?",answer,mutation,[&] {
+                        allowed=confirm_online_preview_navigation(dialog,*state,1);
+                    });
+                    return allowed;
+                };
+                require(!discard_navigation(IDNO,[] {}) && state->online_included_fields==std::vector<std::size_t>{2});
+                require(!discard_navigation(IDYES,[&] {
+                    state->online_included_fields={1}; state->online_date_targets.clear(); stage_route_online();
+                }) && state->online_included_fields==std::vector<std::size_t>{1});
+                require(!discard_navigation(IDYES,[&] {
+                    route_evidence[1].source_id="qa-navigation-new-evidence";
+                    state->online_field_snapshot=djmeta::online::capture_online_field_review(copy_original_doc,route_evidence,true,true);
+                    stage_route_online();
+                }) && state->online_field_snapshot->evidence[1].source_id=="qa-navigation-new-evidence");
+                require(!discard_navigation(IDYES,[&] {
+                    SetDlgItemTextW(dialog,IDC_METADATA_MB_QUERY,L"QA discard context changed");
+                }) && !state->online_included_fields.empty());
+                const auto navigation_target=state->entries[1].handle;
+                const auto target_changed=discard_navigation(IDYES,[&] {state->entries[1].handle=state->entries[0].handle;});
+                state->entries[1].handle=navigation_target;
+                require(!target_changed && !state->online_included_fields.empty());
+                // A replaced workspace generation must not let the provider
+                // caller restore UI through an obsolete state pointer.
+                const auto provider_before=SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,CB_GETCURSEL,0,0);
+                const auto provider_after=(provider_before+1)%3;
+                const auto navigation_generation=g_workspace_generation;
+                SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,CB_SETCURSEL,provider_after,0);
+                modal_review(L"Switch online preview source?",IDYES,[&] {++g_workspace_generation;},[&] {
+                    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_ONLINE_PROVIDER,CBN_SELCHANGE),
+                        reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_METADATA_ONLINE_PROVIDER)));
+                });
+                const auto provider_retained=SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,CB_GETCURSEL,0,0);
+                g_workspace_generation=navigation_generation;
+                SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,CB_SETCURSEL,provider_before,0);
+                require(provider_retained==provider_after && !state->online_included_fields.empty());
+                // Stable Yes discards only online choices and rebuilds local
+                // route text; a dependent Undo cannot resurrect provider text.
+                require(state->last_preview_undo && discard_navigation(IDYES,[] {}));
+                require(state->online_included_fields.empty() && state->online_date_targets.empty() &&
+                        !state->online_field_snapshot && !state->online_field_preview &&
+                        !state->online_raw_route_valid && state->entries[0].input.raw_relative_path=="offline" &&
+                        state->entries[0].staged==route_new_staged && !state->last_preview_undo &&
+                        !state->entries[0].input.filesystem_target_checked && !state->entries[0].input.cue_dependencies_checked &&
+                        !IsWindowEnabled(GetDlgItem(dialog,IDC_BATCH_UNDO)));
+            }
+            std::ifstream bulk_readback(copy_path,std::ios::binary);
+            require(std::string(std::istreambuf_iterator<char>(bulk_readback),std::istreambuf_iterator<char>())==copy_wave);
+
         }
         TabCtrl_SetCurSel(state->tabs,1);
         show_preview_page(dialog,*state,true,false);

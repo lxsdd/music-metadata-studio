@@ -15,6 +15,7 @@
 #include <cassert>
 #include <cstdint>
 #include <limits>
+#include <locale>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -78,6 +79,44 @@ void test_integer_cumulative_rounding() {
     assert(result.external_cue_utf8.find("FILE \"02. Synthetic Mix.mp3\" WAVE") != std::string::npos);
     assert(result.external_cue_utf8.find("REM DISCNUMBER 2") != std::string::npos);
     assert(result.external_cue_utf8.find("REM TOTALDISCS 2") != std::string::npos);
+}
+
+// A process-global host locale must never localize the CUE wire grammar.
+class GroupedCueNumbers final : public std::numpunct<char> {
+public:
+    explicit GroupedCueNumbers(const char* grouping="\3") : grouping_(grouping) {}
+private:
+    std::string grouping_;
+    char do_thousands_sep() const override { return '.'; }
+    std::string do_grouping() const override { return grouping_; }
+};
+void test_cue_numbers_ignore_host_locale() {
+    auto disc=synthetic_disc();
+    disc.tracks={{"Long opening","DJ One",60000000},{"Finale","DJ Two",1000}};
+    const auto expected=djmeta::make_precision_cue(disc);
+    auto short_disc=synthetic_disc();
+    short_disc.tracks.assign(12,{"Synthetic track","DJ",1000});
+    const auto expected_short=djmeta::make_precision_cue(short_disc);
+    struct RestoreLocale {
+        std::locale previous=std::locale();
+        ~RestoreLocale() { std::locale::global(previous); }
+    } restore;
+    std::locale::global(std::locale(std::locale::classic(),new GroupedCueNumbers));
+    assert(djmeta::cue_frame_to_index(1000LL*60*75)=="1000:00:00");
+    assert(djmeta::cue_frame_to_index(24LL*60*60*75)=="1440:00:00");
+    const auto localized=djmeta::make_precision_cue(disc);
+    assert(localized.external_cue_utf8==expected.external_cue_utf8);
+    assert(localized.external_cue_utf8.find("INDEX 01 1000:00:00")!=std::string::npos);
+    assert(localized.external_cue_utf8.find("1.000:")==std::string::npos);
+    assert(localized.boundaries[1].cue_frame==expected.boundaries[1].cue_frame);
+    assert(localized.total_duration_ms==60001000);
+    // Adversarial grouping also exercises TRACK 10..12 in the document
+    // stream, independently of numeric INDEX rendering in its own stream.
+    std::locale::global(std::locale(std::locale::classic(),new GroupedCueNumbers("\1")));
+    const auto short_localized=djmeta::make_precision_cue(short_disc);
+    assert(short_localized.external_cue_utf8==expected_short.external_cue_utf8);
+    assert(short_localized.external_cue_utf8.find("TRACK 12 AUDIO")!=std::string::npos);
+    assert(short_localized.external_cue_utf8.find("TRACK 1.2")==std::string::npos);
 }
 
 void test_long_indices_and_unicode() {
@@ -491,6 +530,11 @@ void test_cue_diff_rejects_incoherent_generated_plan() {
         assert(audit.state == PrecisionCueAuditState::Rejected);
         assert(audit.differences.empty()); // fail closed, never partial evidence
     };
+    for(std::int64_t start_ms=1;start_ms<=6;++start_ms) {
+        auto shifted=plan;
+        shifted.boundaries[0].elapsed_ms=start_ms; // still rounds to frame zero
+        reject(shifted); // a generated disc must start at exactly zero ms
+    }
     auto invalid = plan;
     invalid.boundaries[1].elapsed_ms = 20; // 20 ms is frame 2, not frame 1
     reject(invalid);
@@ -772,6 +816,7 @@ int main() {
     test_request_revision_cancel_and_stale_result();
     test_physical_cue_index_bounds_and_create_gate();
     test_long_indices_and_unicode();
+    test_cue_numbers_ignore_host_locale();
     test_frame_classification();
     test_quantization_audit_exact_integer_offsets();
     test_boundary_audit_multidisc_synthetic();

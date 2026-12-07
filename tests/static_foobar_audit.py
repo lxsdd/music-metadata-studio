@@ -1809,7 +1809,7 @@ for marker in (
     'L"Field: visible"', 'L"Field: all"',
     'same_field_review_proposal_targets(',
     'selected_field_anchor()', 'field_scope_sources(scope)',
-    'fresh_targets!=captured_targets',
+    'review_decision_preimage_matches(decision_preimage,fresh_targets,state.review_decisions)',
     'scalar_manual_review_target(',
     'count_manual_review_action_changes(',
     'to_utf8(read_control(dialog,IDC_METADATA_MANUAL_INPUT))!=manual_value',
@@ -1817,6 +1817,21 @@ for marker in (
 ):
     if marker not in workspace_dialog:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: field-scoped review lost: "+marker)
+
+# Scope equality now lives inside the owned preimage, not in duplicated UI
+# comparisons. Require both the owned coordinate guard and live native scopes.
+confirmation_preimage=(root / "include/djmeta/review_confirmation.h").read_text(encoding="utf-8")
+for marker in (
+    "ReviewProposalTargets targets;",
+    "preimage.targets.push_back(targets[i]);",
+    "preimage.targets!=targets",
+    "preimage.decisions[i].action!=current.action",
+    "preimage.decisions[i].manual_value!=current.manual_value",
+):
+    if marker not in confirmation_preimage:
+        raise SystemExit("STATIC FOOBAR AUDIT FAIL: owned confirmation scope lost: "+marker)
+if "review_decision_preimage_matches(review_preimage,route_review_targets(),state.review_decisions)" not in workspace_dialog:
+    raise SystemExit("STATIC FOOBAR AUDIT FAIL: route confirmation lost its live owned scope")
 
 # MMS-WF-09 / MMS-OPS-03: keep 50k+ source batches interactive.
 # A single native metadata Accept or a selected route override must stage
@@ -2000,8 +2015,15 @@ for marker in required_online_route:
     if marker not in native_route:
         raise SystemExit(
             "STATIC FOOBAR AUDIT FAIL: combined File locations route must use source-verified postimage: "+marker)
-if 'current->info(),next.staged,' in native_route:
-    raise SystemExit("STATIC FOOBAR AUDIT FAIL: File locations still uses local-only tags")
+# Persistent row/Undo is local-only; the verified joint name must remain a
+# separately validated overlay consumed by the full-batch collision table.
+for marker in ('current->info(),next.staged,',
+               'const auto after=route_postimage==next.staged ? next.input.raw_relative_path : formatter.evaluate(',
+               'refreshed_joint_route=std::make_pair(before,after);',
+               'const bool overlay_changed=index==online_source && online_source_scoped',
+               'if(!overlay_changed && next.file_action==old.file_action'):
+    if marker not in native_route:
+        raise SystemExit("STATIC FOOBAR AUDIT FAIL: local/joint route separation missing: "+marker)
 if native_route.index('route_postimage=joint.physical.planned;') > native_route.index('current->info(),route_postimage,'):
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: File locations uses route before combined review")
 if 'metadb_io::' in native_route or 'commit_preflighted_' in native_route:
@@ -2786,6 +2808,9 @@ assert "close_studio_precision_cue_generator(state.dialog)" in batch_rules_guard
 refresh_start = batch_rules_guard.index("void refresh_workspace_snapshot(PreviewState& state) {")
 refresh_close = batch_rules_guard.index("close_studio_precision_cue_generator(state.dialog)", refresh_start)
 assert refresh_start < batch_rules_guard.index("!= IDYES) return;", refresh_start) < refresh_close
+refresh_identity = batch_rules_guard.index("GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner", refresh_start)
+assert batch_rules_guard.index("const auto generation=state.workspace_generation;", refresh_start) < batch_rules_guard.index("MessageBoxW(dialog,", refresh_start)
+assert batch_rules_guard.index("!= IDYES) return;", refresh_start) < refresh_identity < batch_rules_guard.index("hide_precision_page(state);", refresh_start) < refresh_close
 close_start = batch_rules_guard.index("if (message == WM_CLOSE) {")
 assert batch_rules_guard.index("close_studio_precision_cue_generator(dialog)", close_start) < batch_rules_guard.index("ShowWindow(dialog,SW_HIDE)", close_start)
 assert "make_precision_history_recorder(dialog,source_ids,check_review)" in batch_rules_guard
