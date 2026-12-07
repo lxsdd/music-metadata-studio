@@ -37,6 +37,19 @@ void test_multifile_unselected() {
         {1,"b.flac","src-unselected","b.flac",true,false,"src-unselected"}},
        {{"A","src-A","dst-A"}});
     check(!rejected.qualified, "unselected reference must be verified after cue move");
+    const auto relinked=qualify_external_cue_association(cue,
+       {{0,"a.flac","src-A","a-new.flac",true,true,"dst-A"},
+        {1,"b.flac","src-unselected","different.flac",true,true,"another-source"}},
+       {{"A","src-A","dst-A"}});
+    check(!relinked.qualified && relinked.diagnostics==
+          std::vector<std::string>{"CUE_UNSELECTED_SOURCE_DESTINATION_CHANGED"},
+          "unselected source cannot be silently replaced by another verified target");
+    const auto relocated_reference=qualify_external_cue_association(cue,
+       {{0,"a.flac","src-A","a-new.flac",true,true,"dst-A"},
+        {1,"b.flac","src-unselected","still-b.flac",true,true,"src-unselected"}},
+       {{"A","src-A","dst-A"}});
+    check(relocated_reference.qualified && relocated_reference.changes.size()==2,
+          "changed FILE spelling is valid when its verified unselected identity is unchanged");
 }
 void test_missing_and_ambiguous() {
     const std::string cue="FILE \"old.flac\" WAVE\n";
@@ -84,6 +97,13 @@ void test_exact_target_identity_and_collisions() {
     check(!collision.qualified && collision.diagnostics==
               std::vector<std::string>{"CUE_MULTIPLE_SOURCES_SHARE_DESTINATION"},
           "different audio sources cannot collide at one physical target");
+    const auto contradictory_token=qualify_external_cue_association(multi,
+        {{0,"a.flac","srcA","same.flac",true,true,"dstA"},
+         {1,"b.flac","srcB","same.flac",true,true,"dstB"}},
+        {{"A","srcA","dstA"},{"B","srcB","dstB"}});
+    check(!contradictory_token.qualified && contradictory_token.diagnostics==
+              std::vector<std::string>{"CUE_SAME_FILENAME_CONFLICTING_DESTINATIONS"},
+          "one FILE token cannot denote two different future canonical paths");
     const auto unselected=qualify_external_cue_association(multi,
         {{0,"a.flac","srcA","a-new.flac",true,true,"dstA"},
          {1,"b.flac","srcB","b.flac",true,true,""}},
@@ -145,6 +165,27 @@ void test_exact_joint_fileplan_cue_binding() {
           captured[2].associated_audio_ids.empty() &&
           captured[2].cue_source_fingerprint.empty(),
           "source-verified multi-FILE and audio plans yield one immutable cue postimage");
+    auto partial_host=host;
+    partial_host[1].verified_destination_key="srcB";
+    partial_host[1].proposed_filename="b.flac";
+    const std::vector<CueSelectedAudio> partial_selected{{"A","srcA","dstA"}};
+    const std::vector<FilePlanItem> partial{a,cue};
+    check(preview_cue_bound_file_batch(partial,1,raw_cue,
+          partial_host,partial_selected).eligible,
+          "unselected FILE stays at its verified source outside the plan");
+    auto endangered=partial;
+    endangered[1].target_key="srcB";
+    endangered[1].target_path=b.source_path;
+    const auto endangered_result=preview_cue_bound_file_batch(
+        endangered,1,raw_cue,partial_host,partial_selected);
+    check(!endangered_result.eligible && endangered_result.rejection==
+          "CUE_BATCH_TARGET_IS_UNSELECTED_FILE_SOURCE",
+          "carrier cannot target an unselected referenced audio location");
+    const auto hidden=preview_cue_bound_file_batch(
+        captured,2,raw_cue,partial_host,partial_selected);
+    check(!hidden.eligible && hidden.rejection==
+          "CUE_BATCH_UNSELECTED_SOURCE_IN_PLAN",
+          "unselected FILE cannot be silently present as another planned source");
     auto stale=captured;
     stale[1].target_key="unrelated-target";
     check(!preview_cue_bound_file_batch(stale,2,raw_cue,host,selected).eligible,

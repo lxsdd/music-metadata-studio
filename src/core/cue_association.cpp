@@ -59,6 +59,7 @@ CueAssociationPlan qualify_external_cue_association(
     std::set<std::string> related;
     std::map<std::string, std::string> proposed_name_per_physical_source;
     std::map<std::string, std::string> destination_to_source;
+    std::map<std::string, std::string> filename_to_destination;
     for (std::size_t i = 0; i < cue.references.size(); ++i) {
         const auto found = by_index.find(i);
         if (found == by_index.end()) {
@@ -89,6 +90,15 @@ CueAssociationPlan qualify_external_cue_association(
             fail(plan, "CUE_MULTIPLE_SOURCES_SHARE_DESTINATION");
             return plan;
         }
+        // One literal FILE token in one future CUE location cannot resolve
+        // to two different canonical destinations, even if both host flags
+        // claim success. Do not invent path normalization or case folding.
+        const auto [token, unique_token]=filename_to_destination.emplace(
+            host.proposed_filename,host.verified_destination_key);
+        if(!unique_token && token->second!=host.verified_destination_key) {
+            fail(plan, "CUE_SAME_FILENAME_CONFLICTING_DESTINATIONS");
+            return plan;
+        }
         const auto [destination, inserted] =
             proposed_name_per_physical_source.emplace(
                 host.resolved_source_key, host.proposed_filename);
@@ -105,6 +115,9 @@ CueAssociationPlan qualify_external_cue_association(
                 return plan;
             }
             related.insert(selected->second->physical_id);
+        } else if(host.verified_destination_key!=host.resolved_source_key) {
+            fail(plan, "CUE_UNSELECTED_SOURCE_DESTINATION_CHANGED");
+            return plan;
         }
         if (host.proposed_filename != original.filename)
             plan.changes.push_back({i, original.filename, host.proposed_filename});

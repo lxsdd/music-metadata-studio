@@ -254,6 +254,43 @@ static void test_joint_audio_online_normalizer_and_cue_fileplan() {
           recheck_unified_cue_file_plan(
               extended,original,1,audio,extended_bytes,extended_host).eligible,
           "unselected physical CUE FILE participant is tracked by the same joint plan");
+    auto redirected=extended_host;
+    redirected.file_destinations[2].verified_destination_key="z:/library/different.flac";
+    check(!preview_unified_cue_file_plan(
+          original,1,audio,extended_bytes,redirected).eligible,
+          "fresh preview rejects redirected unselected FILE even with verified flag");
+    auto swapped_ordinals=host;
+    std::swap(swapped_ordinals.file_destinations[0].reference_index,
+              swapped_ordinals.file_destinations[1].reference_index);
+    std::swap(swapped_ordinals.file_destinations[0].expected_filename,
+              swapped_ordinals.file_destinations[1].expected_filename);
+    check(preview_unified_cue_file_plan(original,1,audio,bytes,swapped_ordinals).rejection==
+          "UNIFIED_CUE_FILE_ORDINAL_MISMATCH",
+          "source observation and reference ordinal must bind the same FILE");
+    auto alias_host=extended_host;
+    alias_host.file_sources[2].canonical_source_key=left.source_key;
+    alias_host.file_destinations[2].resolved_source_key=left.source_key;
+    check(preview_unified_cue_file_plan(original,1,audio,extended_bytes,alias_host).rejection==
+          "UNIFIED_CUE_FILE_CANONICAL_SOURCE_ALIAS",
+          "two distinct physical observations cannot share one canonical FILE source");
+    auto alias_plan=original;
+    alias_plan[1].target_presence=TargetPresence::Existing;
+    alias_plan[1].target_guard="guard:unselected";
+    alias_plan[1].target_physical_id="disk:unselected";
+    alias_host=extended_host;
+    alias_host.cue_carrier_observed_item=alias_plan[1];
+    check(preview_unified_cue_file_plan(alias_plan,1,audio,extended_bytes,alias_host).rejection==
+          "UNIFIED_CUE_TARGET_ALIASES_FILE_SOURCE",
+          "carrier destination hardlink to unselected FILE is never overwrite eligible");
+    auto alias_audio=audio;
+    alias_plan=original;
+    alias_plan[0].target_presence=TargetPresence::Existing;
+    alias_plan[0].target_guard="guard:unselected";
+    alias_plan[0].target_physical_id="disk:unselected";
+    alias_audio[0].normalizer.live.observed_item=alias_plan[0];
+    check(preview_unified_cue_file_plan(alias_plan,1,alias_audio,extended_bytes,extended_host).rejection==
+          "UNIFIED_CUE_TARGET_ALIASES_FILE_SOURCE",
+          "audio destination hardlink to unselected FILE is never overwrite eligible");
     auto unselected_bad=extended_host;
     unselected_bad.file_sources[2].canonical_source_key="z:/library/swapped-unselected.flac";
     check(!preview_unified_cue_file_plan(

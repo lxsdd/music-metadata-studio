@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -81,6 +82,25 @@ inline CueBoundBatchPreview preview_cue_bound_file_batch(
            found->second->cue_links!=CueLinkState::Verified)
             return reject("CUE_BATCH_AUDIO_TARGET_OR_GUARD_MISMATCH");
     }
+    // Unselected FILE dependencies are still occupied source locations.
+    // They must not be hidden in the batch or used as any planned target,
+    // including the CUE carrier and companion rows.
+    std::set<std::string> selected_keys,unselected_keys;
+    for(const auto& selected:selected_audios)
+        selected_keys.insert(selected.source_key);
+    for(const auto& reference:references)
+        if(!selected_keys.count(reference.resolved_source_key))
+            unselected_keys.insert(reference.resolved_source_key);
+    for(const auto& row:captured) {
+        if(unselected_keys.count(row.source_key))
+            return reject("CUE_BATCH_UNSELECTED_SOURCE_IN_PLAN");
+        const bool changes_location=row.action!=FileAction::None &&
+            (row.action==FileAction::Copy || row.source_key!=row.target_key ||
+             row.source_path!=row.target_path);
+        if(changes_location && unselected_keys.count(row.target_key))
+            return reject("CUE_BATCH_TARGET_IS_UNSELECTED_FILE_SOURCE");
+    }
+
     const auto& expected=out.association.related_selected_audio_ids;
     if((!cue.associated_audio_ids.empty() &&
         cue.associated_audio_ids!=expected) ||
