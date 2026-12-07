@@ -326,13 +326,31 @@ void test_complete_selected_audio_and_alias_destinations() {
           verified.related_selected_audio_ids==std::vector<std::string>({"A","B"}) &&
           verified.changes.size()==2,
           "two-source CUE reference plan preserves every selected physical ID");
+    // Isolate the orphan selection: the genuinely unselected FILE must
+    // retain its canonical source identity, or the earlier relink guard
+    // legitimately rejects the invalid reference before coverage checking.
     const auto orphan=qualify_external_cue_association(original,
         {{0,"a.flac","srcA","a-new.flac",true,true,"dstA"},
-         {1,"b.flac","srcB","b-new.flac",true,true,"dstB"}},
+         {1,"b.flac","srcB","b.flac",true,true,"srcB"}},
         {{"A","srcA","dstA"},{"NOT_IN_CUE","some-other-physical-source","dstX"}});
     check(!orphan.qualified && !orphan.diagnostics.empty() &&
           orphan.diagnostics[0]=="SELECTED_AUDIO_NOT_REFERENCED_BY_CUE",
           "cannot silently skip a selected audio absent from CUE FILE list");
+    const auto orphan_full=qualify_external_cue_association(original,
+        {{0,"a.flac","srcA","a-new.flac",true,true,"dstA"},
+         {1,"b.flac","srcB","b-new.flac",true,true,"dstB"}},
+        {{"A","srcA","dstA"},{"B","srcB","dstB"},
+         {"NOT_IN_CUE","some-other-physical-source","dstX"}});
+    check(!orphan_full.qualified && orphan_full.diagnostics==
+          std::vector<std::string>{"SELECTED_AUDIO_NOT_REFERENCED_BY_CUE"},
+          "full FILE selection plus an unrelated source still fails coverage");
+    const auto orphan_and_relink=qualify_external_cue_association(original,
+        {{0,"a.flac","srcA","a-new.flac",true,true,"dstA"},
+         {1,"b.flac","srcB","b-new.flac",true,true,"dstB"}},
+        {{"A","srcA","dstA"},{"NOT_IN_CUE","some-other-physical-source","dstX"}});
+    check(!orphan_and_relink.qualified && orphan_and_relink.diagnostics==
+          std::vector<std::string>{"CUE_UNSELECTED_SOURCE_DESTINATION_CHANGED"},
+          "compound invalid plan fails at unselected reference before orphan coverage");
     const auto aliasConflict=qualify_external_cue_association(original,
         {{0,"a.flac","same-physical","a-new.flac",true,true,"dstA"},
          {1,"b.flac","same-physical","b-new.flac",true,true,"dstA"}},
