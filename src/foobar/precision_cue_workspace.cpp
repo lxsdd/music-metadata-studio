@@ -586,6 +586,7 @@ struct CueReviewDecision {
     bool single_ready = false;
     bool batch_ready = false;
     std::wstring reason = L"BLOCKED: CUE review is not current.";
+    bool all_postimages_current = false; // Read-only, independent of publication permission.
 };
 
 CueReviewDecision current_cue_review_decision(Workspace& state) {
@@ -594,7 +595,13 @@ CueReviewDecision current_cue_review_decision(Workspace& state) {
     try {
         if (!state.studio_review_check)
             return {false, false, false, L"BLOCKED: Studio selection unavailable."};
-        const auto blocker = state.studio_review_check();
+        const HWND dialog=state.dialog;
+        const auto owner=reinterpret_cast<LONG_PTR>(&state);
+        const auto check=state.studio_review_check;
+        const auto blocker=check();
+        if(!IsWindow(dialog) || g_precision_workspace!=dialog ||
+           GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner)
+            return {false,false,false,L"BLOCKED: Precision CUE workspace changed."};
         if (!blocker.empty()) return {false, false, false, blocker};
         if (!state.reviewed_preview_ready)
             return {false, false, false, state.retired_review_reason.empty()
@@ -639,7 +646,9 @@ CueReviewDecision current_cue_review_decision(Workspace& state) {
         static_cast<std::size_t>(chosen) < state.reviewed_exports.size() &&
         state.reviewed_exports[static_cast<std::size_t>(chosen)].has_value();
     const bool complete = state.release.has_value() &&
-        state.reviewed_exports.size() > 1 &&
+        !state.reviewed_exports.empty() && !state.release->tracks.empty() &&
+        state.release->tracks.back().disc_number == state.reviewed_exports.size() &&
+        state.files.size() == state.reviewed_exports.size() &&
         state.reviewed_exports.size() == state.reviewed_mapping.size() &&
         std::all_of(state.reviewed_exports.begin(), state.reviewed_exports.end(),
                     [](const auto& item) { return item.has_value(); });
@@ -660,7 +669,8 @@ CueReviewDecision current_cue_review_decision(Workspace& state) {
                     });
     const bool single = selected && copy && djmeta::precision_cue_native_operation_allowed(
         djmeta::PrecisionCueNativeOperation::CreateExternalSingle);
-    const bool batch = all_cue_postimages_current && djmeta::precision_cue_native_operation_allowed(
+    const bool batch = state.reviewed_exports.size() > 1 && all_cue_postimages_current &&
+        djmeta::precision_cue_native_operation_allowed(
         djmeta::PrecisionCueNativeOperation::CreateExternalBatch);
     const wchar_t* reason = !copy
         ? (selected && state.release && static_cast<std::size_t>(chosen) < state.reviewed_cues.size() &&
@@ -670,11 +680,15 @@ CueReviewDecision current_cue_review_decision(Workspace& state) {
         : !(single || batch)
             ? L"READY: reviewed CUE may be copied; external publication requires separate owner release."
             : L"READY: reviewed CUE; source and target snapshots are rechecked at dispatch.";
-    return {copy, single, batch, reason};
+    return {copy, single, batch, reason, all_cue_postimages_current};
 }
 
 void update_reviewed_actions(Workspace& state) {
+    const HWND dialog=state.dialog;
+    const auto owner=reinterpret_cast<LONG_PTR>(&state);
     const auto decision = current_cue_review_decision(state);
+    if(!IsWindow(dialog) || g_precision_workspace!=dialog ||
+       GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner) return;
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_COPY_CUE),
                  decision.copy_ready ? TRUE : FALSE);
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_SAVE_CUE),
@@ -1505,7 +1519,12 @@ void assign_selected_disc(Workspace& state) {
 }
 
 void copy_reviewed_disc_cue(Workspace& state) {
+    const HWND dialog=state.dialog;
+    const auto owner=reinterpret_cast<LONG_PTR>(&state);
     const auto decision = current_cue_review_decision(state);
+    if(!IsWindow(dialog) || g_precision_workspace!=dialog ||
+       GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner)
+        throw std::invalid_argument("Precision CUE workspace changed.");
     if (!decision.copy_ready) {
         invalidate_cue_copy(state);
         state.retired_review_reason=decision.reason;
@@ -2432,8 +2451,9 @@ void open_precision_workspace(HWND studio, metadb_handle_list_cref handles, Stud
 void run_precision_original_dialog_qa(HWND studio, void (*invalidate)(HWND),
                                      const std::function<std::wstring(bool)>& check_plan,
                                      StudioCuePreviewNotice preview_notice,
-                                     const std::function<void(std::size_t,bool)>& history_qa) {
-    run_precision_dialog_qa_impl(studio,invalidate,check_plan,std::move(preview_notice),history_qa);
+                                     const std::function<void(std::size_t,bool)>& history_qa,
+                                     const std::function<std::wstring()>& audit_qa) {
+    run_precision_dialog_qa_impl(studio,invalidate,check_plan,std::move(preview_notice),history_qa,audit_qa);
 }
 #endif
 
@@ -2445,6 +2465,27 @@ void open_studio_precision_cue_generator(HWND studio, metadb_handle_list_cref ha
 HWND studio_precision_cue_view(HWND studio) {
     return studio && g_precision_workspace && IsWindow(g_precision_workspace) &&
         GetParent(g_precision_workspace) == studio ? g_precision_workspace : nullptr;
+}
+
+// Explicit Studio Audit/Copy audit shares the current native CUE decision.
+// Fixed status text only: never copy provider data, paths, raw CUE text or
+// callback diagnostics into the path-free batch receipt. No new approval.
+std::wstring studio_precision_cue_audit_summary(HWND studio) {
+    const HWND pane=studio_precision_cue_view(studio);
+    if(!pane) return L"Precision CUE: no active preview.";
+    auto* state=reinterpret_cast<Workspace*>(GetWindowLongPtrW(pane,GWLP_USERDATA));
+    if(!state) return L"Precision CUE: review evidence unavailable.";
+    if(state->job) return L"Precision CUE: lookup pending; no current postimage.";
+    try {
+        const auto decision=current_cue_review_decision(*state);
+        if(decision.all_postimages_current)
+            return L"Precision CUE: all disc postimages verified; read-only.";
+        if(decision.copy_ready)
+            return L"Precision CUE: selected disc verified; full disc set not verified.";
+        return L"Precision CUE: blocked or not confirmed; inspect the Precision CUE tab.";
+    } catch(...) {
+        return L"Precision CUE: review evidence unavailable.";
+    }
 }
 
 // Resolve only the still-live report named by this session event. History

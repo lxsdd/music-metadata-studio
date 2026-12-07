@@ -51,7 +51,8 @@ std::wstring precision_qa_clipboard_text(HWND owner) {
 void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                                   const std::function<std::wstring(bool)>& check_plan,
                                   StudioCuePreviewNotice preview_notice,
-                                  const std::function<void(std::size_t,bool)>& history_qa) {
+                                  const std::function<void(std::size_t,bool)>& history_qa,
+                                  const std::function<std::wstring()>& audit_qa) {
     std::size_t assertion=0;
     const auto require=[&](bool ok,
         const std::source_location where=std::source_location::current()) {
@@ -579,6 +580,16 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 return state->history_preview_sequence;
             };
             const auto first_history_sequence=preview_history_report();
+            const auto audit_status=[&](std::wstring_view expected) {
+                const auto status=studio_precision_cue_audit_summary(studio);
+                require(status==expected);
+                require(audit_qa().find(status)!=std::wstring::npos);
+                require(status.find(L"Synthetic")==std::wstring::npos);
+            };
+            const std::wstring_view blocked_audit=L"Precision CUE: blocked or not confirmed; inspect the Precision CUE tab.";
+            const std::wstring_view ready_audit=L"Precision CUE: all disc postimages verified; read-only.";
+            audit_status(blocked_audit);
+            require(studio_precision_cue_audit_summary(nullptr)==L"Precision CUE: no active preview.");
             const auto history_cues=state->reviewed_cues;
             const auto history_mapping=state->reviewed_mapping;
             const auto history_report=state->disc_report_text;
@@ -594,6 +605,14 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             history_qa(first_history_sequence,true);
             require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_CHECKED &&
                     IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            select_tab(2); // Audit is read while the CUE child is hidden.
+            audit_status(ready_audit);
+            require(!IsWindowVisible(dialog) && state->reviewed_cues==history_cues);
+            file_plan_current=false;
+            audit_status(blocked_audit);
+            file_plan_current=true;
+            select_tab(4);
+            audit_status(ready_audit);
             // Positive native Copy uses the current exact release, canonical
             // plan and assigned physical source; no external CUE is created.
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
@@ -1022,6 +1041,18 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_CHECKED);
             require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
             require(state->reviewed_cues==original_cues);
+            // A valid selected disc must not imply all other postimages are
+            // verified. Audit must stay path-free and not revive publication.
+            require(studio_precision_cue_audit_summary(studio)==
+                L"Precision CUE: all disc postimages verified; read-only.");
+            state->reviewed_cues[0]+="synthetic mismatch";
+            require(studio_precision_cue_audit_summary(studio)==
+                L"Precision CUE: selected disc verified; full disc set not verified.");
+            state->reviewed_cues[0]=original_cues[0];
+            require(studio_precision_cue_audit_summary(studio)==
+                L"Precision CUE: all disc postimages verified; read-only.");
+            require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_CUE)) &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_ALL_CUES)));
             // Original Clear button: only this disc becomes unassigned. A queued
             // invalid click must neither change a mapping nor revive CUE consent.
             const auto before_clear_notices=preview_notices;

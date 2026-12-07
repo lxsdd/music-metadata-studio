@@ -1242,6 +1242,7 @@ std::wstring workflow_audit_summary(
                 L"Only explicitly accepted local normalization is staged.";
     }
     report+=L"\n"+cue_inspection_summary(state);
+    report+=L"\n"+studio_precision_cue_audit_summary(state.dialog);
     if(state.cue_value_preview)
         report+=L"\nCUE: independent read-only postimage; not a batch write.";
     std::size_t listed=0;
@@ -11926,6 +11927,10 @@ void show_batch_preview_dialog(
                 return decision.preview_allowed?std::wstring{}:decision.reason;
             }),[created](std::size_t sequence,bool expected) {
                 activate_precision_history_qa(created,sequence,expected);
+            },[created]() {
+                const auto* live=reinterpret_cast<const PreviewState*>(GetWindowLongPtrW(created,GWLP_USERDATA));
+                if(!live) throw std::runtime_error("Studio audit QA state missing");
+                return workflow_audit_summary(*live);
             });
             // Exercise the actual single-instance reopen, not a manually
             // marked stale flag. Keep the original synthetic source count,
