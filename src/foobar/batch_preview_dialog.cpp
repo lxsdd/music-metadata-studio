@@ -3341,7 +3341,8 @@ bool confirm_online_preview_navigation(HWND dialog,PreviewState& state,
            state.selected_track_index,next_source,
            state.online_included_fields.size(),changing_provider))
         return true;
-    if(state.stale || state.refreshing ||
+    if(state.stale || state.refreshing || !state.online_field_snapshot ||
+       state.online_edition_source!=state.selected_track_index ||
        state.selected_track_index>=state.entries.size() ||
        (!changing_provider && next_source>=state.entries.size())) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,
@@ -3355,6 +3356,31 @@ bool confirm_online_preview_navigation(HWND dialog,PreviewState& state,
         mark_stale_workspace(state);
         return false;
     }
+    const auto generation=state.workspace_generation;
+    const auto source=state.selected_track_index;
+    const auto source_count=state.entries.size();
+    const auto source_handle=state.entries[source].handle;
+    const auto source_fingerprint=state.entries[source].input_fingerprint;
+    const auto target_handle=changing_provider ? metadb_handle_ptr{} : state.entries[next_source].handle;
+    const auto provider_target=SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,CB_GETCURSEL,0,0);
+    const auto context=state.online_context_version.current();
+    const auto included=state.online_included_fields;
+    const auto dates=state.online_date_targets;
+    const auto capture=*state.online_field_snapshot;
+    const auto frame_current=[&] {
+        return IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation &&
+            GetWindowLongPtrW(dialog,GWLP_USERDATA)==reinterpret_cast<LONG_PTR>(&state);
+    };
+    const auto navigation_current=[&] {
+        return frame_current() && !state.stale && !state.refreshing &&
+            state.entries.size()==source_count && state.selected_track_index==source &&
+            state.entries[source].handle==source_handle && state.entries[source].input_fingerprint==source_fingerprint &&
+            state.online_edition_source==source && state.online_context_version.current()==context &&
+            state.online_included_fields==included && state.online_date_targets==dates && state.online_field_snapshot &&
+            djmeta::online::same_online_field_review_snapshot(capture,*state.online_field_snapshot) &&
+            (changing_provider ? SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,CB_GETCURSEL,0,0)==provider_target
+                               : state.entries[next_source].handle==target_handle);
+    };
     const std::wstring prompt=L"The current physical source has "+
         std::to_wstring(state.online_included_fields.size())+
         L" explicitly included online field(s).\n\n"
@@ -3363,14 +3389,49 @@ bool confirm_online_preview_navigation(HWND dialog,PreviewState& state,
         L" will discard ONLY these in-memory Include/date choices and "
         L"their raw naming overlay. Original tags, CUE data, local review "
         L"decisions and saved profiles remain unchanged.\n\n"
+        L"Dependent preview Undo and old raw-target checks will also be retired.\n\n"
         L"Discard this preview and continue? (Default: No)";
-    if(MessageBoxW(dialog,prompt.c_str(),L"Switch online preview source?",
-                   MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2)!=IDYES) {
+    const int answer=MessageBoxW(dialog,prompt.c_str(),L"Switch online preview source?",
+                   MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+    if(!frame_current()) return false;
+    if(answer!=IDYES) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,
             L"Online field choices preserved; source/provider unchanged. "
             L"Double-click/Enter again to switch, or Reset online preview.");
         return false;
     }
+    if(!navigation_current()) {
+        SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+            L"Online choices or navigation target changed during confirmation; nothing discarded. Review and retry.");
+        return false;
+    }
+    try {
+        verify_snapshot(state.entries[source]);
+        verify_rules_snapshot(state.captured_rules);
+    } catch(...) {if(frame_current()) mark_stale_workspace(state); return false;}
+    if(!navigation_current()) return false;
+    // Route previews may have baked the accepted joint postimage into this
+    // row. Rebuild from CURRENT local review before removing its evidence.
+    auto local=state.entries[source];
+    try {
+        TitleformatBatchEvaluator formatter;
+        const auto info=local.handle->get_info_ref();
+        local.input.raw_relative_path=formatter.evaluate(local.handle->get_location(),
+            info->info(),local.staged,local.route_expression);
+        reset_raw_target_observation(local);
+        local.input.filesystem_target_checked=false; local.input.cue_dependencies_checked=false;
+    } catch(...) {
+        if(frame_current()) SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Local route could not be rebuilt; online choices preserved. Review the file plan.");
+        return false;
+    }
+    if(!navigation_current()) {
+        if(frame_current()) SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Online choices changed while rebuilding the local route; nothing discarded.");
+        return false;
+    }
+    state.entries[source]=std::move(local);
+    if(state.last_preview_undo && state.last_preview_undo->previous_entries.contains(source))
+        state.last_preview_undo.reset();
+    EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),state.last_preview_undo ? TRUE : FALSE);
     invalidate_online_request(state);
     state.online_included_fields.clear();
     state.online_date_targets.clear();
@@ -9937,8 +9998,11 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             return TRUE;
         }
         if(id==IDC_METADATA_ONLINE_PROVIDER && HIWORD(wp)==CBN_SELCHANGE) {
+            const auto provider_navigation_generation=state->workspace_generation;
             if(!confirm_online_preview_navigation(
                    dialog,*state,state->selected_track_index,true)) {
+                if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=provider_navigation_generation ||
+                   GetWindowLongPtrW(dialog,GWLP_USERDATA)!=reinterpret_cast<LONG_PTR>(state)) return TRUE;
                 const int original=state->beatport_offline_selected?2:
                     state->discogs_provider_selected?1:0;
                 SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,

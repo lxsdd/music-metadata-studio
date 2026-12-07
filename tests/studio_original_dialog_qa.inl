@@ -1611,6 +1611,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 const auto stage_route_online=[&] {
                     state->online_field_preview=djmeta::online::stage_selected_online_fields(
                         *state->online_field_snapshot,copy_original_doc,state->online_included_fields,state->online_date_targets);
+                    state->online_raw_route_valid=false;
+                    state->online_raw_route_before.clear(); state->online_raw_route_after.clear();
+                    state->online_raw_target_observation.reset();
                 };
                 stage_route_online();
                 SetDlgItemTextW(dialog,IDC_BATCH_PATTERN,
@@ -1644,6 +1647,53 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 require(state->entries[0].input.raw_relative_path.find("2001-02-03")!=std::string::npos &&
                         state->entries[0].staged==route_new_staged && state->online_date_targets.at(2)=="DATE_RAW" &&
                         state->entries[0].file_action_explicitly_staged && state->entries[1].file_action_explicitly_staged);
+                state->selected_track_index=0;
+                const auto discard_navigation=[&](int answer,const std::function<void()>& mutation) {
+                    bool allowed=false;
+                    modal_review(L"Switch online preview source?",answer,mutation,[&] {
+                        allowed=confirm_online_preview_navigation(dialog,*state,1);
+                    });
+                    return allowed;
+                };
+                require(!discard_navigation(IDNO,[] {}) && state->online_included_fields==std::vector<std::size_t>{2});
+                require(!discard_navigation(IDYES,[&] {
+                    state->online_included_fields={1}; state->online_date_targets.clear(); stage_route_online();
+                }) && state->online_included_fields==std::vector<std::size_t>{1});
+                require(!discard_navigation(IDYES,[&] {
+                    route_evidence[1].source_id="qa-navigation-new-evidence";
+                    state->online_field_snapshot=djmeta::online::capture_online_field_review(copy_original_doc,route_evidence,true,true);
+                    stage_route_online();
+                }) && state->online_field_snapshot->evidence[1].source_id=="qa-navigation-new-evidence");
+                require(!discard_navigation(IDYES,[&] {
+                    SetDlgItemTextW(dialog,IDC_METADATA_MB_QUERY,L"QA discard context changed");
+                }) && !state->online_included_fields.empty());
+                const auto navigation_target=state->entries[1].handle;
+                const auto target_changed=discard_navigation(IDYES,[&] {state->entries[1].handle=state->entries[0].handle;});
+                state->entries[1].handle=navigation_target;
+                require(!target_changed && !state->online_included_fields.empty());
+                // A replaced workspace generation must not let the provider
+                // caller restore UI through an obsolete state pointer.
+                const auto provider_before=SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,CB_GETCURSEL,0,0);
+                const auto provider_after=(provider_before+1)%3;
+                const auto navigation_generation=g_workspace_generation;
+                SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,CB_SETCURSEL,provider_after,0);
+                modal_review(L"Switch online preview source?",IDYES,[&] {++g_workspace_generation;},[&] {
+                    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_ONLINE_PROVIDER,CBN_SELCHANGE),
+                        reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_METADATA_ONLINE_PROVIDER)));
+                });
+                const auto provider_retained=SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,CB_GETCURSEL,0,0);
+                g_workspace_generation=navigation_generation;
+                SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,CB_SETCURSEL,provider_before,0);
+                require(provider_retained==provider_after && !state->online_included_fields.empty());
+                // Stable Yes discards only online choices and rebuilds local
+                // route text; a dependent Undo cannot resurrect provider text.
+                require(state->last_preview_undo && discard_navigation(IDYES,[] {}));
+                require(state->online_included_fields.empty() && state->online_date_targets.empty() &&
+                        !state->online_field_snapshot && !state->online_field_preview &&
+                        !state->online_raw_route_valid && state->entries[0].input.raw_relative_path=="offline" &&
+                        state->entries[0].staged==route_new_staged && !state->last_preview_undo &&
+                        !state->entries[0].input.filesystem_target_checked && !state->entries[0].input.cue_dependencies_checked &&
+                        !IsWindowEnabled(GetDlgItem(dialog,IDC_BATCH_UNDO)));
             }
             std::ifstream bulk_readback(copy_path,std::ios::binary);
             require(std::string(std::istreambuf_iterator<char>(bulk_readback),std::istreambuf_iterator<char>())==copy_wave);
