@@ -1074,6 +1074,33 @@ void clear_search_results(Workspace& state) {
     SendDlgItemMessageW(state.dialog, IDC_PRECISION_ALBUM_RESULTS, CB_RESETCONTENT, 0, 0);
 }
 
+// Publish the full source-ordered catalog or none of it. The model/query
+// must not expose candidates that a failing native list omitted from review.
+void publish_catalog_candidates(Workspace& state,LookupJob& job) {
+    clear_search_results(state);
+    try {
+        std::vector<std::wstring> labels;
+        labels.reserve(job.hits.size());
+        for(const auto& hit:job.hits)
+            labels.push_back(from_utf8(hit.title+" / "+hit.performer+
+                " ("+std::to_string(hit.track_count)+" tracks; Apple "+hit.collection_id+")"));
+        for(std::size_t i=0;i<labels.size();++i) {
+            const auto added=SendDlgItemMessageW(state.dialog,IDC_PRECISION_ALBUM_RESULTS,
+                CB_ADDSTRING,0,reinterpret_cast<LPARAM>(labels[i].c_str()));
+            if(added!=static_cast<LRESULT>(i))
+                throw std::runtime_error("Could not populate the complete Apple candidate list; retry");
+        }
+        state.search_query=state.lookup_url;
+        state.search_hits=std::move(job.hits);
+        if(job.kind==PrecisionCueJobKind::DeezerSearch)
+            state.deezer_reference=std::move(job.deezer_reference);
+    } catch(...) {
+        clear_search_results(state);
+        if(job.kind==PrecisionCueJobKind::DeezerSearch) state.deezer_reference.reset();
+        throw;
+    }
+}
+
 void reset_disc_controls(Workspace& state) {
     invalidate_cue_copy(state);
     CheckDlgButton(state.dialog, IDC_PRECISION_EDITION_CONFIRMED, BST_UNCHECKED);
@@ -1966,19 +1993,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
                     show_error(dialog, "Album text or selected release changed during provider request; retry");
                 } else if (!state->job->error.empty()) show_error(dialog, state->job->error);
                 else if (state->job->kind != PrecisionCueJobKind::AppleLookup) {
-                    if (state->job->kind == PrecisionCueJobKind::DeezerSearch)
-                        state->deezer_reference = std::move(state->job->deezer_reference);
-                    clear_search_results(*state);
-                    state->search_hits = std::move(state->job->hits);
-                    state->search_query = state->lookup_url;
-                    for (const auto& hit : state->search_hits) {
-                        const auto label = from_utf8(hit.title + " / " + hit.performer +
-                            " (" + std::to_string(hit.track_count) + " tracks; Apple " +
-                            hit.collection_id + ")");
-                        if (SendDlgItemMessageW(dialog, IDC_PRECISION_ALBUM_RESULTS,
-                                CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str())) < 0)
-                            throw std::runtime_error("Could not populate Apple candidates");
-                    }
+                    publish_catalog_candidates(*state,*state->job);
                     show_text(dialog, state->search_hits.empty()
                         ? L"No Apple albums found. Refine the album search or use an Apple link."
                         : state->deezer_reference

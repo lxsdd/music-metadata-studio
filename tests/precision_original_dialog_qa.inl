@@ -4,6 +4,18 @@ class PrecisionQaGroupedNumbers final : public std::numpunct<char> {
     std::string do_grouping() const override { return "\3"; }
 };
 
+// Scoped fault injection on the original COMBOBOX, not a replacement UI.
+struct PrecisionCatalogQaInsertionFault {
+    std::size_t calls=0,fail_at=0;
+    LRESULT failure=CB_ERRSPACE;
+};
+LRESULT CALLBACK precision_catalog_qa_insertion_proc(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& fault=*reinterpret_cast<PrecisionCatalogQaInsertionFault*>(data);
+    if(message==CB_ADDSTRING && ++fault.calls==fault.fail_at) return fault.failure;
+    return DefSubclassProc(window,message,wp,lp);
+}
+
 // Observe real commands and forward every message to the production HWND.
 struct PrecisionKeyboardQaCommands { unsigned searches=0, lookups=0, cancels=0; };
 LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
@@ -300,6 +312,55 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             publish_catalog(R"({"id":12345,"title":"Unsafe\u202e","artist":{"name":"Artist"},"nb_tracks":1,"tracks":{"data":[{"id":1,"title":"Track","artist":{"name":"Artist"},"disk_number":1,"track_position":1,"duration":60}],"total":1}})",true);
             require(!state->job && !state->deezer_reference && state->search_hits.empty() &&
                     SendMessageW(combo,CB_GETCOUNT,0,0)==0 && !state->reviewed_preview_ready);
+        }
+        // A failed native insertion must publish neither a prefix of visible
+        // editions nor a hidden complete model. Retry stays source-ordered.
+        {
+            const HWND albums=GetDlgItem(dialog,IDC_PRECISION_ALBUM_RESULTS);
+            PrecisionCatalogQaInsertionFault fault;
+            require(SetWindowSubclass(albums,precision_catalog_qa_insertion_proc,75,
+                reinterpret_cast<DWORD_PTR>(&fault))!=FALSE);
+            struct RemoveInsertionFault {
+                HWND albums;
+                ~RemoveInsertionFault() {if(IsWindow(albums)) RemoveWindowSubclass(albums,precision_catalog_qa_insertion_proc,75);}
+            } remove_fault{albums};
+            const std::string json=R"({"resultCount":2,"results":[{"wrapperType":"collection","collectionId":12345,"collectionName":"First edition","artistName":"Artist","trackCount":4},{"wrapperType":"collection","collectionId":67890,"collectionName":"Second edition","artistName":"Artist","trackCount":5}]})";
+            const auto complete=[&](bool deezer) {
+                SetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,L"Synthetic album");
+                state->lookup_url="Synthetic album";
+                reset_disc_controls(*state); clear_search_results(*state); state->deezer_reference.reset();
+                state->input_revision.begin_request();
+                state->job=std::make_shared<LookupJob>();
+                state->job->kind=deezer?PrecisionCueJobKind::DeezerSearch:PrecisionCueJobKind::AppleSearch;
+                state->job->hits=djmeta::parse_apple_precision_cue_album_search(json);
+                if(deezer) {
+                    djmeta::PrecisionCueRelease reference;
+                    reference.provider="deezer"; reference.provider_release_id="synthetic-publication-reference";
+                    state->job->deezer_reference=std::move(reference); // cached synthetic identity, not API proof
+                }
+                update_lookup_ui(*state,true);
+                state->job->ready.store(true);
+                SendMessageW(dialog,WM_TIMER,kPollTimer,0);
+            };
+            for(const bool deezer:{false,true})
+                for(const LRESULT error:std::array<LRESULT,2>{CB_ERR,CB_ERRSPACE})
+                    for(const auto fail_at:{std::size_t{1},std::size_t{2}}) {
+                        fault={0,fail_at,error}; complete(deezer);
+                        require(fault.calls==fail_at && !state->job && state->search_hits.empty() &&
+                                state->search_query.empty() && !state->deezer_reference &&
+                                SendMessageW(albums,CB_GETCOUNT,0,0)==0 &&
+                                SendMessageW(albums,CB_GETCURSEL,0,0)==CB_ERR &&
+                                !state->reviewed_preview_ready &&
+                                !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                        wchar_t error_text[1024]{}; GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,error_text,1024);
+                        require(std::wstring(error_text).find(L"complete Apple candidate list; retry")!=std::wstring::npos);
+                        fault={0,0,error}; complete(deezer);
+                        require(fault.calls==2 && !state->job && state->search_hits.size()==2 &&
+                                state->search_hits[0].collection_id=="12345" && state->search_hits[1].collection_id=="67890" &&
+                                state->search_query=="Synthetic album" && state->deezer_reference.has_value()==deezer &&
+                                SendMessageW(albums,CB_GETCOUNT,0,0)==2 && !state->reviewed_preview_ready);
+                    }
+            clear_search_results(*state); state->deezer_reference.reset();
         }
         // A current synthetic search response must populate the real COMBOBOX.
         state->lookup_url="Synthetic album";
