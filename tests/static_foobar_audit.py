@@ -2015,8 +2015,15 @@ for marker in required_online_route:
     if marker not in native_route:
         raise SystemExit(
             "STATIC FOOBAR AUDIT FAIL: combined File locations route must use source-verified postimage: "+marker)
-if 'current->info(),next.staged,' in native_route:
-    raise SystemExit("STATIC FOOBAR AUDIT FAIL: File locations still uses local-only tags")
+# Persistent row/Undo is local-only; the verified joint name must remain a
+# separately validated overlay consumed by the full-batch collision table.
+for marker in ('current->info(),next.staged,',
+               'const auto after=route_postimage==next.staged ? next.input.raw_relative_path : formatter.evaluate(',
+               'refreshed_joint_route=std::make_pair(before,after);',
+               'const bool overlay_changed=index==online_source && online_source_scoped',
+               'if(!overlay_changed && next.file_action==old.file_action'):
+    if marker not in native_route:
+        raise SystemExit("STATIC FOOBAR AUDIT FAIL: local/joint route separation missing: "+marker)
 if native_route.index('route_postimage=joint.physical.planned;') > native_route.index('current->info(),route_postimage,'):
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: File locations uses route before combined review")
 if 'metadb_io::' in native_route or 'commit_preflighted_' in native_route:

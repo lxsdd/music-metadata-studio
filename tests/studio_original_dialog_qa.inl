@@ -1682,10 +1682,74 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 state->online_included_fields={2}; state->online_date_targets={{2,"DATE"}}; stage_route_online();
                 online_route_blocked([&] {state->online_date_targets={{2,"DATE_RAW"}}; stage_route_online();});
                 route_modal(IDYES,[] {});
-                require(state->entries[0].input.raw_relative_path.find("2001-02-03")!=std::string::npos &&
+                require(state->entries[0].input.raw_relative_path=="offline" &&
+                        current_batch_route_inputs(*state)[0].raw_relative_path=="2001-02-03" &&
                         state->entries[0].staged==route_new_staged && state->online_date_targets.at(2)=="DATE_RAW" &&
                         state->entries[0].file_action_explicitly_staged && state->entries[1].file_action_explicitly_staged);
                 state->selected_track_index=0;
+                const auto joint_events=state->preview_history.events().size();
+                apply_to_rows(dialog,*state,NativeRoutePreviewScope::Visible); // identical local AND online: no modal
+                require(state->preview_history.events().size()==joint_events);
+                SetDlgItemTextW(dialog,IDC_METADATA_MB_QUERY,L"QA retire joint spelling");
+                require(!state->online_raw_route_valid && state->online_included_fields==std::vector<std::size_t>{2} &&
+                        current_batch_route_inputs(*state)[0].raw_relative_path.empty() &&
+                        state->entries[0].input.raw_relative_path=="offline");
+                // Rebuild only the retired overlay. Local row is identical,
+                // but an explicit fresh preview must not be lost as a no-op.
+                route_modal(IDYES,[] {});
+                require(state->preview_history.events().size()==joint_events+1 &&
+                        current_batch_route_inputs(*state)[0].raw_relative_path=="2001-02-03" &&
+                        state->entries[0].input.raw_relative_path=="offline" &&
+                        state->last_preview_undo && state->last_preview_undo->previous_entries.size()==1);
+                bool reset_unqualified=false;
+                try {change_online_field_preview(*state,IDC_ONLINE_RESET_FIELDS);}
+                catch(const std::invalid_argument&) {reset_unqualified=true;}
+                require(reset_unqualified && state->online_included_fields==std::vector<std::size_t>{2});
+                {
+                    // Synthetic cached exact-edition mode exercises the real
+                    // Reset button/physical SDK projection, not OAuth proof.
+                    struct RestoreResetMode {
+                        PreviewState* state;
+                        decltype(PreviewState::online_physical_edition) edition;
+                        bool discogs,discogs_live,mb_live,loaded;
+                        std::size_t candidate;
+                        ~RestoreResetMode() {
+                            state->online_physical_edition=std::move(edition);
+                            state->discogs_provider_selected=discogs; state->discogs_live_view=discogs_live;
+                            state->musicbrainz_live_view=mb_live; state->musicbrainz_release_loaded=loaded;
+                            state->candidate_source_index=candidate;
+                        }
+                    } restore_reset{state,state->online_physical_edition,state->discogs_provider_selected,
+                        state->discogs_live_view,state->musicbrainz_live_view,state->musicbrainz_release_loaded,
+                        state->candidate_source_index};
+                    djmeta::online::ReleaseEdition reset_edition;
+                    reset_edition.provider="discogs"; reset_edition.edition_id="qa-route-edition";
+                    state->online_physical_edition=std::move(reset_edition);
+                    state->discogs_provider_selected=true; state->discogs_live_view=true;
+                    state->musicbrainz_live_view=true; state->musicbrainz_release_loaded=true;
+                    state->candidate_source_index=0;
+                    TabCtrl_SetCurSel(state->tabs,0); show_preview_page(dialog,*state,true,true);
+                    require(qualified_online_field_preview(*state));
+                    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_ONLINE_RESET_FIELDS,BN_CLICKED),
+                        reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_ONLINE_RESET_FIELDS)));
+                    require(state->online_included_fields.empty() && state->online_date_targets.empty() &&
+                            state->online_field_preview && state->entries[0].input.raw_relative_path=="offline" &&
+                            current_batch_route_inputs(*state)[0].raw_relative_path=="offline" &&
+                            state->entries[0].staged==route_new_staged &&
+                            state->preview_history.events().size()==joint_events+1);
+                }
+                TabCtrl_SetCurSel(state->tabs,2); show_preview_page(dialog,*state,false,false);
+                undo_last_preview_action(dialog,*state);
+                require(state->entries[0].input.raw_relative_path=="offline" &&
+                        current_batch_route_inputs(*state)[0].raw_relative_path=="offline" &&
+                        !state->last_preview_undo && !state->online_raw_route_valid &&
+                        state->entries[0].staged==route_new_staged);
+                // Recreate a reviewed online route for the independent
+                // source/provider discard regressions that follow.
+                state->online_included_fields={2}; state->online_date_targets={{2,"DATE_RAW"}}; stage_route_online();
+                route_modal(IDYES,[] {});
+                require(current_batch_route_inputs(*state)[0].raw_relative_path=="2001-02-03" &&
+                        state->entries[0].input.raw_relative_path=="offline");
                 const auto discard_navigation=[&](int answer,const std::function<void()>& mutation) {
                     bool allowed=false;
                     modal_review(L"Switch online preview source?",answer,mutation,[&] {

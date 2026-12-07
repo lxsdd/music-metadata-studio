@@ -116,7 +116,7 @@ namespace {
 struct PreviewEntry {
     metadb_handle_ptr handle;
     djmeta::MetadataDocument staged;
-    djmeta::BatchPreviewInputRow input;
+    djmeta::BatchPreviewInputRow input; // raw name is LOCAL-only; online naming stays in the advisory overlay
     std::string input_fingerprint;
     std::string route_expression; // per-row foobar titleformat for review recomputation
     djmeta::FileAction file_action=djmeta::FileAction::Move; // preview intent only
@@ -4751,8 +4751,11 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
                         joint.rejection);
                 route_postimage=joint.physical.planned;
             }
+            // Never bake provider-derived spelling into the persistent
+            // local row or its Undo. Reset/Ignore/context invalidation retire
+            // the separate online overlay; they must expose local names.
             next.input.raw_relative_path=formatter.evaluate(
-                next.handle->get_location(),current->info(),route_postimage,
+                next.handle->get_location(),current->info(),next.staged,
                 choice.titleformat_expression);
             if(index==state.online_edition_source &&
                online_source_scoped) {
@@ -4760,14 +4763,23 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
                 const auto before=formatter.evaluate(
                     next.handle->get_location(),current->info(),original,
                     choice.titleformat_expression);
-                const auto& after=next.input.raw_relative_path;
+                const auto after=route_postimage==next.staged ? next.input.raw_relative_path : formatter.evaluate(
+                    next.handle->get_location(),current->info(),route_postimage,
+                    choice.titleformat_expression);
                 if(before.size()<=2048 && after.size()<=2048 &&
                    djmeta::raw_relative_path_lexically_safe(before) &&
                    djmeta::raw_relative_path_lexically_safe(after))
                     refreshed_joint_route=std::make_pair(before,after);
             }
         }
-        if(next.file_action==old.file_action &&
+        // An explicitly rebuilt online overlay can change while the local
+        // row remains identical (e.g. after editing the search context).
+        const bool overlay_changed=index==online_source && online_source_scoped &&
+            (state.online_raw_route_valid!=refreshed_joint_route.has_value() ||
+             (refreshed_joint_route &&
+              (state.online_raw_route_before!=refreshed_joint_route->first ||
+               state.online_raw_route_after!=refreshed_joint_route->second)));
+        if(!overlay_changed && next.file_action==old.file_action &&
            next.file_action_explicitly_staged==old.file_action_explicitly_staged &&
            next.input.profile==old.input.profile &&
            next.input.destination_root==old.input.destination_root &&
