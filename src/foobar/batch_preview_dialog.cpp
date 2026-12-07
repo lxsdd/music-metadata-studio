@@ -107,6 +107,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <tuple>
 #include <vector>
 
 namespace djmeta_foobar {
@@ -4687,6 +4688,19 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
     const auto online_targets=online_source_scoped ? state.online_date_targets : std::map<std::size_t,std::string>{};
     const auto online_capture=online_source_scoped ? state.online_field_snapshot :
         std::optional<djmeta::online::OnlineFieldReviewSnapshot>{};
+    // A modal can run a newer single-source route/Undo on the UI thread.
+    // Freeze the exact scoped routing state, independently of metadata and
+    // picker text. Own strings/handles; never retain references into rows.
+    const auto generation=state.workspace_generation;
+    const auto route_preimage=[](const PreviewEntry& row) {
+        return std::make_tuple(row.handle,row.input_fingerprint,
+            row.input.source_path,row.input.physical_id,
+            row.observed_physical_key,row.observed_source_guard,
+            row.input.profile,row.input.destination_root,row.route_expression,
+            row.input.raw_relative_path,row.file_action,row.file_action_explicitly_staged);
+    };
+    std::map<std::size_t,decltype(route_preimage(state.entries.front()))> route_preimages;
+    for(const auto source:selected) route_preimages.emplace(source,route_preimage(state.entries.at(source)));
     std::map<std::size_t,PreviewEntry> candidate;
     std::optional<std::pair<std::string,std::string>> refreshed_joint_route;
     TitleformatBatchEvaluator formatter;
@@ -4801,7 +4815,7 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
             return;
     }
     if(!IsWindow(dialog) || g_workspace!=dialog ||
-       state.workspace_generation!=g_workspace_generation ||
+       generation!=g_workspace_generation ||
        GetWindowLongPtrW(dialog,GWLP_USERDATA)!=
            reinterpret_cast<LONG_PTR>(&state) ||
        TabCtrl_GetCurSel(state.tabs)!=2) return;
@@ -4827,6 +4841,9 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
         throw std::runtime_error("Online metadata selection changed during route confirmation. Retry.");
     if(!djmeta::review_decision_preimage_matches(review_preimage,route_review_targets(),state.review_decisions))
         throw std::runtime_error("Metadata review changed during route confirmation. Retry.");
+    for(const auto& [source,before]:route_preimages)
+        if(source>=state.entries.size() || route_preimage(state.entries[source])!=before)
+            throw std::runtime_error("File routing changed during route confirmation. Retry.");
     for(const auto& [index,next]:candidate)
         if(state.entries.at(index).staged!=next.staged)
             throw std::runtime_error("Staged metadata changed during route confirmation. Retry.");

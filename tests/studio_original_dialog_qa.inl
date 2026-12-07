@@ -1564,6 +1564,44 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     !state->entries[0].file_action_explicitly_staged && !state->entries[1].file_action_explicitly_staged &&
                     state->last_preview_undo && state->last_preview_undo->kind==PreviewUndoFrame::Kind::Review);
             const auto route_new_staged=state->entries[0].staged;
+            // The real nested single-source route must survive an older
+            // multi-source confirmation. Restoring the picker does not undo
+            // a source's newer Copy intent or newer literal filename.
+            const auto nested_route=[&](bool change_name) {
+                ListView_SetItemState(state->list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                const auto visible=std::find(state->view_order.begin(),state->view_order.end(),0);
+                require(visible!=state->view_order.end());
+                ListView_SetItemState(state->list,static_cast<int>(visible-state->view_order.begin()),
+                    LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+                const auto picker=SendDlgItemMessageW(dialog,IDC_BATCH_FILE_ACTION,CB_GETCURSEL,0,0);
+                const auto pattern=read_control(dialog,IDC_BATCH_PATTERN);
+                if(change_name) SetDlgItemTextW(dialog,IDC_BATCH_PATTERN,L"Newer nested filename");
+                else SendDlgItemMessageW(dialog,IDC_BATCH_FILE_ACTION,CB_SETCURSEL,1,0);
+                apply_to_rows(dialog,*state,NativeRoutePreviewScope::Selected);
+                SendDlgItemMessageW(dialog,IDC_BATCH_FILE_ACTION,CB_SETCURSEL,picker,0);
+                SetDlgItemTextW(dialog,IDC_BATCH_PATTERN,pattern.c_str());
+            };
+            for(const bool change_name:{false,true}) {
+                const auto events_before=state->preview_history.events().size();
+                route_race_blocked=false;
+                try {route_modal(IDYES,[&] {nested_route(change_name);});}
+                catch(const std::runtime_error& error) {
+                    if(std::string_view(error.what()).find("File routing changed during route confirmation.")!=0) throw;
+                    route_race_blocked=true;
+                }
+                require(route_race_blocked && state->entries[0].file_action_explicitly_staged &&
+                        !state->entries[1].file_action_explicitly_staged &&
+                        state->entries[0].staged==route_new_staged &&
+                        state->entries[0].file_action==(change_name?djmeta::FileAction::Move:djmeta::FileAction::Copy) &&
+                        (!change_name || state->entries[0].input.raw_relative_path=="Newer nested filename") &&
+                        state->last_preview_undo && state->last_preview_undo->kind==PreviewUndoFrame::Kind::Route &&
+                        state->last_preview_undo->previous_entries.size()==1 &&
+                        state->last_preview_undo->previous_entries.contains(0) &&
+                        state->preview_history.events().size()==events_before+1);
+                undo_last_preview_action(dialog,*state);
+                require(!state->entries[0].file_action_explicitly_staged &&
+                        !state->entries[1].file_action_explicitly_staged && state->entries[0].staged==route_new_staged);
+            }
             // An unrelated online generation cannot block a local-only route.
             route_modal(IDYES,[&] {state->online_context_version.invalidate();});
             require(state->entries[0].staged==route_new_staged &&
