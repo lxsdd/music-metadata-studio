@@ -2808,6 +2808,9 @@ assert "close_studio_precision_cue_generator(state.dialog)" in batch_rules_guard
 refresh_start = batch_rules_guard.index("void refresh_workspace_snapshot(PreviewState& state) {")
 refresh_close = batch_rules_guard.index("close_studio_precision_cue_generator(state.dialog)", refresh_start)
 assert refresh_start < batch_rules_guard.index("!= IDYES) return;", refresh_start) < refresh_close
+refresh_identity = batch_rules_guard.index("GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner", refresh_start)
+assert batch_rules_guard.index("const auto generation=state.workspace_generation;", refresh_start) < batch_rules_guard.index("MessageBoxW(dialog,", refresh_start)
+assert batch_rules_guard.index("!= IDYES) return;", refresh_start) < refresh_identity < batch_rules_guard.index("hide_precision_page(state);", refresh_start) < refresh_close
 close_start = batch_rules_guard.index("if (message == WM_CLOSE) {")
 assert batch_rules_guard.index("close_studio_precision_cue_generator(dialog)", close_start) < batch_rules_guard.index("ShowWindow(dialog,SW_HIDE)", close_start)
 assert "make_precision_history_recorder(dialog,source_ids,check_review)" in batch_rules_guard

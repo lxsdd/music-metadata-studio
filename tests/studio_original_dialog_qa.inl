@@ -33,6 +33,49 @@ void run_studio_original_dialog_qa(HWND dialog) {
             " at line "+std::to_string(where.line()));
     };
     require(state && !state->entries.empty() && !state->stale);
+    const auto modal_review=[&](std::wstring_view title,int answer,const std::function<void()>& mutation,
+                                const std::function<void()>& invoke) {
+        require(!qa_bulk_review_dialog_action);
+        qa_review_modal_title=title;
+        unsigned activations=0;
+        std::exception_ptr callback_error;
+        qa_bulk_review_dialog_action=[&](HWND modal) {
+            ++activations;
+            int reply=answer;
+            try {
+                require(GetDlgItem(modal,IDYES) && GetDlgItem(modal,IDNO));
+                require(LOWORD(SendMessageW(modal,DM_GETDEFID,0,0))==IDNO);
+                mutation();
+            } catch(...) {callback_error=std::current_exception(); reply=IDNO;}
+            PostMessageW(modal,WM_COMMAND,MAKEWPARAM(reply,BN_CLICKED),
+                reinterpret_cast<LPARAM>(GetDlgItem(modal,reply)));
+        };
+        const HHOOK hook=SetWindowsHookExW(WH_CBT,qa_bulk_review_dialog_hook,nullptr,GetCurrentThreadId());
+        if(!hook) {qa_bulk_review_dialog_action={}; throw std::runtime_error("Bulk QA hook unavailable");}
+        std::exception_ptr application_error;
+        try {invoke();}
+        catch(...) {application_error=std::current_exception();}
+        UnhookWindowsHookEx(hook); qa_bulk_review_dialog_action={};
+        qa_review_modal_title=L"Confirm bulk metadata review";
+        if(callback_error) std::rethrow_exception(callback_error);
+        if(activations==0 && application_error) std::rethrow_exception(application_error);
+        require(activations==1);
+        if(application_error) std::rethrow_exception(application_error);
+    };
+    {
+        const auto sources=state->entries.size();
+        const auto first=state->entries[0].handle;
+        const auto fingerprint=state->entries[0].input_fingerprint;
+        const auto refresh_version=state->online_context_version.current();
+        state->cue_value_preview.emplace();
+        modal_review(L"Refresh preview only",IDNO,[] {},[&] {refresh_workspace_snapshot(*state);});
+        require(state->online_context_version.matches(refresh_version) && state->cue_value_preview && !state->refreshing);
+        modal_review(L"Refresh preview only",IDYES,[] {},[&] {refresh_workspace_snapshot(*state);});
+        require(!state->online_context_version.matches(refresh_version) && !state->cue_value_preview &&
+                !state->refreshing && !state->stale && !state->last_preview_undo &&
+                state->entries.size()==sources && state->entries[0].handle==first &&
+                state->entries[0].input_fingerprint==fingerprint);
+    }
     const auto seed=[&] {
         state->online_raw_route_valid=true;
         state->online_raw_route_before="synthetic-before";
@@ -1439,35 +1482,6 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 refresh_review_summaries(*state);
                 update_master_table(*state); update_metadata_table(*state);
             };
-            const auto modal_review=[&](std::wstring_view title,int answer,const std::function<void()>& mutation,
-                                        const std::function<void()>& invoke) {
-                require(!qa_bulk_review_dialog_action);
-                qa_review_modal_title=title;
-                unsigned activations=0;
-                std::exception_ptr callback_error;
-                qa_bulk_review_dialog_action=[&](HWND modal) {
-                    ++activations;
-                    int reply=answer;
-                    try {
-                        require(GetDlgItem(modal,IDYES) && GetDlgItem(modal,IDNO));
-                        require(LOWORD(SendMessageW(modal,DM_GETDEFID,0,0))==IDNO);
-                        mutation();
-                    } catch(...) {callback_error=std::current_exception(); reply=IDNO;}
-                    PostMessageW(modal,WM_COMMAND,MAKEWPARAM(reply,BN_CLICKED),
-                        reinterpret_cast<LPARAM>(GetDlgItem(modal,reply)));
-                };
-                const HHOOK hook=SetWindowsHookExW(WH_CBT,qa_bulk_review_dialog_hook,nullptr,GetCurrentThreadId());
-                if(!hook) {qa_bulk_review_dialog_action={}; throw std::runtime_error("Bulk QA hook unavailable");}
-                std::exception_ptr application_error;
-                try {invoke();}
-                catch(...) {application_error=std::current_exception();}
-                UnhookWindowsHookEx(hook); qa_bulk_review_dialog_action={};
-                qa_review_modal_title=L"Confirm bulk metadata review";
-                if(callback_error) std::rethrow_exception(callback_error);
-                if(activations==0 && application_error) std::rethrow_exception(application_error);
-                require(activations==1);
-                if(application_error) std::rethrow_exception(application_error);
-            };
             const auto modal_bulk_review=[&](int answer,const std::function<void()>& mutation) {
                 modal_review(L"Confirm bulk metadata review",answer,mutation,[&] {
                     apply_review_action(dialog,*state,djmeta::ReviewAction::Accept);
@@ -1564,6 +1578,26 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     !state->entries[0].file_action_explicitly_staged && !state->entries[1].file_action_explicitly_staged &&
                     state->last_preview_undo && state->last_preview_undo->kind==PreviewUndoFrame::Kind::Review);
             const auto route_new_staged=state->entries[0].staged;
+            {
+                // Simulate retirement of this exact workspace epoch while
+                // the real refresh modal pumps. No actual HWND is destroyed.
+                const auto epoch=g_workspace_generation;
+                struct RestoreRefreshEpoch {
+                    decltype(g_workspace_generation) before;
+                    ~RestoreRefreshEpoch() {g_workspace_generation=before;}
+                } restore_epoch{epoch};
+                const auto context=state->online_context_version.current();
+                const auto events=state->preview_history.events().size();
+                const auto decisions=state->review_decisions;
+                modal_review(L"Refresh preview only",IDYES,[&] {++g_workspace_generation;},
+                    [&] {refresh_workspace_snapshot(*state);});
+                g_workspace_generation=epoch;
+                require(state->online_context_version.matches(context) && !state->refreshing &&
+                        state->entries[0].staged==route_new_staged && state->review_decisions.size()==decisions.size() &&
+                        state->review_decisions[0][0].manual_value==decisions[0][0].manual_value &&
+                        state->preview_history.events().size()==events && state->last_preview_undo &&
+                        state->last_preview_undo->kind==PreviewUndoFrame::Kind::Review);
+            }
             // The real nested single-source route must survive an older
             // multi-source confirmation. Restoring the picker does not undo
             // a source's newer Copy intent or newer literal filename.

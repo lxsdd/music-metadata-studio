@@ -5796,7 +5796,10 @@ void refresh_workspace_snapshot(PreviewState& state) {
         throw std::runtime_error(
             "Wait for the pending physical write result before refreshing.");
 #endif
-    if (MessageBoxW(state.dialog,
+    const HWND dialog=state.dialog;
+    const auto generation=state.workspace_generation;
+    const auto owner=reinterpret_cast<LONG_PTR>(&state);
+    if (MessageBoxW(dialog,
             L"Reload the tracks already open in Music Metadata Studio?\n\n"
             L"All preview decisions, MusicBrainz hits, pasted comparisons and "
             L"file-location plans will be discarded.\n\n"
@@ -5805,6 +5808,10 @@ void refresh_workspace_snapshot(PreviewState& state) {
             L"No music files or tags will be changed.",
             L"Refresh preview only",MB_ICONQUESTION|MB_YESNO|MB_DEFBUTTON2)
         != IDYES) return;
+    // MessageBox pumps messages. The old model may already be destroyed;
+    // inspect only captured scalars and live HWND identity before touching it.
+    if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation ||
+       GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner) return;
     hide_precision_page(state);
     if (TabCtrl_GetCurSel(state.tabs)==4) TabCtrl_SetCurSel(state.tabs,0);
     close_studio_precision_cue_generator(state.dialog);
