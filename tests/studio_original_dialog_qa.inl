@@ -1569,7 +1569,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             // a source's newer Copy intent or newer literal filename.
             const auto nested_route=[&](bool change_name) {
                 ListView_SetItemState(state->list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
-                const auto visible=std::find(state->view_order.begin(),state->view_order.end(),0);
+                const auto visible=std::find(state->view_order.begin(),state->view_order.end(),std::size_t{0});
                 require(visible!=state->view_order.end());
                 ListView_SetItemState(state->list,static_cast<int>(visible-state->view_order.begin()),
                     LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
