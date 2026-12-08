@@ -3172,7 +3172,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         const auto require_related_retained=[&] {
                             require(!state->stale && !g_cue_target_job &&
                                 TabCtrl_GetCurSel(state->tabs)==2 && state->selected_track_index==0 &&
-                                selected_file_navigation_source(*state)==0 &&
+                                selected_file_navigation_source(*state)==std::size_t{0} &&
                                 state->online_included_fields==std::vector<std::size_t>{0} &&
                                 state->online_field_snapshot &&
                                 djmeta::online::same_online_field_review_snapshot(
