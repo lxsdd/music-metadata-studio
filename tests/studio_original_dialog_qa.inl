@@ -1892,12 +1892,12 @@ void run_studio_original_dialog_qa(HWND dialog) {
             // Missing selected root stops descent even if its proposed
             // nested folders would individually have been missing.
             const auto below_missing=to_utf8((copy_directory/L"Absent SDK root"/L"nested"/L"test.wav").native());
-            const auto missing_root=observe_literal_destination_readonly(below_missing,sdk_wrong_root);
-            require(!missing_root.qualified() &&
-                    missing_root.parents.rejection=="RAW_SELECTED_DESTINATION_ROOT_MISSING" &&
-                    missing_root.file.canonical_path.empty() &&
-                    std::none_of(missing_root.parents.ancestors.begin(),
-                        missing_root.parents.ancestors.end(),[](const auto& a){return !a.existing;}));
+            const auto sdk_missing_root_observation=observe_literal_destination_readonly(below_missing,sdk_wrong_root);
+            require(!sdk_missing_root_observation.qualified() &&
+                    sdk_missing_root_observation.parents.rejection=="RAW_SELECTED_DESTINATION_ROOT_MISSING" &&
+                    sdk_missing_root_observation.file.canonical_path.empty() &&
+                    std::none_of(sdk_missing_root_observation.parents.ancestors.begin(),
+                        sdk_missing_root_observation.parents.ancestors.end(),[](const auto& a){return !a.existing;}));
             // The common production pass must retain the refusal rather than
             // reopening the rejected root during its second phase.
             LiteralDestinationPass sdk_pass;
