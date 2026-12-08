@@ -399,8 +399,9 @@ inline constexpr bool native_online_preview_requires_explicit_discard(
         (changing_provider || current_source!=target_source);
 }
 
-// Prevent silent loss of exact-source online Include decisions BEFORE a
-// native owner-data ListView changes its selected captured physical source.
+// Prevent silent loss of exact-source online Include decisions. A normal
+// ListView can veto before commit; LVS_OWNERDATA requires a post-change
+// restoration using the same policy (including range notifications).
 inline bool native_online_source_selection_veto(
     const NMLISTVIEW& change,const std::vector<std::size_t>& source_order,
     std::size_t current_source,bool has_included_fields,
@@ -417,6 +418,38 @@ inline bool native_online_source_selection_veto(
         return (change.uOldState & LVIS_SELECTED)!=0 &&
                (change.uNewState & LVIS_SELECTED)==0;
     return (change.uNewState & LVIS_SELECTED)!=0;
+}
+
+enum class NativeOnlineMarkRestore { Unchanged, Restored, Invalid };
+
+// Restore only prohibited selected-bit transitions in the notified span.
+// The caller suppresses recursive selection notifications for this operation.
+// Neither focus nor a row ordinal is allowed to replace a provider source.
+inline NativeOnlineMarkRestore native_restore_online_master_marks(
+    HWND list,const std::vector<std::size_t>& source_order,
+    std::size_t current_source,int first,int last,UINT old_state,UINT new_state) {
+    if(((old_state^new_state)&LVIS_SELECTED)==0)
+        return NativeOnlineMarkRestore::Unchanged;
+    if(!list || first<0 || last<first ||
+       static_cast<std::size_t>(last)>=source_order.size() ||
+       static_cast<std::size_t>(ListView_GetItemCount(list))!=source_order.size())
+        return NativeOnlineMarkRestore::Invalid;
+    auto result=NativeOnlineMarkRestore::Unchanged;
+    const UINT old_mark=old_state&LVIS_SELECTED;
+    for(int row=first;row<=last;++row) {
+        NMLISTVIEW change{};
+        change.iItem=row; change.uChanged=LVIF_STATE;
+        change.uOldState=old_state; change.uNewState=new_state;
+        if(!native_online_source_selection_veto(
+               change,source_order,current_source,true,false)) continue;
+        if((ListView_GetItemState(list,row,LVIS_SELECTED)&LVIS_SELECTED)!=old_mark) {
+            ListView_SetItemState(list,row,old_mark,LVIS_SELECTED);
+            if((ListView_GetItemState(list,row,LVIS_SELECTED)&LVIS_SELECTED)!=old_mark)
+                return NativeOnlineMarkRestore::Invalid;
+        }
+        result=NativeOnlineMarkRestore::Restored;
+    }
+    return result;
 }
 
 // Only an internally produced Physical #N summary from an explicitly loaded

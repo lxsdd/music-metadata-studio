@@ -816,9 +816,34 @@ std::vector<std::size_t> marked_precision_cue_sources(
     return result;
 }
 
+NativeUnifiedPreviewDecision current_unified_preview_decision(
+    const PreviewState& state,std::size_t selected_count);
+
+// Display admission uses the same fresh, in-memory joint plan/rules audit
+// as dispatch, after the bounded visible mark check. No physical I/O probe.
+NativeUnifiedPreviewDecision marked_precision_cue_decision(const PreviewState& state) {
+    try {
+        const auto sources=marked_precision_cue_sources(state);
+        return current_unified_preview_decision(state,sources.size());
+    } catch(const std::exception& error) {
+        return {false,L"BLOCKED: "+from_utf8(error.what())};
+    } catch(...) {
+        return {false,L"BLOCKED: Precision CUE selection unavailable; refresh."};
+    }
+}
+
 bool marked_precision_cue_ready(const PreviewState& state) {
-    try { return !marked_precision_cue_sources(state).empty(); }
-    catch(const std::exception&) { return false; }
+    return marked_precision_cue_decision(state).preview_allowed;
+}
+
+// Publish only after a complete native selection projection, never during
+// its intermediate owner-data notifications. Dispatch still checks afresh.
+NativeUnifiedPreviewDecision publish_marked_precision_cue_gate(PreviewState& state) {
+    const auto gate=marked_precision_cue_decision(state);
+    if(state.dialog)
+        EnableWindow(GetDlgItem(state.dialog,IDC_METADATA_GENERATE_CUE),
+            gate.preview_allowed ? TRUE : FALSE);
+    return gate;
 }
 // Resolve a single highlighted physical File locations row against current
 // CUE FILE receipts. Sorted/filtered ListView positions are never source IDs.
@@ -842,8 +867,6 @@ std::vector<djmeta::CueRelatedCarrier> related_cues_for_selected_file(
     return djmeta::related_inspected_cue_carriers(
         state.cue_inspections,captured_cue_carriers(state),source);
 }
-NativeUnifiedPreviewDecision current_unified_preview_decision(
-    const PreviewState& state,std::size_t selected_count);
 
 void update_file_preview_scope_controls(PreviewState& state) {
     if(!state.dialog || !state.tabs || !state.list) return;
@@ -3233,8 +3256,7 @@ void update_metadata_table(PreviewState& state) {
               state.entries[state.selected_track_index].handle->get_subsong_index() != 0));
         EnableWindow(GetDlgItem(state.dialog, IDC_METADATA_INSPECT_CUE),
                      native_workspace_action_ready(state.stale,cue_readable)?TRUE:FALSE);
-        EnableWindow(GetDlgItem(state.dialog, IDC_METADATA_GENERATE_CUE),
-            marked_precision_cue_ready(state) ? TRUE : FALSE);
+        const auto precision_gate=publish_marked_precision_cue_gate(state);
         const bool pending_online=state.discogs_request ||
             state.musicbrainz_request || state.beatport_public_request;
         EnableWindow(GetDlgItem(state.dialog, IDC_METADATA_MB_SEARCH),
@@ -3342,8 +3364,9 @@ void update_metadata_table(PreviewState& state) {
             : native_empty_online_candidate_hint(
                 state.discogs_provider_selected,
                 state.beatport_offline_selected);
+        const auto joint_hint=hint+L" Precision CUE entry: "+precision_gate.reason;
         SetDlgItemTextW(state.dialog, IDC_BATCH_HINT,
-            native_workspace_display_hint(state.stale,hint.c_str()));
+            native_workspace_display_hint(state.stale,joint_hint.c_str()));
         return;
     }
     // A separate inventory mode is not a proposal and can never be accepted.
@@ -3530,9 +3553,7 @@ void update_master_table(PreviewState& state) {
     state.updating_track_selection = false;
     // A filter rebuild may erase every explicit mark without emitting an
     // LVN_ITEMCHANGED. Recompute CUE eligibility from the rebuilt native grid.
-    if (state.dialog)
-        EnableWindow(GetDlgItem(state.dialog,IDC_METADATA_GENERATE_CUE),
-            marked_precision_cue_ready(state) ? TRUE : FALSE);
+    publish_marked_precision_cue_gate(state);
     InvalidateRect(state.metadata_track_list, nullptr, FALSE);
 }
 
@@ -9627,6 +9648,45 @@ void copy_session_preview_history(HWND dialog,PreviewState& state,
         : L"Filtered session History copied (preview only; no writes).");
 }
 
+// One mark-only display refresh for single/all/range notifications.
+void refresh_master_mark_caption(PreviewState& state,bool review_caption=true) {
+    if(review_caption) update_local_review_hint(state);
+    const auto gate=publish_marked_precision_cue_gate(state);
+    if(state.show_candidate && !state.stale && !state.cue_target_job &&
+       !state.discogs_request && !state.musicbrainz_request &&
+       !state.beatport_public_request) {
+        auto hint=read_control(state.dialog,IDC_BATCH_HINT);
+        constexpr std::wstring_view marker=L" Precision CUE entry: ";
+        if(const auto suffix=hint.rfind(marker); suffix!=std::wstring::npos)
+            hint.resize(suffix);
+        hint+=marker;
+        hint+=gate.reason;
+        SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,hint.c_str());
+    }
+}
+
+bool restore_protected_master_marks(PreviewState& state,int first,int last,
+                                    UINT old_state,UINT new_state) {
+    if(state.updating_track_selection || state.online_included_fields.empty())
+        return false;
+    state.updating_track_selection=true;
+    const auto restored=native_restore_online_master_marks(
+        state.metadata_track_list,state.track_view_order,state.selected_track_index,
+        first,last,old_state,new_state);
+    state.updating_track_selection=false;
+    if(restored==NativeOnlineMarkRestore::Unchanged) return false;
+    if(restored==NativeOnlineMarkRestore::Invalid) {
+        mark_stale_workspace(state);
+        return true;
+    }
+    refresh_master_mark_caption(state);
+    SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
+        L"Included online fields belong to this source. "
+        L"Double-click/Enter to switch with confirmation, or "
+        L"Reset online preview. Nothing was discarded.");
+    return true;
+}
+
 INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_INITDIALOG) {
         auto* state = reinterpret_cast<PreviewState*>(lp);
@@ -10321,10 +10381,41 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
         }
         if (header && header->idFrom == IDC_METADATA_TRACK_LIST &&
+            header->hwndFrom==state->metadata_track_list &&
+            header->code==LVN_ODSTATECHANGED) {
+            const auto* changed=reinterpret_cast<const NMLVODSTATECHANGE*>(lp);
+            if(!state->updating_track_selection &&
+               ((changed->uOldState^changed->uNewState)&LVIS_SELECTED)!=0) {
+                if(restore_protected_master_marks(*state,changed->iFrom,changed->iTo,
+                       changed->uOldState,changed->uNewState))
+                    return TRUE;
+                // A range mark is a batch scope change, not an instruction
+                // to choose an arbitrary new current detail/provider source.
+                refresh_master_mark_caption(*state);
+            }
+            return TRUE;
+        }
+        if (header && header->idFrom == IDC_METADATA_TRACK_LIST &&
             header->code == LVN_ITEMCHANGED) {
+            if(header->hwndFrom!=state->metadata_track_list ||
+               state->updating_track_selection) return TRUE;
             const auto* changed = reinterpret_cast<const NMLISTVIEW*>(lp);
-            if (const auto track = native_selected_track_change(
-                    *changed, state->track_view_order, state->updating_track_selection)) {
+            if((changed->uChanged&LVIF_STATE)!=0 &&
+               ((changed->uOldState^changed->uNewState)&LVIS_SELECTED)!=0) {
+                const int first=changed->iItem==-1?0:changed->iItem;
+                const int last=changed->iItem==-1
+                    ?ListView_GetItemCount(state->metadata_track_list)-1:changed->iItem;
+                if(restore_protected_master_marks(*state,first,last,
+                       changed->uOldState,changed->uNewState))
+                    return TRUE;
+                if(changed->iItem==-1) {
+                    refresh_master_mark_caption(*state);
+                    return TRUE;
+                }
+            }
+            const auto track = native_selected_track_change(
+                    *changed, state->track_view_order, state->updating_track_selection);
+            if (track) {
                 const bool selected_source_changed =
                     *track != state->selected_track_index;
                 if (selected_source_changed) {
@@ -10394,10 +10485,11 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 // Do not rerender/sort the detail grid or probe every track.
                 update_local_review_hint(*state);
             }
-            // Selection changes also change the explicit Precision CUE scope.
-            // Do not infer eligibility from the captured batch size or focus.
-            EnableWindow(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE),
-                marked_precision_cue_ready(*state) ? TRUE : FALSE);
+            // A selected-track repaint already checked the gate. Mark-only
+            // changes must also refresh it, without a second full audit or
+            // repeated audits during programmatic owner-data selection restore.
+            if(!track && !state->updating_track_selection)
+                refresh_master_mark_caption(*state,false);
             return TRUE;
         }
         if (header && header->idFrom == IDC_METADATA_TRACK_LIST &&
@@ -11524,53 +11616,88 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             return TRUE;
         }
         if (id == IDC_METADATA_GENERATE_CUE && HIWORD(wp) == BN_CLICKED) {
-            const auto source_ids=marked_precision_cue_sources(*state);
-            metadb_handle_list selected;
-            for(const auto source : source_ids) {
-                const auto& entry=state->entries[source];
-                verify_snapshot(entry);
-                const auto observed=probe_host_file_readonly(entry.input.source_path);
-                if(!precision_cue_source_evidence_current(entry,observed))
-                    throw std::runtime_error(
-                        "Precision CUE selected MP3 changed; refresh snapshot.");
-                selected.add_item(entry.handle);
+            // Expected admission failures are normal read-only UI states,
+            // not modal errors. In particular a queued/forged BN_CLICKED
+            // on a disabled button must never open a nested message loop.
+            const auto deny_entry=[dialog](const std::wstring& reason) {
+                EnableWindow(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE),FALSE);
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,reason.c_str());
+            };
+            std::vector<std::size_t> source_ids;
+            try { source_ids=marked_precision_cue_sources(*state); }
+            catch(const std::invalid_argument& error) {
+                deny_entry(L"BLOCKED: "+from_utf8(error.what()));
+                return TRUE;
             }
-            // The read-only Precision workspace owns no active writer.
-            // The child belongs to this Studio window. Resolve its current
-            // grid selection and file plan again for each review or dispatch.
-            auto check_review = [dialog, source_ids, selected]() -> std::wstring {
+            metadb_handle_list selected;
+            for(const auto source:source_ids)
+                selected.add_item(state->entries[source].handle);
+            // The one parent check first audits the joint plan, then probes
+            // each marked physical MP3 exactly once for this invocation.
+            // Bind the owner and generation before any SDK operation.
+            const auto owner=reinterpret_cast<LONG_PTR>(state);
+            const auto generation=state->workspace_generation;
+            const auto get_live=[dialog,owner,generation]() -> const PreviewState* {
+                if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation ||
+                   GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner) return nullptr;
+                return reinterpret_cast<const PreviewState*>(owner);
+            };
+            auto check_review = [get_live,source_ids,selected]() -> std::wstring {
                 return precision_cue_review_callback_blocker([&]() -> std::wstring {
-                const auto* live = reinterpret_cast<const PreviewState*>(
-                    GetWindowLongPtrW(dialog, GWLP_USERDATA));
-                if (!live || live->stale || live->refreshing)
+                const auto* live=get_live();
+                if(!live || live->stale || live->refreshing)
                     return L"BLOCKED: source snapshot stale; refresh.";
-                const auto decision = current_unified_preview_decision(*live, source_ids.size());
-                if (!decision.preview_allowed) return decision.reason;
+                const auto context=live->online_context_version.current();
+                const auto decision=current_unified_preview_decision(*live,source_ids.size());
+                if(!decision.preview_allowed) return decision.reason;
                 const auto selection_blocker=precision_cue_marked_identity_blocker(
                     *live,source_ids,selected);
                 if(!selection_blocker.empty()) return selection_blocker;
-                for (std::size_t i = 0; i < source_ids.size(); ++i) {
-                    const auto& entry = live->entries.at(source_ids[i]);
-                    // Studio's file plan and the physical MP3 can change
-                    // independently. Fail closed even when the host probe
-                    // itself throws (missing access, IO or SDK observation).
+                std::vector<PreviewEntry> captured;
+                captured.reserve(source_ids.size());
+                for(const auto source:source_ids) captured.push_back(live->entries.at(source));
+                for(const auto& entry:captured) {
+                    // Owned input survives a reentrant SDK callback. Never
+                    // retain a reference into a possibly replaced live vector.
                     try { verify_snapshot(entry); }
                     catch (...) {
                         return L"BLOCKED: selected physical MP3 snapshot could not be verified; refresh and reopen Precision CUE.";
                     }
                     const auto blocker=precision_cue_recheck_source_blocker(
                         entry,[&] { return probe_host_file_readonly(entry.input.source_path); });
-                    if (!blocker.empty()) return blocker;
+                    if(!blocker.empty()) return blocker;
+                    live=get_live();
+                    if(!live || live->stale || live->refreshing ||
+                       !live->online_context_version.matches(context))
+                        return L"BLOCKED: Studio context changed during source validation; reopen Precision CUE.";
                 }
-                return {};
+                const auto final_selection=precision_cue_marked_identity_blocker(
+                    *live,source_ids,selected);
+                if(!final_selection.empty()) return final_selection;
+                for(std::size_t i=0;i<captured.size();++i) {
+                    const auto& current=live->entries.at(source_ids[i]);
+                    const auto& before=captured[i];
+                    if(current.input_fingerprint!=before.input_fingerprint ||
+                       current.input.source_path!=before.input.source_path ||
+                       current.observed_physical_key!=before.observed_physical_key ||
+                       current.observed_source_guard!=before.observed_source_guard)
+                        return L"BLOCKED: selected MP3 evidence changed during validation; reopen Precision CUE.";
+                }
+                const auto final_decision=current_unified_preview_decision(*live,source_ids.size());
+                return final_decision.preview_allowed?std::wstring{}:final_decision.reason;
                 });
             };
-            const auto blocker = precision_cue_review_callback_blocker(check_review);
-            require_precision_cue_entry_review(blocker);
+            const auto blocker=precision_cue_review_callback_blocker(check_review);
+            try { require_precision_cue_entry_review(blocker); }
+            catch(const std::invalid_argument&) {
+                if(get_live()) deny_entry(blocker);
+                return TRUE;
+            }
+            if(!get_live()) return TRUE;
             auto preview_notice=make_precision_history_recorder(dialog,source_ids,check_review);
             open_studio_precision_cue_generator(dialog,selected,std::move(check_review),
                                                std::move(preview_notice));
-            show_precision_page(*state);
+            if(get_live()) show_precision_page(*state);
             return TRUE;
         }
         if (id == IDC_BATCH_REFRESH && HIWORD(wp) == BN_CLICKED) {
@@ -12709,6 +12836,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                                   LVIS_SELECTED|LVIS_FOCUSED,
                                   LVIS_SELECTED|LVIS_FOCUSED);
             state->updating_track_selection=false;
+            publish_marked_precision_cue_gate(*state);
             ListView_EnsureVisible(state->metadata_track_list,row,FALSE);
             if(!IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE)))
                 throw std::runtime_error("Related CUE is not inspectable.");
@@ -13054,6 +13182,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                                   LVIS_SELECTED|LVIS_FOCUSED,
                                   LVIS_SELECTED|LVIS_FOCUSED);
             state->updating_track_selection=false;
+            publish_marked_precision_cue_gate(*state);
             ListView_EnsureVisible(state->metadata_track_list,row,FALSE);
             SendMessageW(dialog,WM_COMMAND,
                 MAKEWPARAM(IDC_METADATA_INSPECT_CUE,BN_CLICKED),
@@ -13103,6 +13232,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                                   LVIS_SELECTED|LVIS_FOCUSED,
                                   LVIS_SELECTED|LVIS_FOCUSED);
             state->updating_track_selection=false;
+            publish_marked_precision_cue_gate(*state);
             ListView_EnsureVisible(state->metadata_track_list,row,FALSE);
             if(!IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE)))
                 throw std::runtime_error("CUE source is no longer inspectable. Refresh.");
