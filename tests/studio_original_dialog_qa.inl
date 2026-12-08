@@ -502,6 +502,31 @@ void run_studio_original_dialog_qa(HWND dialog) {
             state->online_included_fields=saved_included;
             state->selected_track_index=saved_detail;
         }
+        // Exercise the new common native CUE selection transaction against
+        // the ORIGINAL owner-data HWND, independent of physical SDK probes.
+        const auto saved_navigation_detail=state->selected_track_index;
+        project({2,10},{2},false);
+        const auto navigation_entry=state->entries[10];
+        require(cue_navigation_source_current(*state,10,navigation_entry));
+        require(select_cue_navigation_target(*state,10) &&
+            state->selected_track_index==10 &&
+            selected_native_view_ids(state->metadata_track_list,state->track_view_order)==
+                std::vector<std::size_t>{10});
+        project({2,10,10},{2},false);
+        require(!select_cue_navigation_target(*state,10) &&
+            state->selected_track_index==10 &&
+            selected_native_view_ids(state->metadata_track_list,state->track_view_order)==
+                std::vector<std::size_t>{2});
+        project({2,10,12},{2},false);
+        require(!select_cue_navigation_target(*state,10) &&
+            selected_native_view_ids(state->metadata_track_list,state->track_view_order)==
+                std::vector<std::size_t>{2});
+        state->entries[10].observed_source_guard="new-version";
+        require(!cue_navigation_source_current(*state,10,navigation_entry));
+        state->entries[10].observed_source_guard=navigation_entry.observed_source_guard;
+        require(cue_navigation_source_current(*state,10,navigation_entry) &&
+            !cue_navigation_source_current(*state,12,navigation_entry));
+        state->selected_track_index=saved_navigation_detail;
         project({0,1,2,3,4,5,6,7,8},{0,1,2,3,4,5,6,7,8}); rejected();
         project({2,2},{2}); rejected(); // ambiguous row-to-source mapping
         project({2,10},{2,10}); accepted({2,10});
