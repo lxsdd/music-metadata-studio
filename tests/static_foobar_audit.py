@@ -248,7 +248,12 @@ for marker in ("state.online_included_fields.clear();", "state.online_date_targe
 assert refresh_source.index("update_master_table(state);") < refresh_source.index("state.refreshing=false;") < refresh_source.index("else show_preview_page(")
 precision_entry_display=batch_rules_guard.split("NativeUnifiedPreviewDecision marked_precision_cue_decision(",1)[1].split("bool marked_precision_cue_ready(",1)[0]
 assert precision_entry_display.index("marked_precision_cue_sources(state)") < precision_entry_display.index("current_unified_preview_decision(state,sources.size())")
-assert batch_rules_guard.count("state->updating_track_selection=false;\n            publish_marked_precision_cue_gate(*state);\n            ListView_EnsureVisible(state->metadata_track_list,row,FALSE);")==3, "All CUE navigation remaps must publish final Precision admission"
+cue_navigation_open=batch_rules_guard.split("bool open_cue_navigation_target(",1)[1].split("INT_PTR CALLBACK batch_dialog_proc(",1)[0]
+assert batch_rules_guard.count("if(!open_cue_navigation_target(dialog,*state,")==3
+assert cue_navigation_open.index("update_master_table(state);") < cue_navigation_open.index("select_cue_navigation_target(state,source)") < cue_navigation_open.index("TabCtrl_SetCurSel(state.tabs,0);") < cue_navigation_open.index("show_preview_page(dialog,state,true,true);")
+assert "native_focus_verified_physical_source(" in batch_rules_guard.split("bool select_cue_navigation_target(",1)[1].split("bool open_cue_navigation_target(",1)[0]
+assert batch_rules_guard.count("if(!next_current()) return TRUE;")==2
+assert batch_rules_guard.count("if(!back_current()) return TRUE;")==2
 assert "if(!track && !state->updating_track_selection)\n                refresh_master_mark_caption(*state,false);" in batch_rules_guard
 assert "header->code==LVN_ODSTATECHANGED" in batch_rules_guard
 assert "restore_protected_master_marks(*state,changed->iFrom,changed->iTo," in batch_rules_guard

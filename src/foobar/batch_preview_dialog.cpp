@@ -294,6 +294,7 @@ struct PreviewState {
         std::size_t source_index=0;
         std::string physical_key;
         std::string source_guard;
+        bool operator==(const CueReturnIdentity&) const = default;
     };
     std::optional<CueReturnIdentity> cue_return; // transient, reset on batch refresh
     bool cue_candidate_comparison_mode = false; // evidence-only CUE field diff
@@ -845,27 +846,35 @@ NativeUnifiedPreviewDecision publish_marked_precision_cue_gate(PreviewState& sta
             gate.preview_allowed ? TRUE : FALSE);
     return gate;
 }
+// Resolve the exact native selection, not merely an old visible ordinal.
+std::optional<std::size_t> selected_file_navigation_source(const PreviewState& state) {
+    if(!state.list || state.show_metadata || state.stale || state.refreshing ||
+       ListView_GetSelectedCount(state.list)!=1) return std::nullopt;
+    const int selected=ListView_GetNextItem(state.list,-1,LVNI_SELECTED);
+    if(selected<0 || static_cast<std::size_t>(selected)>=state.view_order.size())
+        return std::nullopt;
+    const auto source=state.view_order[static_cast<std::size_t>(selected)];
+    const auto exact=native_verified_physical_source_row(
+        state.list,state.view_order,source,state.entries.size());
+    if(!exact || *exact!=selected) return std::nullopt;
+    return source;
+}
+
 // Resolve a single highlighted physical File locations row against current
 // CUE FILE receipts. Sorted/filtered ListView positions are never source IDs.
 // This is display/navigation only and never authorizes an operation.
 std::vector<djmeta::CueRelatedCarrier> related_cues_for_selected_file(
     const PreviewState& state) {
-    if(!state.list || state.show_metadata || state.stale || state.refreshing ||
-       state.cue_inspections.plan.size()!=state.entries.size() ||
-       ListView_GetSelectedCount(state.list)!=1)
-        return {};
-    const int selected=ListView_GetNextItem(state.list,-1,LVNI_SELECTED);
-    if(selected<0 || static_cast<std::size_t>(selected)>=state.view_order.size())
-        return {};
-    const auto source=state.view_order[static_cast<std::size_t>(selected)];
-    if(source>=state.entries.size()) return {};
-    const auto& entry=state.entries[source];
+    if(state.cue_inspections.plan.size()!=state.entries.size()) return {};
+    const auto source=selected_file_navigation_source(state);
+    if(!source) return {};
+    const auto& entry=state.entries[*source];
     if(!entry.input.physical_source_qualified ||
        entry.handle->get_subsong_index()!=0 ||
        is_external_cue_locator(entry.input.source_path))
         return {};
     return djmeta::related_inspected_cue_carriers(
-        state.cue_inspections,captured_cue_carriers(state),source);
+        state.cue_inspections,captured_cue_carriers(state),*source);
 }
 
 void update_file_preview_scope_controls(PreviewState& state) {
@@ -9717,6 +9726,79 @@ bool restore_protected_master_marks(PreviewState& state,int first,int last,
     return true;
 }
 
+// Modal discard consent and SDK validation must not retain references
+// into the live source vector. Compare only the immutable source identity;
+// local staging may legitimately change when an online overlay is discarded.
+bool cue_navigation_source_current(const PreviewState& state,
+                                   std::size_t source,const PreviewEntry& captured) {
+    if(source>=state.entries.size()) return false;
+    const auto& current=state.entries[source];
+    return current.handle==captured.handle &&
+        current.input.source_path==captured.input.source_path &&
+        current.input_fingerprint==captured.input_fingerprint &&
+        current.observed_physical_key==captured.observed_physical_key &&
+        current.observed_source_guard==captured.observed_source_guard &&
+        current.input.physical_source_qualified==captured.input.physical_source_qualified;
+}
+
+bool file_cue_navigation_ready(HWND dialog,const PreviewState& state,
+                               std::uint64_t generation) {
+    if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation ||
+       GetWindowLongPtrW(dialog,GWLP_USERDATA)!=reinterpret_cast<LONG_PTR>(&state))
+        return false;
+    if(state.stale || state.refreshing || state.checking_snapshot) return false;
+    if(TabCtrl_GetCurSel(state.tabs)!=2 || state.show_metadata ||
+       g_cue_target_job || !state.online_included_fields.empty()) {
+        SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+            L"CUE navigation context changed; retry from File locations after inspection finishes.");
+        return false;
+    }
+    return true;
+}
+
+// The same exact HWND selection transaction is used by all three File
+// locations -> CUE routes. Reject duplicate/stale source maps before marks
+// change; suppress the intermediate owner-data notifications.
+bool select_cue_navigation_target(PreviewState& state,std::size_t source) {
+    const bool was_updating=state.updating_track_selection;
+    state.updating_track_selection=true;
+    std::optional<int> focused;
+    try {
+        focused=native_focus_verified_physical_source(
+            state.metadata_track_list,state.track_view_order,source,state.entries.size());
+    } catch(...) {
+        state.updating_track_selection=was_updating;
+        throw;
+    }
+    state.updating_track_selection=was_updating;
+    if(!focused) return false;
+    state.selected_track_index=source;
+    return true;
+}
+
+bool open_cue_navigation_target(HWND dialog,PreviewState& state,std::size_t source) {
+    clear_track_name_query(state);
+    state.track_discovery=djmeta::TrackDiscovery::All;
+    state.metadata_focus=djmeta::MetadataFocus::All;
+    SendDlgItemMessageW(dialog,IDC_METADATA_TRACK_FILTER,CB_SETCURSEL,0,0);
+    SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_SETCURSEL,2,0);
+    state.selected_track_index=source;
+    update_master_table(state);
+    if(!select_cue_navigation_target(state,source)) {
+        mark_stale_workspace(state);
+        return false;
+    }
+    // Find & compare is tab 0. Publish the final selected marks and detail
+    // through the normal page repaint, not a Review tab with Find controls.
+    TabCtrl_SetCurSel(state.tabs,0);
+    show_preview_page(dialog,state,true,true);
+    if(!IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE))) {
+        SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"CUE source is not inspectable; refresh.");
+        return false;
+    }
+    return true;
+}
+
 INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_INITDIALOG) {
         auto* state = reinterpret_cast<PreviewState*>(lp);
@@ -12863,62 +12945,46 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                ListView_GetSelectedCount(state->list)!=1)
                 throw std::invalid_argument(
                     "Select exactly one fresh physical File locations row.");
-            const int selected=ListView_GetNextItem(
-                state->list,-1,LVNI_SELECTED);
-            if(selected<0 ||
-               static_cast<std::size_t>(selected)>=state->view_order.size())
+            const auto selected_source=selected_file_navigation_source(*state);
+            if(!selected_source)
                 throw std::invalid_argument("Selected physical row expired.");
-            const auto audio_index=state->view_order[
-                static_cast<std::size_t>(selected)];
+            const auto audio_index=*selected_source;
             const auto links=related_cues_for_selected_file(*state);
             if(links.size()!=1)
                 throw std::invalid_argument(
                     "Inspect CUE FILE sources first; multiple or missing "
                     "qualified CUE carriers cannot be selected automatically.");
             const auto cue_index=links.front().carrier_source_row;
-            const auto& audio=state->entries.at(audio_index);
-            const auto& cue=state->entries.at(cue_index);
+            const auto audio=state->entries.at(audio_index);
+            const auto cue=state->entries.at(cue_index);
+            const auto navigation_generation=state->workspace_generation;
             if(!is_external_cue_locator(cue.input.source_path))
                 throw std::runtime_error("Related CUE carrier identity changed.");
             if(!confirm_online_preview_navigation(dialog,*state,cue_index))
                 return TRUE;
+            if(!file_cue_navigation_ready(dialog,*state,navigation_generation)) return TRUE;
+            if(selected_file_navigation_source(*state)!=audio_index ||
+               !cue_navigation_source_current(*state,audio_index,audio) ||
+               !cue_navigation_source_current(*state,cue_index,cue)) {
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Related CUE source changed; reselect and retry.");
+                return TRUE;
+            }
             verify_snapshot(audio);
             verify_snapshot(cue);
             verify_rules_snapshot(state->captured_rules);
             revalidate_workspace(*state,true);
-            if(state->stale)
-                throw std::runtime_error("Related CUE source changed. Refresh.");
+            if(!file_cue_navigation_ready(dialog,*state,navigation_generation)) return TRUE;
             const auto checked=related_cues_for_selected_file(*state);
-            if(checked.size()!=1 ||
+            if(selected_file_navigation_source(*state)!=audio_index ||
+               !cue_navigation_source_current(*state,audio_index,audio) ||
+               !cue_navigation_source_current(*state,cue_index,cue) ||
+               checked.size()!=1 ||
                checked.front().carrier_source_row!=cue_index ||
                checked.front().referenced_files!=links.front().referenced_files)
                 throw std::runtime_error(
                     "CUE FILE relationship changed during navigation. Reinspect.");
+            if(!open_cue_navigation_target(dialog,*state,cue_index)) return TRUE;
             state->cue_return.reset();
-            clear_track_name_query(*state);
-            state->track_discovery=djmeta::TrackDiscovery::All;
-            state->metadata_focus=djmeta::MetadataFocus::All;
-            SendDlgItemMessageW(dialog,IDC_METADATA_TRACK_FILTER,CB_SETCURSEL,0,0);
-            SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_SETCURSEL,2,0);
-            state->selected_track_index=cue_index;
-            TabCtrl_SetCurSel(state->tabs,1);
-            show_preview_page(dialog,*state,true,true);
-            update_master_table(*state);
-            const auto it=std::find(state->track_view_order.begin(),
-                                    state->track_view_order.end(),cue_index);
-            if(it==state->track_view_order.end())
-                throw std::runtime_error("Related CUE no longer visible.");
-            const auto row=static_cast<int>(it-state->track_view_order.begin());
-            state->updating_track_selection=true;
-            ListView_SetItemState(state->metadata_track_list,-1,0,LVIS_SELECTED);
-            ListView_SetItemState(state->metadata_track_list,row,
-                                  LVIS_SELECTED|LVIS_FOCUSED,
-                                  LVIS_SELECTED|LVIS_FOCUSED);
-            state->updating_track_selection=false;
-            publish_marked_precision_cue_gate(*state);
-            ListView_EnsureVisible(state->metadata_track_list,row,FALSE);
-            if(!IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE)))
-                throw std::runtime_error("Related CUE is not inspectable.");
             SendMessageW(dialog,WM_COMMAND,
                 MAKEWPARAM(IDC_METADATA_INSPECT_CUE,BN_CLICKED),
                 reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE)));
@@ -13221,8 +13287,9 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                TabCtrl_GetCurSel(state->tabs)!=2)
                 throw std::invalid_argument("Next CUE requires fresh File locations.");
             const auto carrier_ids=captured_cue_carriers(*state);
+            const auto cursor=state->next_cue_cursor;
             const auto next=state->cue_inspections.next_attention(
-                carrier_ids,state->next_cue_cursor);
+                carrier_ids,cursor);
             if(next>=state->entries.size()) {
                 SetDlgItemTextW(dialog,IDC_BATCH_HINT,
                     L"No remaining uninspected, stale or blocked CUE source. "
@@ -13231,38 +13298,24 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
             // Preserve uncommitted online comparison choices for their
             // original source, just like the existing Next issue action.
+            const auto carrier=state->entries.at(next);
+            const auto navigation_generation=state->workspace_generation;
             if(!confirm_online_preview_navigation(dialog,*state,next))
                 return TRUE;
-            verify_snapshot(state->entries[next]);
+            const auto next_current=[&] {
+                return file_cue_navigation_ready(dialog,*state,navigation_generation) &&
+                    state->next_cue_cursor==cursor &&
+                    cue_navigation_source_current(*state,next,carrier) &&
+                    state->cue_inspections.next_attention(
+                        captured_cue_carriers(*state),cursor)==next;
+            };
+            if(!next_current()) return TRUE;
+            verify_snapshot(carrier);
             verify_rules_snapshot(state->captured_rules);
             revalidate_workspace(*state,true);
-            if(state->stale)
-                throw std::runtime_error("CUE queue changed. Refresh.");
-            if(next!=state->selected_track_index)
-                invalidate_online_request(*state);
+            if(!next_current()) return TRUE;
+            if(!open_cue_navigation_target(dialog,*state,next)) return TRUE;
             state->next_cue_cursor=next;
-            clear_track_name_query(*state);
-            state->track_discovery=djmeta::TrackDiscovery::All;
-            state->metadata_focus=djmeta::MetadataFocus::All;
-            SendDlgItemMessageW(dialog,IDC_METADATA_TRACK_FILTER,CB_SETCURSEL,0,0);
-            SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_SETCURSEL,2,0);
-            state->selected_track_index=next;
-            TabCtrl_SetCurSel(state->tabs,1);
-            show_preview_page(dialog,*state,true,true);
-            update_master_table(*state);
-            const auto it=std::find(state->track_view_order.begin(),
-                                    state->track_view_order.end(),next);
-            if(it==state->track_view_order.end())
-                throw std::runtime_error("CUE source not visible in full Find queue.");
-            const auto row=static_cast<int>(it-state->track_view_order.begin());
-            state->updating_track_selection=true;
-            ListView_SetItemState(state->metadata_track_list,-1,0,LVIS_SELECTED);
-            ListView_SetItemState(state->metadata_track_list,row,
-                                  LVIS_SELECTED|LVIS_FOCUSED,
-                                  LVIS_SELECTED|LVIS_FOCUSED);
-            state->updating_track_selection=false;
-            publish_marked_precision_cue_gate(*state);
-            ListView_EnsureVisible(state->metadata_track_list,row,FALSE);
             SendMessageW(dialog,WM_COMMAND,
                 MAKEWPARAM(IDC_METADATA_INSPECT_CUE,BN_CLICKED),
                 reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE)));
@@ -13277,44 +13330,26 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             const auto saved=*state->cue_return;
             if(saved.source_index>=state->entries.size())
                 throw std::runtime_error("CUE source identity changed. Refresh.");
-            const auto& carrier=state->entries.at(saved.source_index);
+            const auto carrier=state->entries.at(saved.source_index);
+            const auto navigation_generation=state->workspace_generation;
             if(!is_external_cue_locator(carrier.input.source_path) ||
                carrier.observed_physical_key!=saved.physical_key ||
                carrier.observed_source_guard!=saved.source_guard)
                 throw std::runtime_error("CUE carrier version changed. Refresh.");
             if(!confirm_online_preview_navigation(
                    dialog,*state,saved.source_index)) return TRUE;
+            const auto back_current=[&] {
+                return file_cue_navigation_ready(dialog,*state,navigation_generation) &&
+                    state->cue_return && *state->cue_return==saved &&
+                    cue_navigation_source_current(*state,saved.source_index,carrier);
+            };
+            if(!back_current()) return TRUE;
             verify_snapshot(carrier);
             verify_rules_snapshot(state->captured_rules);
             revalidate_workspace(*state,true);
-            if(state->stale)
-                throw std::runtime_error("CUE source changed. Refresh.");
-            // Discard the old displayed FILE evidence by invoking Inspect
-            // CUE again on the exact original carrier; no network/writes.
-            clear_track_name_query(*state);
-            state->track_discovery=djmeta::TrackDiscovery::All;
-            state->metadata_focus=djmeta::MetadataFocus::All;
-            SendDlgItemMessageW(dialog,IDC_METADATA_TRACK_FILTER,CB_SETCURSEL,0,0);
-            SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_SETCURSEL,2,0);
-            state->selected_track_index=saved.source_index;
-            TabCtrl_SetCurSel(state->tabs,1);
-            show_preview_page(dialog,*state,true,true);
-            update_master_table(*state);
-            const auto it=std::find(state->track_view_order.begin(),
-                                    state->track_view_order.end(),saved.source_index);
-            if(it==state->track_view_order.end())
-                throw std::runtime_error("CUE carrier no longer selectable.");
-            const auto row=static_cast<int>(it-state->track_view_order.begin());
-            state->updating_track_selection=true;
-            ListView_SetItemState(state->metadata_track_list,-1,0,LVIS_SELECTED);
-            ListView_SetItemState(state->metadata_track_list,row,
-                                  LVIS_SELECTED|LVIS_FOCUSED,
-                                  LVIS_SELECTED|LVIS_FOCUSED);
-            state->updating_track_selection=false;
-            publish_marked_precision_cue_gate(*state);
-            ListView_EnsureVisible(state->metadata_track_list,row,FALSE);
-            if(!IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE)))
-                throw std::runtime_error("CUE source is no longer inspectable. Refresh.");
+            if(!back_current()) return TRUE;
+            // Reinspect the exact saved carrier, not a remembered row number.
+            if(!open_cue_navigation_target(dialog,*state,saved.source_index)) return TRUE;
             SendMessageW(dialog,WM_COMMAND,
                 MAKEWPARAM(IDC_METADATA_INSPECT_CUE,BN_CLICKED),
                 reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE)));
