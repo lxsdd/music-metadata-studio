@@ -1872,6 +1872,18 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     sdk_refused.file.host_physical_key.empty() &&
                     sdk_refused.file.source_guard.empty() &&
                     !literal_destinations_may_alias(sdk_existing,sdk_refused));
+            // The common production pass must retain the refusal rather than
+            // reopening the rejected root during its second phase.
+            LiteralDestinationPass sdk_pass;
+            require(sdk_pass.observe(sdk_path,sdk_root).qualified());
+            require(!sdk_pass.observe(sdk_path,sdk_wrong_root).qualified());
+            require(sdk_pass.finish() && sdk_pass.distinct_count()==2 &&
+                    sdk_pass.rechecked_count()==1);
+            const auto& refused_evidence=sdk_pass.evidence({sdk_path,sdk_wrong_root});
+            require(!refused_evidence.stable() &&
+                    refused_evidence.after.file.canonical_path.empty() &&
+                    refused_evidence.after.file.host_physical_key.empty());
+            require(sdk_pass.evidence({sdk_path,sdk_root}).stable());
             sdk_report_check(L"EXISTING LITERAL FILE; separate review required",true);
             {std::ifstream in(sdk_destination,std::ios::binary);
              require(std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>())==sdk_existing_marker);}
@@ -1881,6 +1893,24 @@ void run_studio_original_dialog_qa(HWND dialog) {
             const auto sdk_alias=observe_literal_destination_readonly(sdk_path,sdk_root);
             require(sdk_alias.qualified() && literal_destinations_may_alias(sdk_source,sdk_alias));
             sdk_report_check(L"BLOCKED: SOURCE ALIAS",true);
+            require(std::filesystem::remove(sdk_destination));
+            // An actual directory occupying the file leaf has a valid
+            // parent chain but is not a qualified target file. Report the
+            // correct refusal, do not reopen it or describe it as missing.
+            require(std::filesystem::create_directory(sdk_destination));
+            const auto directory_leaf=observe_literal_destination_readonly(sdk_path,sdk_root);
+            require(directory_leaf.parents.qualified && !directory_leaf.qualified() &&
+                    directory_leaf.file.state==HostFileState::Unqualified);
+            sdk_audit_command();
+            require(state->plan_review_visible);
+            const auto directory_report=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
+            require(directory_report.find(L"BLOCKED: target file unqualified.")!=std::wstring::npos &&
+                    directory_report.find(L"BLOCKED: root/parent chain unqualified.")==std::wstring::npos &&
+                    directory_report.find(L"MISSING LITERAL TARGET")==std::wstring::npos);
+            sdk_audit_command();
+            require(!state->plan_review_visible &&
+                    std::filesystem::is_directory(sdk_destination));
+            sdk_report_check(L"BLOCKED: target file unqualified.",false);
             require(std::filesystem::remove(sdk_destination));
             require(std::filesystem::remove(sdk_album));
             const auto sdk_absent_root=copy_directory/L"Absent SDK root";
@@ -2422,7 +2452,35 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 {std::ifstream in(sdk_classic_target,std::ios::binary);
                  require(std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>())==target_marker);}
                 require(std::filesystem::last_write_time(sdk_classic_target)==sdk_classic_time);
+                // Exercise the same shared two-pass object used by the
+                // real field producer. RAW/SDK and direct/FILE aliases of
+                // an exact spelling share an observation; different names
+                // and case variants are deliberately independent.
+                const auto classic_native=to_utf8(sdk_classic_target.native());
+                const auto modern_native=to_utf8((target_folder/from_utf8(sdk_punctuation.modern)).native());
+                auto classic_slashes=classic_native;
+                std::replace(classic_slashes.begin(),classic_slashes.end(),'\\','/');
+                LiteralDestinationPass stable_pass;
+                const auto& first=stable_pass.observe(classic_native,destination_root);
+                const auto& duplicate=stable_pass.observe(classic_slashes,destination_root);
+                const auto& modern_missing=stable_pass.observe(modern_native,destination_root);
+                require(&first==&duplicate && first.qualified() &&
+                    first.file.state==HostFileState::ExistingFile &&
+                    modern_missing.qualified() && modern_missing.file.state==HostFileState::Missing &&
+                    stable_pass.distinct_count()==2 && stable_pass.rechecked_count()==0);
+                require(stable_pass.finish() && stable_pass.rechecked_count()==2);
+                // Mutate only the disposable target after both policies'
+                // first pass; a shared second pass must refuse the graph.
+                LiteralDestinationPass changed_pass;
+                require(changed_pass.observe(classic_native,destination_root).qualified());
+                require(changed_pass.observe(modern_native,destination_root).qualified());
                 require(std::filesystem::remove(sdk_classic_target));
+                require(!changed_pass.finish() && changed_pass.distinct_count()==2 &&
+                    changed_pass.rechecked_count()==2);
+                bool late_refused=false;
+                try { (void)changed_pass.observe(classic_native,destination_root); }
+                catch(const std::logic_error&) { late_refused=true; }
+                require(late_refused);
                 cue_model.entries[0].input.raw_relative_path="Album/Audio/Reviewed mix.wav";
                 // An absent selected root cannot be treated as a merely
                 // absent child target, nor may the inspector create it.
