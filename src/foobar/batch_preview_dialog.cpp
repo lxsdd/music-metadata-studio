@@ -434,6 +434,7 @@ std::shared_ptr<PreviewState> g_pending_state;
 std::shared_ptr<PreviewState> g_workspace_owner;
 #ifdef MMS_DIALOG_DISPATCH_QA
 bool g_qa_destroy_during_source_check=false;
+bool g_qa_rebuild_during_undo_check=false;
 bool g_qa_destroy_during_online_check=false;
 bool g_qa_destroy_during_cue_completion=false;
 bool g_qa_cue_retirement_observed=false;
@@ -5029,8 +5030,14 @@ void save_batch_dialog_window_size(const PreviewState& state) {
 
 void apply_review_action(HWND dialog, PreviewState& state,
                          djmeta::ReviewAction action) {
+    const NativeWorkflowAuditFence fence(state);
+    const auto require_review_current=[&] {
+        if(!fence.current()) throw std::invalid_argument("Review context changed during validation; retry.");
+    };
+    require_review_current();
     const int scope = static_cast<int>(SendDlgItemMessageW(
         dialog, IDC_METADATA_REVIEW_SCOPE, CB_GETCURSEL, 0, 0));
+    require_review_current();
     if (scope < 0 || scope > 5)
         throw std::invalid_argument("Choose a review scope.");
 
@@ -5154,10 +5161,12 @@ void apply_review_action(HWND dialog, PreviewState& state,
                    !unique_sources.insert(source).second)
                     throw std::invalid_argument(
                         "Bulk Manual requires exactly one proposal per physical source.");
-                const auto& entry=state.entries[source];
+                const auto entry=state.entries[source];
                 verify_snapshot(entry);
+                require_review_current();
                 const auto original=metadata_from_file_info(
                     entry.handle->get_info_ref()->info());
+                require_review_current();
                 if(!djmeta::scalar_manual_review_target(
                        original,state.analyses[source],proposal,field_name))
                     throw std::invalid_argument(
@@ -5169,6 +5178,7 @@ void apply_review_action(HWND dialog, PreviewState& state,
     // Bulk scope is always default-No. A modal dialog pumps Windows messages:
     // validate the exact source/proposal set, selected field, rules and all
     // physical snapshots again before staging a single in-memory decision.
+    require_review_current();
     if(scope>=3) {
         const std::vector<std::pair<std::size_t,std::size_t>> captured_targets{
             targets.begin(),targets.end()};
@@ -5226,6 +5236,7 @@ void apply_review_action(HWND dialog, PreviewState& state,
            GetWindowLongPtrW(dialog,GWLP_USERDATA)!=
                reinterpret_cast<LONG_PTR>(&state))
             return;
+        require_review_current();
         if(state.stale || !state.show_metadata || state.show_candidate ||
            state.existing_tags_view ||
            state.track_discovery!=filter || state.metadata_focus!=focus ||
@@ -5260,11 +5271,15 @@ void apply_review_action(HWND dialog, PreviewState& state,
             to_utf8(read_control(dialog,IDC_METADATA_MANUAL_INPUT))!=manual_value))
             throw std::invalid_argument(
                 "Bulk review proposal identities, manual value or decisions changed.");
-        for(const auto& entry:state.entries) verify_snapshot(entry);
+        for(std::size_t source=0;source<state.entries.size();++source) {
+            verify_snapshot(state.entries[source]);
+            require_review_current();
+        }
         if(action==djmeta::ReviewAction::ManualValue) {
             for(const auto& [source,proposal]:captured_targets) {
-                const auto original=metadata_from_file_info(
-                    state.entries.at(source).handle->get_info_ref()->info());
+                const auto handle=state.entries.at(source).handle;
+                const auto original=metadata_from_file_info(handle->get_info_ref()->info());
+                require_review_current();
                 if(!djmeta::scalar_manual_review_target(
                        original,state.analyses.at(source),proposal,field_name))
                     throw std::invalid_argument(
@@ -5274,6 +5289,7 @@ void apply_review_action(HWND dialog, PreviewState& state,
         verify_rules_snapshot(state.captured_rules);
     }
 
+    require_review_current();
     // Stage only touched tracks. Deep-copying all captured metadata and
     // decisions for each Accept/Reject makes 50k+ track reviews O(library
     // size) in allocations even when changing a single field.
@@ -5314,7 +5330,9 @@ void apply_review_action(HWND dialog, PreviewState& state,
             track,state.entries[track]);
         auto& entry = it->second;
         verify_snapshot(entry);
+        require_review_current();
         const auto current = entry.handle->get_info_ref();
+        require_review_current();
         const auto original = metadata_from_file_info(current->info());
         auto staged = djmeta::project_explicit_review_decisions(
             original, state.analyses[track], next_decisions[track]);
@@ -5375,6 +5393,7 @@ void apply_review_action(HWND dialog, PreviewState& state,
                 // Otherwise clear the old raw preview; never claim it applies.
                 try {
                     const auto choice=read_choice(dialog);
+                    require_review_current();
                     if(choice.display_name==state.current_choice.display_name &&
                        choice.destination_root==state.current_choice.destination_root &&
                        choice.titleformat_expression==
@@ -5403,8 +5422,10 @@ void apply_review_action(HWND dialog, PreviewState& state,
             // Reset/Reject/Pending and accepted exact no-ops MUST NOT issue
             // thousands of OS probes in a 54k-track library. There is no
             // candidate physical mutation for these decisions.
+            require_review_current();
             if(selected_postimage_changed) {
                 const auto live=probe_host_file_readonly(entry.input.source_path);
+                require_review_current();
                 if(live.state!=HostFileState::ExistingFile ||
                    live.host_physical_key!=entry.observed_physical_key ||
                    live.source_guard!=entry.observed_source_guard)
@@ -5426,13 +5447,19 @@ void apply_review_action(HWND dialog, PreviewState& state,
                 entry.handle->get_location(), current->info(),
                 entry.staged, entry.route_expression);
         }
+        require_review_current();
     }
     // Transactional whole-batch stale-input gate before publishing preview.
-    for (const auto& entry : state.entries) verify_snapshot(entry);
+    for (std::size_t source=0;source<state.entries.size();++source) {
+        verify_snapshot(state.entries[source]);
+        require_review_current();
+    }
     verify_rules_snapshot(state.captured_rules);
+    require_review_current();
 
     // Every affected row and the entire source/ruleset snapshot have passed.
     // Commit only touched identities. No public writer or filesystem action.
+    ++state.workflow_revision;
     for (auto& [track, entry] : next_entries) {
         using std::swap;
         swap(state.entries[track],entry);
@@ -5445,8 +5472,6 @@ void apply_review_action(HWND dialog, PreviewState& state,
         frame.previous_decisions=std::move(next_decisions);
         state.last_preview_undo=std::move(frame);
     } else state.last_preview_undo.reset();
-    EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),
-                 state.last_preview_undo ? TRUE : FALSE);
     if(reviewed_online_route) {
         state.online_raw_target_observation.reset();
         // Every affected source was validated before the local batch was
@@ -5461,6 +5486,9 @@ void apply_review_action(HWND dialog, PreviewState& state,
     // changes only the touched tracks' pending/staged/REVIEW queue counts.
     update_pending_review_summaries(state,affected_tracks);
     update_table(state);
+    if(state.retired) return;
+    EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),
+                 state.last_preview_undo ? TRUE : FALSE);
     update_master_table(state);
     update_metadata_table(state);
     if (action == djmeta::ReviewAction::ManualValue)
@@ -5798,8 +5826,24 @@ void undo_last_preview_action(HWND dialog, PreviewState& state) {
         throw std::invalid_argument("No local preview change is available to undo.");
     // Undo is a reversible in-memory view action, not a source writer.
     // The command dispatcher also performs full source/physical checks.
-    for(const auto& entry:state.entries) verify_snapshot(entry);
+    const NativeWorkflowAuditFence fence(state);
+    const auto require_undo_current=[&] {
+        if(!fence.current()) throw std::invalid_argument("Undo context changed during validation; retry.");
+    };
+    require_undo_current();
+    for(std::size_t source=0;source<state.entries.size();++source) {
+        verify_snapshot(state.entries[source]);
+#ifdef MMS_DIALOG_DISPATCH_QA
+        if(g_qa_rebuild_during_undo_check) {
+            g_qa_rebuild_during_undo_check=false;
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_LOCATION_FILTER,CBN_SELCHANGE),
+                reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_BATCH_LOCATION_FILTER)));
+        }
+#endif
+        require_undo_current();
+    }
     verify_rules_snapshot(state.captured_rules);
+    require_undo_current();
     const auto& saved=*state.last_preview_undo;
     if(saved.previous_entries.empty() ||
        saved.previous_entries.size()>kMaxPreviewUndoSources)
@@ -5816,6 +5860,7 @@ void undo_last_preview_action(HWND dialog, PreviewState& state) {
                 state.review_decisions[index].size()))
             throw std::invalid_argument("Preview undo decisions are stale.");
     }
+    ++state.workflow_revision;
     auto rollback=std::move(*state.last_preview_undo);
     state.last_preview_undo.reset();
     const bool review=rollback.kind==PreviewUndoFrame::Kind::Review;
@@ -5834,6 +5879,12 @@ void undo_last_preview_action(HWND dialog, PreviewState& state) {
             swap(state.review_decisions[index],
                  rollback.previous_decisions.at(index));
     }
+    // Undo can restore a different local TITLE, GENRE, DATE or route.
+    // Keep the verified online fields, but never retain a previous filename.
+    state.online_raw_route_valid=false;
+    state.online_raw_route_before.clear();
+    state.online_raw_route_after.clear();
+    state.online_raw_target_observation.reset();
     if(!review) {
         state.current_choice=std::move(rollback.previous_choice);
         // Undo replaces the picker context. A previous explicit template
@@ -5849,12 +5900,7 @@ void undo_last_preview_action(HWND dialog, PreviewState& state) {
     } else {
         update_pending_review_summaries(state,affected);
     }
-    // Undo can restore a different local TITLE, GENRE, DATE or route.
-    // Keep the verified online fields, but never retain a previous filename.
-    state.online_raw_route_valid=false;
-    state.online_raw_route_before.clear();
-    state.online_raw_route_after.clear();
-    state.online_raw_target_observation.reset();
+
     EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),FALSE);
     update_table(state);
     if(review) update_master_table(state);

@@ -1064,6 +1064,16 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(state->entries.at(0).file_action!=original_action);
             state->stale=false;
             EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),TRUE);
+            const auto undo_history=state->preview_history.events().size();
+            g_qa_rebuild_during_undo_check=true;
+            bool superseded=false;
+            try {undo_last_preview_action(dialog,*state);}
+            catch(const std::invalid_argument& error) {
+                superseded=std::string_view(error.what())=="Undo context changed during validation; retry.";
+            }
+            require(!g_qa_rebuild_during_undo_check && superseded && state->last_preview_undo &&
+                    state->entries.at(0).file_action!=original_action &&
+                    state->preview_history.events().size()==undo_history);
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"obsolete pre-Undo status");
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_UNDO,BN_CLICKED),0);
             require(!state->last_preview_undo);
@@ -2161,6 +2171,13 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(bulk_race_blocked && state->review_decisions[0][0].action==djmeta::ReviewAction::ManualValue &&
                     state->review_decisions[0][0].manual_value=="New exact Manual");
             bulk_baseline();
+            const auto before_rebuild_decisions=state->review_decisions;
+            const auto before_rebuild_history=state->preview_history.events().size();
+            bulk_race_blocked=false;
+            try {modal_bulk_review(IDYES,[&] {update_table(*state);});}
+            catch(const std::invalid_argument&) {bulk_race_blocked=true;}
+            require(bulk_race_blocked && state->review_decisions==before_rebuild_decisions &&
+                    state->preview_history.events().size()==before_rebuild_history);
             modal_bulk_review(IDYES,[] {});
             require(state->review_decisions[0][0].action==djmeta::ReviewAction::Accept &&
                     state->review_decisions[0][1].action==djmeta::ReviewAction::Accept &&
