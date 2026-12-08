@@ -435,6 +435,73 @@ void run_studio_original_dialog_qa(HWND dialog) {
         project({7,2},{2,10}); accepted({2}); // hidden identity 10 excluded
         project({7,2},{}); rejected();
         require(!IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE)));
+        // Owner-data range events update the real native admission without
+        // selecting an arbitrary detail source or invoking the SDK.
+        const auto range_notice=[&](int first,int last,UINT old_state,UINT new_state) {
+            NMLVODSTATECHANGE change{};
+            change.hdr.hwndFrom=state->metadata_track_list;
+            change.hdr.idFrom=IDC_METADATA_TRACK_LIST;
+            change.hdr.code=LVN_ODSTATECHANGED;
+            change.iFrom=first; change.iTo=last;
+            change.uOldState=old_state; change.uNewState=new_state;
+            const bool was_updating=state->updating_track_selection;
+            state->updating_track_selection=false;
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_TRACK_LIST,
+                reinterpret_cast<LPARAM>(&change));
+            state->updating_track_selection=was_updating;
+        };
+        const auto detail_before_range=state->selected_track_index;
+        project({2,10},{2,10},false);
+        range_notice(0,1,0,LVIS_SELECTED);
+        accepted({2,10});
+        require(state->selected_track_index==detail_before_range);
+        project({2,10},{},false);
+        range_notice(0,1,LVIS_SELECTED,0);
+        rejected();
+        require(!IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE)) &&
+            state->selected_track_index==detail_before_range);
+        // Existing provider includes pin the current detail source. The
+        // actual owner-data notification is post-change, so restore its
+        // prohibited marks instead of silently discarding the evidence.
+        {
+            const auto saved_included=state->online_included_fields;
+            const auto saved_detail=state->selected_track_index;
+            const auto epoch=state->online_context_version.current();
+            state->selected_track_index=2;
+            state->online_included_fields={0};
+            project({2,10},{2,10},false);
+            range_notice(1,1,0,LVIS_SELECTED);
+            require(selected_native_view_ids(state->metadata_track_list,state->track_view_order)==
+                    std::vector<std::size_t>{2} &&
+                state->selected_track_index==2 &&
+                state->online_included_fields==std::vector<std::size_t>{0} &&
+                state->online_context_version.matches(epoch));
+            project({2,10},{},false);
+            range_notice(0,1,LVIS_SELECTED,0);
+            require(selected_native_view_ids(state->metadata_track_list,state->track_view_order)==
+                    std::vector<std::size_t>{2} &&
+                state->online_context_version.matches(epoch));
+            // Exercise the real ITEMCHANGED fallback too: no ITEMCHANGING
+            // veto is guaranteed for a virtual ListView.
+            project({2,10},{2,10},false);
+            NMLISTVIEW change{};
+            change.hdr.hwndFrom=state->metadata_track_list;
+            change.hdr.idFrom=IDC_METADATA_TRACK_LIST;
+            change.hdr.code=LVN_ITEMCHANGED;
+            change.iItem=1; change.uChanged=LVIF_STATE;
+            change.uOldState=0; change.uNewState=LVIS_SELECTED;
+            state->updating_track_selection=false;
+            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_TRACK_LIST,
+                reinterpret_cast<LPARAM>(&change));
+            state->updating_track_selection=true;
+            require(selected_native_view_ids(state->metadata_track_list,state->track_view_order)==
+                    std::vector<std::size_t>{2} &&
+                state->selected_track_index==2 &&
+                state->online_included_fields==std::vector<std::size_t>{0} &&
+                state->online_context_version.matches(epoch));
+            state->online_included_fields=saved_included;
+            state->selected_track_index=saved_detail;
+        }
         project({0,1,2,3,4,5,6,7,8},{0,1,2,3,4,5,6,7,8}); rejected();
         project({2,2},{2}); rejected(); // ambiguous row-to-source mapping
         project({2,10},{2,10}); accepted({2,10});

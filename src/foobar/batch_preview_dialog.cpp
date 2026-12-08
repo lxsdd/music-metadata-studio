@@ -9648,6 +9648,45 @@ void copy_session_preview_history(HWND dialog,PreviewState& state,
         : L"Filtered session History copied (preview only; no writes).");
 }
 
+// One mark-only display refresh for single/all/range notifications.
+void refresh_master_mark_caption(PreviewState& state,bool review_caption=true) {
+    if(review_caption) update_local_review_hint(state);
+    const auto gate=publish_marked_precision_cue_gate(state);
+    if(state.show_candidate && !state.stale && !state.cue_target_job &&
+       !state.discogs_request && !state.musicbrainz_request &&
+       !state.beatport_public_request) {
+        auto hint=read_control(state.dialog,IDC_BATCH_HINT);
+        constexpr std::wstring_view marker=L" Precision CUE entry: ";
+        if(const auto suffix=hint.rfind(marker); suffix!=std::wstring::npos)
+            hint.resize(suffix);
+        hint+=marker;
+        hint+=gate.reason;
+        SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,hint.c_str());
+    }
+}
+
+bool restore_protected_master_marks(PreviewState& state,int first,int last,
+                                    UINT old_state,UINT new_state) {
+    if(state.updating_track_selection || state.online_included_fields.empty())
+        return false;
+    state.updating_track_selection=true;
+    const auto restored=native_restore_online_master_marks(
+        state.metadata_track_list,state.track_view_order,state.selected_track_index,
+        first,last,old_state,new_state);
+    state.updating_track_selection=false;
+    if(restored==NativeOnlineMarkRestore::Unchanged) return false;
+    if(restored==NativeOnlineMarkRestore::Invalid) {
+        mark_stale_workspace(state);
+        return true;
+    }
+    refresh_master_mark_caption(state);
+    SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
+        L"Included online fields belong to this source. "
+        L"Double-click/Enter to switch with confirmation, or "
+        L"Reset online preview. Nothing was discarded.");
+    return true;
+}
+
 INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_INITDIALOG) {
         auto* state = reinterpret_cast<PreviewState*>(lp);
@@ -10342,8 +10381,38 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
         }
         if (header && header->idFrom == IDC_METADATA_TRACK_LIST &&
+            header->hwndFrom==state->metadata_track_list &&
+            header->code==LVN_ODSTATECHANGED) {
+            const auto* changed=reinterpret_cast<const NMLVODSTATECHANGE*>(lp);
+            if(!state->updating_track_selection &&
+               ((changed->uOldState^changed->uNewState)&LVIS_SELECTED)!=0) {
+                if(restore_protected_master_marks(*state,changed->iFrom,changed->iTo,
+                       changed->uOldState,changed->uNewState))
+                    return TRUE;
+                // A range mark is a batch scope change, not an instruction
+                // to choose an arbitrary new current detail/provider source.
+                refresh_master_mark_caption(*state);
+            }
+            return TRUE;
+        }
+        if (header && header->idFrom == IDC_METADATA_TRACK_LIST &&
             header->code == LVN_ITEMCHANGED) {
+            if(header->hwndFrom!=state->metadata_track_list ||
+               state->updating_track_selection) return TRUE;
             const auto* changed = reinterpret_cast<const NMLISTVIEW*>(lp);
+            if((changed->uChanged&LVIF_STATE)!=0 &&
+               ((changed->uOldState^changed->uNewState)&LVIS_SELECTED)!=0) {
+                const int first=changed->iItem==-1?0:changed->iItem;
+                const int last=changed->iItem==-1
+                    ?ListView_GetItemCount(state->metadata_track_list)-1:changed->iItem;
+                if(restore_protected_master_marks(*state,first,last,
+                       changed->uOldState,changed->uNewState))
+                    return TRUE;
+                if(changed->iItem==-1) {
+                    refresh_master_mark_caption(*state);
+                    return TRUE;
+                }
+            }
             const auto track = native_selected_track_change(
                     *changed, state->track_view_order, state->updating_track_selection);
             if (track) {
@@ -10419,20 +10488,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             // A selected-track repaint already checked the gate. Mark-only
             // changes must also refresh it, without a second full audit or
             // repeated audits during programmatic owner-data selection restore.
-            if(!track && !state->updating_track_selection) {
-                const auto gate=publish_marked_precision_cue_gate(*state);
-                if(state->show_candidate && !state->stale && !state->cue_target_job &&
-                   !state->discogs_request && !state->musicbrainz_request &&
-                   !state->beatport_public_request) {
-                    auto hint=read_control(dialog,IDC_BATCH_HINT);
-                    constexpr std::wstring_view marker=L" Precision CUE entry: ";
-                    if(const auto suffix=hint.rfind(marker); suffix!=std::wstring::npos)
-                        hint.resize(suffix);
-                    hint+=marker;
-                    hint+=gate.reason;
-                    SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
-                }
-            }
+            if(!track && !state->updating_track_selection)
+                refresh_master_mark_caption(*state,false);
             return TRUE;
         }
         if (header && header->idFrom == IDC_METADATA_TRACK_LIST &&
