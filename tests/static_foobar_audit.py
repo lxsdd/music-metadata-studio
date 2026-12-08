@@ -1449,6 +1449,12 @@ track_activation = batch_rules_guard.split(
     "            (header->code == NM_DBLCLK || header->code == LVN_KEYDOWN)) {", 1)[1].split(
     "if (header && header->idFrom == IDC_METADATA_TRACK_LIST &&\n"
     "            header->code == LVN_GETDISPINFOW)", 1)[0]
+assert "header->hwndFrom!=state->metadata_track_list" in track_activation
+assert track_activation.index("next_source==state->selected_track_index") < track_activation.index("confirm_online_preview_navigation(")
+assert "show_preview_page(dialog,*state,true,true,true);" in track_activation
+assert track_activation.index("confirm_online_preview_navigation(") < track_activation.index("const auto current_row=native_verified_physical_source_row(")
+assert "native_focus_verified_physical_source(" in track_activation
+assert "state->entries[next_source].input_fingerprint!=target_fingerprint" in track_activation
 if (
     "const int originating_tab=TabCtrl_GetCurSel(state->tabs);" not in track_activation
     or "if(originating_tab != 0)" not in track_activation

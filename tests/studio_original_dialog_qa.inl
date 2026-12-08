@@ -2573,6 +2573,45 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 route_modal(IDYES,[] {});
                 require(current_batch_route_inputs(*state)[0].raw_relative_path=="2001-02-03" &&
                         state->entries[0].input.raw_relative_path=="offline");
+                // The original native master activation on the same
+                // source must keep the staged date and exact joint raw route,
+                // both when navigating from Review and reopening in Find.
+                TabCtrl_SetCurSel(state->tabs,1);
+                show_preview_page(dialog,*state,true,false);
+                const auto activation_source=state->selected_track_index;
+                const auto activation_row=native_verified_physical_source_row(
+                    state->metadata_track_list,state->track_view_order,
+                    activation_source,state->entries.size());
+                require(activation_row.has_value());
+                const auto activation_epoch=state->online_context_version.current();
+                const auto activation_query=read_control(dialog,IDC_METADATA_MB_QUERY);
+                const auto activation_marks=selected_native_view_ids(
+                    state->metadata_track_list,state->track_view_order);
+                NMITEMACTIVATE activation{};
+                activation.hdr={state->metadata_track_list,IDC_METADATA_TRACK_LIST,NM_DBLCLK};
+                activation.iItem=*activation_row;
+                for(int attempt=0;attempt<2;++attempt) {
+                    SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_TRACK_LIST,
+                        reinterpret_cast<LPARAM>(&activation));
+                    require(TabCtrl_GetCurSel(state->tabs)==0 &&
+                        state->selected_track_index==activation_source &&
+                        state->online_included_fields==std::vector<std::size_t>{2} &&
+                        state->online_date_targets.at(2)=="DATE_RAW" &&
+                        state->online_raw_route_valid &&
+                        current_batch_route_inputs(*state)[0].raw_relative_path=="2001-02-03" &&
+                        state->online_context_version.matches(activation_epoch) &&
+                        read_control(dialog,IDC_METADATA_MB_QUERY)==activation_query &&
+                        selected_native_view_ids(state->metadata_track_list,state->track_view_order)==activation_marks);
+                }
+                // Foreign HWND spoof with the same control ID cannot activate.
+                activation.hdr.hwndFrom=state->metadata_list;
+                activation.iItem=*activation_row;
+                SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_TRACK_LIST,
+                    reinterpret_cast<LPARAM>(&activation));
+                require(state->online_context_version.matches(activation_epoch) &&
+                    state->online_raw_route_valid);
+                TabCtrl_SetCurSel(state->tabs,2);
+                show_preview_page(dialog,*state,false,false);
                 const auto discard_navigation=[&](int answer,const std::function<void()>& mutation) {
                     bool allowed=false;
                     modal_review(L"Switch online preview source?",answer,mutation,[&] {
