@@ -68,6 +68,35 @@ void run_studio_original_dialog_qa(HWND dialog) {
         const auto fingerprint=state->entries[0].input_fingerprint;
         const auto refresh_version=state->online_context_version.current();
         state->cue_value_preview.emplace();
+        // Seed source-bound evidence and explicit staging independently of
+        // the current physical capture. No provider or writer is invoked.
+        state->online_field_snapshot.emplace();
+        state->online_physical_edition.emplace();
+        state->online_field_preview.emplace();
+        state->online_edition_source=0;
+        state->online_included_fields={0};
+        state->online_date_targets={{0,"DATE"}};
+        state->cue_return=PreviewState::CueReturnIdentity{0,"synthetic-key","synthetic-guard"};
+        state->next_cue_cursor=9;
+        state->cue_inspections.receipts.emplace(0,djmeta::CueQueueReceipt{});
+        const auto queue_epoch=state->cue_inspections.epoch;
+        state->musicbrainz_page_identity="synthetic-old-source";
+        state->musicbrainz_page_one_path="/old-page";
+        state->musicbrainz_page_strategy="synthetic";
+        state->musicbrainz_result_page=2;
+        state->musicbrainz_page_attempt_total=3;
+        state->musicbrainz_more_pages=true;
+        const auto old_evidence_retained=[&] {
+            return state->online_field_snapshot && state->online_physical_edition &&
+                state->online_field_preview && state->online_edition_source==0 &&
+                state->online_included_fields==std::vector<std::size_t>{0} &&
+                state->online_date_targets.size()==1 && state->cue_return &&
+                state->next_cue_cursor==9 && state->cue_inspections.receipts.count(0)==1 &&
+                state->cue_inspections.epoch==queue_epoch &&
+                state->musicbrainz_page_identity=="synthetic-old-source" &&
+                state->musicbrainz_result_page==2 && state->musicbrainz_more_pages;
+        };
+        require(old_evidence_retained());
         // Exercise the real WM_COMMAND, not only the refresh helper: the
         // generic command cancellation must not preempt the No decision.
         require(!g_cue_target_job && !state->cue_target_job);
@@ -80,7 +109,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(!refreshing_job->cancel->stop_requested());
         },dispatch_refresh);
         require(state->online_context_version.matches(refresh_version) && state->cue_value_preview &&
-                !state->refreshing && !refreshing_job->cancel->stop_requested());
+                !state->refreshing && !refreshing_job->cancel->stop_requested() &&
+                old_evidence_retained());
         modal_review(L"Refresh preview only",IDYES,[&] {
             require(!refreshing_job->cancel->stop_requested());
         },dispatch_refresh);
@@ -93,6 +123,40 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 !state->refreshing && !state->stale && !state->last_preview_undo &&
                 state->entries.size()==sources && state->entries[0].handle==first &&
                 state->entries[0].input_fingerprint==fingerprint);
+        require(!state->online_field_snapshot && !state->online_physical_edition &&
+            !state->online_field_preview && state->online_included_fields.empty() &&
+            state->online_date_targets.empty() &&
+            state->online_edition_source==(std::numeric_limits<std::size_t>::max)() &&
+            !state->online_raw_route_valid && !state->cue_return &&
+            state->next_cue_cursor==0 && state->cue_inspections.receipts.empty() &&
+            state->cue_inspections.epoch>queue_epoch &&
+            state->cue_inspections.plan==current_cue_plan_rows(*state,current_batch_route_inputs(*state)) &&
+            state->musicbrainz_page_identity.empty() && state->musicbrainz_page_one_path.empty() &&
+            state->musicbrainz_page_strategy.empty() && state->musicbrainz_result_page==0 &&
+            state->musicbrainz_page_attempt_total==0 && !state->musicbrainz_more_pages);
+        const auto after_refresh=current_unified_preview_decision(*state,state->entries.size());
+        require(after_refresh.preview_allowed &&
+            refreshed_hint.find(after_refresh.reason)!=std::wstring::npos);
+        // Force a real invalid route on the Refresh helper after consent.
+        // Its failure must lock the old capture, then a valid refresh must
+        // restore all read-only controls previously disabled by stale.
+        const auto prior_pattern=read_control(dialog,IDC_BATCH_PATTERN);
+        SetDlgItemTextW(dialog,IDC_BATCH_PATTERN,L"");
+        bool refresh_refused=false;
+        try {
+            modal_review(L"Refresh preview only",IDYES,[] {},
+                [&] {refresh_workspace_snapshot(*state);});
+        } catch(const std::invalid_argument&) {refresh_refused=true;}
+        require(refresh_refused && state->stale && !state->refreshing &&
+            !IsWindowEnabled(GetDlgItem(dialog,IDC_BATCH_COPY_AUDIT)) &&
+            !IsWindowEnabled(GetDlgItem(dialog,IDC_BATCH_COPY_ISSUES)));
+        SetDlgItemTextW(dialog,IDC_BATCH_PATTERN,prior_pattern.c_str());
+        modal_review(L"Refresh preview only",IDYES,[] {},dispatch_refresh);
+        require(!state->stale && !state->refreshing &&
+            IsWindowEnabled(GetDlgItem(dialog,IDC_BATCH_COPY_AUDIT)) &&
+            IsWindowEnabled(GetDlgItem(dialog,IDC_BATCH_COPY_ISSUES)) &&
+            current_unified_preview_decision(*state,state->entries.size()).preview_allowed &&
+            state->entries[0].handle==first && state->entries[0].input_fingerprint==fingerprint);
     }
     // Deliver the actual three native navigation commands with an occupied
     // worker slot. No navigation may be consumed until Inspect can run.
