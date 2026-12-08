@@ -3,6 +3,7 @@
 
 #include <SDK/filesystem.h>
 
+#include <algorithm>
 #include <climits>
 #include <cstdint>
 #include <filesystem>
@@ -188,14 +189,40 @@ HostDestinationParentChain probe_raw_destination_parent_chain_readonly(
            !root.is_absolute() || root.empty())
             throw std::invalid_argument("Nonabsolute native destination or root");
         out.native_destination_root=root.native();
+        // Resolve containment and depth before any native attribute/handle
+        // access. Never descend into an unrelated path or through a known
+        // non-directory/reparse ancestor just to reject it afterwards.
+        std::vector<std::filesystem::path> chain;
         std::filesystem::path parent=target.parent_path();
-        bool have_existing_ancestor=false;
+        bool reached_top=false;
         bool found_selected_root=false;
         for(std::size_t depth=0;depth<64;++depth) {
-            if(parent.empty())
+            if(parent.empty()) break;
+            chain.push_back(parent);
+            if(CompareStringOrdinal(parent.c_str(),-1,
+                                    root.c_str(),-1,TRUE)==CSTR_EQUAL)
+                found_selected_root=true;
+            const auto next=parent.parent_path();
+            if(next==parent) {
+                reached_top=true;
                 break;
+            }
+            parent=next;
+        }
+        if(!reached_top) {
+            out.rejection="RAW_PARENT_DEPTH_OR_ROOT_UNQUALIFIED";
+            return out;
+        }
+        if(!found_selected_root) {
+            out.rejection="RAW_SELECTED_ROOT_NOT_ANCESTOR_OF_TARGET";
+            return out;
+        }
+        found_selected_root=false;
+        bool have_existing_ancestor=false;
+        bool missing_ancestor=false;
+        for(auto it=chain.rbegin();it!=chain.rend();++it) {
             HostDestinationAncestor part;
-            part.native_path=parent.native();
+            part.native_path=it->native();
             // Use Windows native filename semantics for spelling/case of
             // the selected root, never a guessed UTF-8 path or raw TF text.
             const bool selected_root_here =
@@ -212,7 +239,12 @@ HostDestinationParentChain probe_raw_destination_parent_chain_readonly(
                 }
                 // Missing directory is not a permission to create it.
                 // Its exact position/name is included in both observations.
+                missing_ancestor=true;
             } else {
+                if(missing_ancestor) {
+                    out.rejection="RAW_PARENT_ANCESTOR_CHANGED_DURING_OBSERVATION";
+                    return out;
+                }
                 if(!(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
                    (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
                     out.rejection="RAW_PARENT_NOT_DIRECTORY_OR_REPARSE";
@@ -270,18 +302,14 @@ HostDestinationParentChain probe_raw_destination_parent_chain_readonly(
                 out.destination_root_guard=part.guard;
             }
             out.ancestors.push_back(std::move(part));
-            const auto next=parent.parent_path();
-            if(next==parent) {
-                out.qualified=have_existing_ancestor && found_selected_root;
-                if(!out.qualified)
-                    out.rejection=found_selected_root
-                        ? "RAW_PARENT_NO_OBSERVED_DIRECTORY"
-                        : "RAW_SELECTED_ROOT_NOT_ANCESTOR_OF_TARGET";
-                return out;
-            }
-            parent=next;
         }
-        out.rejection="RAW_PARENT_DEPTH_OR_ROOT_UNQUALIFIED";
+        // Keep the existing successful witness order (leaf parent first).
+        std::reverse(out.ancestors.begin(),out.ancestors.end());
+        out.qualified=have_existing_ancestor && found_selected_root;
+        if(!out.qualified)
+            out.rejection=found_selected_root
+                ? "RAW_PARENT_NO_OBSERVED_DIRECTORY"
+                : "RAW_SELECTED_ROOT_NOT_ANCESTOR_OF_TARGET";
     } catch(const std::exception&) {
         out.rejection="RAW_PARENT_NATIVE_RESOLUTION_UNQUALIFIED";
     } catch(...) {

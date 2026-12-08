@@ -303,7 +303,7 @@ if "djmeta::qualify_physical_selection(evidence)" not in batch_rules_guard:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: missing physical-identity collision gate")
 for token in (
     "inspect_selected_raw_targets(dialog, *state)",
-    "probe_host_file_readonly(raw_candidate)",
+    "observe_literal_destination_readonly(",
     "reset_raw_target_observation(entry)",
     "input.raw_target_host_canonical = result.observed.canonical_path",
     "RAW_TARGET_SHARED_HOST_CANONICAL",
@@ -311,7 +311,7 @@ for token in (
     "raw_relative_path_lexically_safe(entry.input.raw_relative_path)",
     "raw_destination_root_lexically_safe(entry.input.destination_root)",
     "Physical source changed during raw destination inspection. Reopen Prepare Tracks.",
-    "stable_raw_target_observation(result.observed, current)",
+    "stable_raw_target_observation(result.observed,current)",
     "Raw destination changed during filesystem inspection. Refresh preview.",
 ):
     if token not in batch_rules_guard:
@@ -1573,15 +1573,18 @@ cue_inventory = batch_rules_guard.split(
     "void append_external_cue_file_reference_evidence(", 1)[1].split(
     "void inspect_selected_raw_targets(", 1)[0]
 if not (
-    "for (const auto& [candidate_path, earlier] : probes)" in cue_inventory
+    "for(const auto& [candidate_path,earlier]:parent_probes)" in cue_inventory
     and "probe_host_file_readonly(candidate_path)" in cue_inventory
-    and "stable_raw_target_observation(earlier, latest)" in cue_inventory
+    and "stable_raw_target_observation(observed->second,file_latest)" in cue_inventory
+    and cue_inventory.index("stable_raw_destination_parent_chain(earlier,latest)") <
+        cue_inventory.index("const auto file_latest=probe_host_file_readonly(candidate_path)")
+    and cue_inventory.count("recheck_file_dependencies();")==2
     and "External CUE FILE dependency changed during read-only inspection." in cue_inventory
     and "observed.host_physical_key == original.host_physical_key" in cue_inventory
     and "NOT QUALIFIED: FILE resolves to the CUE carrier itself" in cue_inventory
     and cue_inventory.index("observed.host_physical_key == original.host_physical_key") <
         cue_inventory.index("observed_ids.insert(observed.host_physical_key)")
-    and cue_inventory.index("stable_raw_target_observation(earlier, latest)") <
+    and cue_inventory.index("stable_raw_target_observation(observed->second,file_latest)") <
         cue_inventory.index("const auto current = probe_host_file_readonly(entry.input.source_path);")
 ):
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: CUE FILE dependencies lack atomic read-only recheck")
@@ -2441,6 +2444,11 @@ for marker in (
 ):
     if marker not in native_probe:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: native raw parent chain source evidence missing "+marker)
+parent_scan=native_probe.split("HostDestinationParentChain probe_raw_destination_parent_chain_readonly(",1)[1]
+assert parent_scan.index("if(!found_selected_root)") < parent_scan.index("GetFileAttributesW(")
+assert parent_scan.index("for(auto it=chain.rbegin();it!=chain.rend();++it)") < parent_scan.index("GetFileAttributesW(")
+assert "RAW_PARENT_ANCESTOR_CHANGED_DURING_OBSERVATION" in parent_scan
+assert "std::reverse(out.ancestors.begin(),out.ancestors.end())" in parent_scan
 for marker in (
     "stable_raw_destination_parent_chain(",
     "before.ancestors.size()!=after.ancestors.size()",
@@ -2464,6 +2472,12 @@ for marker in (
     if marker not in raw_inspect_native:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: raw target ancestry native UI gate missing "+marker)
 
+
+# RAW inspection uses the same initial parent-first probe as SDK and CUE;
+# second-pass leaf I/O is possible only after the parent witness matches.
+assert "auto observed=observe_literal_destination_readonly(" in raw_inspect_native
+assert "probe_host_file_readonly(raw_candidate)" not in raw_inspect_native
+assert raw_inspect_native.index("stable_raw_destination_parent_chain(result.parents,current_parents)") < raw_inspect_native.index("if(result.parents.qualified)") < raw_inspect_native.index("probe_host_file_readonly(result.raw_candidate)")
 
 # The raw destination path cannot be qualified from any existing ancestor:
 # the exact user-selected FileOps destination ROOT must be present, physically
@@ -2943,7 +2957,7 @@ for forbidden in ("probe_host_file_readonly(", "probe_raw_destination_parent_cha
 assert "const auto sdk_names=native_sdk_filename_review(state);" in batch_rules_guard
 assert "report+sdk_names+sdk_targets" in batch_rules_guard
 sdk_targets=batch_rules_guard.split("struct SdkTargetSampleRow",1)[1].split("void show_workflow_audit(",1)[0]
-for marker in ("sample.rows.size()>=8", "probe_raw_destination_parent_chain_readonly(",
+for marker in ("if(rows.size()>=8) break;", "probe_raw_destination_parent_chain_readonly(",
                "probe_host_file_readonly(", "stable_raw_destination_parent_chain(",
                "stable_raw_target_observation(", "BLOCKED: SOURCE ALIAS",
                "BLOCKED: sampled target collision", "NOT FINAL FILEOPS"):
@@ -2952,6 +2966,15 @@ for forbidden in ("filesystem_target_checked", "cue_dependencies_checked", "targ
                   "CreateDirectory", "MoveFile", "CopyFile", "DeleteFile"):
     assert forbidden not in sdk_targets, "SDK target sample must not authorize or mutate: "+forbidden
 assert "capture_sdk_target_sample(state)!=sdk_sample" in batch_rules_guard
+sdk_capture=sdk_targets.split("SdkTargetSample capture_sdk_target_sample(",1)[1].split("std::string sdk_literal_target_path(",1)[0]
+assert "sample.rows.push_back" in sdk_capture and "sample.rows.size()>=8" not in sdk_capture
+sdk_batch_lexical=sdk_targets.split("inspect_sdk_batch_lexical_collisions(",1)[1].split("// Shared by the SDK variant sample",1)[0]
+for marker in ("for(const auto& row:sample.rows)", "sdk_literal_target_path(row,variants,names[p])",
+               "groups[p][key]", "summary.collision_rows+=group.count", "summary.examples.size()<8"):
+    assert marker in sdk_batch_lexical, "Missing full SDK lexical collision audit: "+marker
+for forbidden in ("probe_host_file_readonly(", "probe_raw_destination_parent_chain_readonly(", "filesystem_target_checked", "cue_dependencies_checked"):
+    assert forbidden not in sdk_batch_lexical, "SDK lexical audit must not observe or authorize: "+forbidden
+assert "return sdk_batch_lexical_collision_review(sample)+text;" in sdk_targets
 shared_literal_probe=sdk_targets.split("LiteralDestinationObservation observe_literal_destination_readonly(",1)[1].split("bool literal_destinations_may_alias(",1)[0]
 assert shared_literal_probe.count("probe_host_file_readonly(path)")==1
 assert shared_literal_probe.index("probe_raw_destination_parent_chain_readonly(path,root)") < shared_literal_probe.index("if(result.parents.qualified) result.file=probe_host_file_readonly(path)")
@@ -2962,6 +2985,9 @@ assert "(void)observations.observe(key.first,key.second);" in sdk_sample_pass
 assert "(void)observations.finish();" in sdk_sample_pass
 assert "observations.evidence(key)" in sdk_sample_pass
 assert "observe_literal_destination_readonly(" not in sdk_sample_pass
+# A refused first leaf has no second observation: never misreport it as a parent failure.
+assert sdk_sample_pass.index("if(!observed.before.parents.qualified)") < sdk_sample_pass.index("if(!observed.before.qualified())") < sdk_sample_pass.index("if(!observed.after.parents.qualified)") < sdk_sample_pass.index("if(!observed.stable())")
+assert "BLOCKED: target file unqualified." in sdk_sample_pass
 assert "probe_host_file_readonly(path)" not in cue_literal_targets
 assert "probe_host_file_readonly(path)" not in cue_shared_pass
 print("PASS: native local-only SDK filename comparison remains advisory; SDK and CUE share parent-first target observation")

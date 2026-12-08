@@ -1791,6 +1791,39 @@ void run_studio_original_dialog_qa(HWND dialog) {
             // filename comparison must not make them executable.
             stage_sdk_route(L"Album/Reviewed.wav","Album/Reviewed.wav");
             require(state->table.raw_collision_items==2);
+            // Full-batch lexical collision detection uses the real pinned SDK
+            // policies, including staged rows beyond the eight host samples.
+            auto lexical_batch=capture_sdk_target_sample(*state);
+            require(lexical_batch.rows.size()==2);
+            const auto lexical_seed=lexical_batch.rows.front();
+            lexical_batch.rows.clear();
+            for(std::size_t i=0;i<11;++i) {
+                auto row=lexical_seed;
+                row.index=i;
+                row.raw="Album/Distinct "+std::to_string(i)+".wav";
+                if(i==0) row.raw="Album/Artist: Mix.wav";
+                if(i==8) row.raw="album\\artist- mix.WAV";
+                if(i==9) {
+                    row.raw="Album/Artist- Mix.wav";
+                    row.root=to_utf8((copy_directory/L"Other SDK root").native());
+                }
+                if(i==10) row.raw="../Unsafe.wav";
+                lexical_batch.rows.push_back(std::move(row));
+            }
+            lexical_batch.active=lexical_batch.rows.size();
+            const auto lexical=inspect_sdk_batch_lexical_collisions(lexical_batch);
+            require(lexical[0].candidates==10 && lexical[1].candidates==10);
+            require(lexical[0].collision_rows==2 && lexical[0].collision_groups==1 &&
+                    lexical[0].examples.size()==1 &&
+                    lexical[0].examples.front().first==0 &&
+                    lexical[0].examples.front().second==8);
+            require(lexical[1].collision_rows==0 && lexical[1].collision_groups==0);
+            const auto lexical_text=sdk_batch_lexical_collision_review(lexical_batch);
+            require(lexical_text.find(L"10/11 lexical candidates; 1 unqualified; 2 collision rows in 1 groups.")
+                        !=std::wstring::npos &&
+                    lexical_text.find(L"Source rows #1 and #9")!=std::wstring::npos);
+            // A non-collision under one policy must not mask a collision under
+            // the other; distinct roots and unsafe paths remain separate.
             const auto sdk_album=copy_directory/L"Album";
             const auto sdk_destination=sdk_album/L"Reviewed.wav";
             const auto sdk_report_check=[&](std::wstring_view marker,bool collision) {
@@ -1800,6 +1833,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 require(state->plan_review_visible);
                 const auto observed=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
                 require(observed.find(L"SDK literal destination observations - NOT FINAL FILEOPS")!=std::wstring::npos &&
+                        observed.find(L"SDK full staged-batch lexical collision review - ADVISORY ONLY")!=std::wstring::npos &&
+                        observed.find(L"2/2 lexical candidates; 0 unqualified; 2 collision rows in 1 groups.")!=std::wstring::npos &&
                         observed.find(marker)!=std::wstring::npos &&
                         (observed.find(L"BLOCKED: sampled target collision")!=std::wstring::npos)==collision);
                 sdk_audit_command();
@@ -1837,6 +1872,32 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     sdk_refused.file.host_physical_key.empty() &&
                     sdk_refused.file.source_guard.empty() &&
                     !literal_destinations_may_alias(sdk_existing,sdk_refused));
+            // Lexically unrelated roots must be rejected before *any*
+            // native directory observation. Existing good chains preserve
+            // the prior leaf-parent-first witness order.
+            require(sdk_refused.parents.rejection=="RAW_SELECTED_ROOT_NOT_ANCESTOR_OF_TARGET" &&
+                    sdk_refused.parents.ancestors.empty());
+            require(!sdk_existing.parents.ancestors.empty() &&
+                    CompareStringOrdinal(sdk_existing.parents.ancestors.front().native_path.c_str(),-1,
+                        sdk_album.c_str(),-1,TRUE)==CSTR_EQUAL);
+            // Real regular file occupying an intermediate parent: stop at
+            // that ancestor, never inspect the nested descendant.
+            const auto below_file=to_utf8((sdk_destination/L"nested"/L"test.wav").native());
+            const auto blocked_parent=observe_literal_destination_readonly(below_file,sdk_root);
+            require(!blocked_parent.qualified() &&
+                    blocked_parent.parents.rejection=="RAW_PARENT_NOT_DIRECTORY_OR_REPARSE" &&
+                    blocked_parent.file.canonical_path.empty() &&
+                    std::none_of(blocked_parent.parents.ancestors.begin(),
+                        blocked_parent.parents.ancestors.end(),[](const auto& a){return !a.existing;}));
+            // Missing selected root stops descent even if its proposed
+            // nested folders would individually have been missing.
+            const auto below_missing=to_utf8((copy_directory/L"Absent SDK root"/L"nested"/L"test.wav").native());
+            const auto missing_root=observe_literal_destination_readonly(below_missing,sdk_wrong_root);
+            require(!missing_root.qualified() &&
+                    missing_root.parents.rejection=="RAW_SELECTED_DESTINATION_ROOT_MISSING" &&
+                    missing_root.file.canonical_path.empty() &&
+                    std::none_of(missing_root.parents.ancestors.begin(),
+                        missing_root.parents.ancestors.end(),[](const auto& a){return !a.existing;}));
             // The common production pass must retain the refusal rather than
             // reopening the rejected root during its second phase.
             LiteralDestinationPass sdk_pass;
@@ -1858,6 +1919,24 @@ void run_studio_original_dialog_qa(HWND dialog) {
             const auto sdk_alias=observe_literal_destination_readonly(sdk_path,sdk_root);
             require(sdk_alias.qualified() && literal_destinations_may_alias(sdk_source,sdk_alias));
             sdk_report_check(L"BLOCKED: SOURCE ALIAS",true);
+            require(std::filesystem::remove(sdk_destination));
+            // An actual directory occupying the file leaf has a valid
+            // parent chain but is not a qualified target file. Report the
+            // correct refusal, do not reopen it or describe it as missing.
+            require(std::filesystem::create_directory(sdk_destination));
+            const auto directory_leaf=observe_literal_destination_readonly(sdk_path,sdk_root);
+            require(directory_leaf.parents.qualified && !directory_leaf.qualified() &&
+                    directory_leaf.file.state==HostFileState::Unqualified);
+            sdk_audit_command();
+            require(state->plan_review_visible);
+            const auto directory_report=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
+            require(directory_report.find(L"BLOCKED: target file unqualified.")!=std::wstring::npos &&
+                    directory_report.find(L"BLOCKED: root/parent chain unqualified.")==std::wstring::npos &&
+                    directory_report.find(L"MISSING LITERAL TARGET")==std::wstring::npos);
+            sdk_audit_command();
+            require(!state->plan_review_visible &&
+                    std::filesystem::is_directory(sdk_destination));
+            sdk_report_check(L"BLOCKED: target file unqualified.",false);
             require(std::filesystem::remove(sdk_destination));
             require(std::filesystem::remove(sdk_album));
             const auto sdk_absent_root=copy_directory/L"Absent SDK root";

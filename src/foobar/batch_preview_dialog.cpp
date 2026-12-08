@@ -1468,7 +1468,8 @@ SdkTargetSample capture_sdk_target_sample(const PreviewState& state) {
         if(!row.file_action_explicitly_staged || row.file_action==djmeta::FileAction::None)
             continue;
         ++sample.active;
-        if(sample.rows.size()>=8) continue;
+        // Capture every staged row for the lexical batch collision audit.
+        // Only the first eight will undergo host filesystem observation.
         const auto& input=inputs[i];
         sample.rows.push_back({i,input.destination_root,input.raw_relative_path,
             input.source_path,row.observed_physical_key,row.observed_source_guard,
@@ -1492,6 +1493,76 @@ std::string sdk_literal_target_path(const SdkTargetSampleRow& row,
     if(full.size()>2048) return {};
     std::replace(full.begin(),full.end(),'/','\\');
     return full;
+}
+
+// Compare hypothetical SDK paths across the entire captured staged batch.
+// No filesystem or CUE evidence is inferred from this lexical grouping.
+struct SdkLexicalPathLess {
+    bool operator()(const std::wstring& left,const std::wstring& right) const {
+        const auto order=CompareStringOrdinal(left.c_str(),-1,right.c_str(),-1,TRUE);
+        if(order==0) throw std::runtime_error("SDK lexical path comparison failed.");
+        return order==CSTR_LESS_THAN;
+    }
+};
+struct SdkLexicalPolicySummary {
+    std::size_t candidates=0,collision_rows=0,collision_groups=0;
+    std::vector<std::pair<std::size_t,std::size_t>> examples;
+};
+std::array<SdkLexicalPolicySummary,2> inspect_sdk_batch_lexical_collisions(
+    const SdkTargetSample& sample) {
+    struct Group {
+        std::size_t first=0,second=0,count=0;
+    };
+    std::array<std::map<std::wstring,Group,SdkLexicalPathLess>,2> groups;
+    std::array<SdkLexicalPolicySummary,2> result;
+    for(const auto& row:sample.rows) {
+        const auto variants=sdk_filename_variants(row.raw);
+        const std::array<std::string,2> names{variants.classic,variants.modern};
+        for(std::size_t p=0;p<names.size();++p) {
+            const auto candidate=sdk_literal_target_path(row,variants,names[p]);
+            if(candidate.empty()) continue;
+            const auto key=std::filesystem::path(from_utf8(candidate)).lexically_normal().native();
+            auto& group=groups[p][key];
+            if(group.count==0) group.first=row.index;
+            if(group.count==1) group.second=row.index;
+            ++group.count;
+            ++result[p].candidates;
+        }
+    }
+    for(std::size_t p=0;p<groups.size();++p) {
+        auto& summary=result[p];
+        for(const auto& [key,group]:groups[p]) {
+            if(group.count<2) continue;
+            ++summary.collision_groups;
+            summary.collision_rows+=group.count;
+            if(summary.examples.size()<8)
+                summary.examples.emplace_back(group.first,group.second);
+        }
+    }
+    return result;
+}
+std::wstring sdk_batch_lexical_collision_review(const SdkTargetSample& sample) {
+    const auto summaries=inspect_sdk_batch_lexical_collisions(sample);
+    std::wstring text=L"\n\nSDK full staged-batch lexical collision review - ADVISORY ONLY\n"
+        L"Case-insensitive literal path groups under each separate SDK policy; "
+        L"not final FileOps, filesystem alias detection, permission or execution evidence.";
+    for(std::size_t p=0;p<summaries.size();++p) {
+        const auto& summary=summaries[p];
+        text+=p==0?L"\nSDK classic lexical: ":L"\nSDK modern lexical: ";
+        text+=std::to_wstring(summary.candidates)+L"/"+std::to_wstring(sample.active)+
+            L" lexical candidates; "+std::to_wstring(sample.active-summary.candidates)+
+            L" unqualified; "+std::to_wstring(summary.collision_rows)+
+            L" collision rows in "+std::to_wstring(summary.collision_groups)+L" groups.";
+        if(summary.collision_groups)
+            text+=L" BLOCKED: hypothetical SDK lexical collision.";
+        for(const auto& [first,second]:summary.examples)
+            text+=L"\n  Source rows #"+std::to_wstring(first+1)+L" and #"+
+                std::to_wstring(second+1);
+        if(summary.collision_groups>summary.examples.size())
+            text+=L"\n  Additional collision groups not displayed: "+
+                std::to_wstring(summary.collision_groups-summary.examples.size());
+    }
+    return text;
 }
 
 // Shared by the SDK variant sample and the complete literal CUE graph.
@@ -1595,6 +1666,7 @@ std::wstring native_sdk_target_review(const SdkTargetSample& sample) {
     std::vector<RowTargets> rows;
     LiteralDestinationPass observations;
     for(const auto& row:sample.rows) {
+        if(rows.size()>=8) break;
         RowTargets result;
         result.index=row.index;
         const auto variants=sdk_filename_variants(row.raw);
@@ -1628,7 +1700,7 @@ std::wstring native_sdk_target_review(const SdkTargetSample& sample) {
     std::wstring text=L"\n\nSDK literal destination observations - NOT FINAL FILEOPS\n"
         L"Two read-only host observations per qualified distinct sampled path/root, "
         L"first eight explicitly staged rows only. No extension inferred, "
-        L"no directory created, no permission, full-batch collision or CUE link approval.";
+        L"no directory created, no permission, full-batch physical collision or CUE link approval.";
     text+=L"\nSample rows: "+std::to_wstring(rows.size())+
         L"/"+std::to_wstring(sample.active)+L"; distinct literal candidates: "+
         std::to_wstring(observations.distinct_count())+L".";
@@ -1644,8 +1716,19 @@ std::wstring native_sdk_target_review(const SdkTargetSample& sample) {
             const auto& key=*row.targets[policy];
             const auto& observed=observations.evidence(key);
             text+=from_utf8(key.first)+L" - ";
-            if(!observed.before.parents.qualified || !observed.after.parents.qualified) {
+            if(!observed.before.parents.qualified) {
                 text+=L"BLOCKED: root/parent chain unqualified.";
+                continue;
+            }
+            // The common lifecycle deliberately does not re-open a refused
+            // first observation. An absent second snapshot is not a parent
+            // failure if the initial parent was qualified but the leaf was not.
+            if(!observed.before.qualified()) {
+                text+=L"BLOCKED: target file unqualified.";
+                continue;
+            }
+            if(!observed.after.parents.qualified) {
+                text+=L"BLOCKED: root/parent chain changed or unqualified.";
                 continue;
             }
             if(!observed.stable()) {
@@ -1669,7 +1752,7 @@ std::wstring native_sdk_target_review(const SdkTargetSample& sample) {
                 }
         }
     }
-    return text;
+    return sdk_batch_lexical_collision_review(sample)+text;
 }
 
 void show_workflow_audit(HWND dialog,PreviewState& state) {
@@ -5828,24 +5911,29 @@ void append_external_cue_file_reference_evidence(
     // distinct physical reference. A CUE could remain byte-identical while
     // one of its audio dependencies is replaced, created or modified.
     // A stale or unsupported re-probe invalidates the entire preview.
-    for (const auto& [candidate_path, earlier] : probes) {
-        const HostFileObservation latest =
-            probe_host_file_readonly(candidate_path);
-        if (!stable_raw_target_observation(earlier, latest))
-            throw std::runtime_error(
-                "External CUE FILE dependency changed during read-only inspection. Refresh snapshot.");
-    }
-    for(const auto& [candidate_path,earlier]:parent_probes) {
-        const auto latest=probe_raw_destination_parent_chain_readonly(
-            candidate_path,
-            // The exact CUE parent is derived from the inspected carrier,
-            // never from a destination FileOps profile.
-            entry.input.source_path.substr(
-                0,entry.input.source_path.find_last_of("/\\")+1));
-        if(!stable_raw_destination_parent_chain(earlier,latest))
-            throw std::runtime_error(
-                "External CUE FILE parent directory or junction changed during inspection.");
-    }
+    const auto recheck_file_dependencies=[&] {
+        // Every second (and later) file probe is immediately preceded by
+        // the corresponding independent parent witness, not a bulk file
+        // scan through an ancestor that may already have become unsafe.
+        for(const auto& [candidate_path,earlier]:parent_probes) {
+            const auto latest=probe_raw_destination_parent_chain_readonly(
+                candidate_path,
+                // The exact CUE parent is derived from the inspected carrier,
+                // never from a destination FileOps profile.
+                entry.input.source_path.substr(
+                    0,entry.input.source_path.find_last_of("/\\")+1));
+            if(!stable_raw_destination_parent_chain(earlier,latest))
+                throw std::runtime_error(
+                    "External CUE FILE parent directory or junction changed during inspection.");
+            const auto observed=probes.find(candidate_path);
+            if(observed==probes.end()) continue;
+            const auto file_latest=probe_host_file_readonly(candidate_path);
+            if(!stable_raw_target_observation(observed->second,file_latest))
+                throw std::runtime_error(
+                    "External CUE FILE dependency changed during read-only inspection. Refresh snapshot.");
+        }
+    };
+    recheck_file_dependencies();
     const auto current = probe_host_file_readonly(entry.input.source_path);
     if (current.state != HostFileState::ExistingFile ||
         current.host_physical_key != original.host_physical_key ||
@@ -6049,14 +6137,7 @@ void append_external_cue_file_reference_evidence(
     // New destination observations may take time on network storage.
     // Recheck the original FILE graph after every policy, before publishing.
     if(literal.rewrite.eligible || sdk_policies[0].eligible || sdk_policies[1].eligible) {
-        for(const auto& [candidate_path,earlier]:probes)
-            if(!stable_raw_target_observation(earlier,probe_host_file_readonly(candidate_path)))
-                throw std::runtime_error("CUE FILE source changed during destination graph inspection.");
-        for(const auto& [candidate_path,earlier]:parent_probes)
-            if(!stable_raw_destination_parent_chain(earlier,
-                probe_raw_destination_parent_chain_readonly(candidate_path,
-                    entry.input.source_path.substr(0,entry.input.source_path.find_last_of("/\\")+1))))
-                throw std::runtime_error("CUE FILE source parent changed during destination graph inspection.");
+        recheck_file_dependencies();
         for(const auto index:matched.file_to_selected_row)
             if(index!=djmeta::cue_unselected_source_row) {
                 const auto& selected=state.entries.at(index);
@@ -6299,10 +6380,10 @@ void inspect_selected_raw_targets(HWND dialog, PreviewState& state) {
         const std::string raw_candidate=joint
             ? recheck_joint_raw_target_candidate(state,index,typed)
             : recheck_local_raw_target_candidate(state,index,local_formatter);
+        auto observed=observe_literal_destination_readonly(
+            raw_candidate,entry.input.destination_root);
         observations.push_back({index,raw_candidate,
-            probe_host_file_readonly(raw_candidate),
-            probe_raw_destination_parent_chain_readonly(
-                raw_candidate,entry.input.destination_root),joint});
+            std::move(observed.file),std::move(observed.parents),joint});
     }
     // All-or-nothing UI update: revalidate the entire captured metadata and
     // ruleset snapshot after the slowest selected filesystem observation.
@@ -6339,11 +6420,6 @@ void inspect_selected_raw_targets(HWND dialog, PreviewState& state) {
                result.raw_candidate)
             throw std::runtime_error(
                 "Local raw route changed while inspecting destinations.");
-        const HostFileObservation current =
-            probe_host_file_readonly(result.raw_candidate);
-        if (!stable_raw_target_observation(result.observed, current))
-            throw std::runtime_error(
-                "Raw destination changed during filesystem inspection. Refresh preview.");
         const auto current_parents=
             probe_raw_destination_parent_chain_readonly(
                 result.raw_candidate,
@@ -6352,6 +6428,15 @@ void inspect_selected_raw_targets(HWND dialog, PreviewState& state) {
             throw std::runtime_error(
                 "Raw target parent directory, junction or filesystem identity "
                 "changed during inspection. Refresh the entire preview.");
+        // An initially refused parent never authorizes a file observation,
+        // even on the second pass. Stable refusal remains a blocked row.
+        if(result.parents.qualified) {
+            const HostFileObservation current =
+                probe_host_file_readonly(result.raw_candidate);
+            if(!stable_raw_target_observation(result.observed,current))
+                throw std::runtime_error(
+                    "Raw destination changed during filesystem inspection. Refresh preview.");
+        }
     }
     std::size_t unqualified_parents=0;
     std::string first_parent_rejection;
