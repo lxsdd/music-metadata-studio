@@ -245,6 +245,39 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,kReadOnlyNetworkDoneMessage,0,0);
             require(read_control(dialog,IDC_BATCH_HINT)==cancellation_hint);
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+            // At the original completion's control publication boundary a
+            // newer finished job can deliver a real nested HWND completion.
+            // The old cancellation may not overwrite its status or consume it.
+            auto old=std::make_shared<ReadOnlyNetworkJob>();
+            auto replacement=std::make_shared<ReadOnlyNetworkJob>();
+            old->finished.store(true,std::memory_order_release);
+            replacement->finished.store(true,std::memory_order_release);
+            *slot=old;
+            state->online_user_cancel_requested=true;
+            bool nested=false;
+            g_qa_provider_completion_hook=[&](PreviewState& live) {
+                *slot=replacement;
+                live.online_user_cancel_requested=true;
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Synthetic newer lookup status");
+                SendMessageW(dialog,kReadOnlyNetworkDoneMessage,0,0);
+                nested=*slot==replacement && live.provider_completion_active &&
+                    live.provider_completion_deferred;
+            };
+            SendMessageW(dialog,kReadOnlyNetworkDoneMessage,0,0);
+            require(!g_qa_provider_completion_hook && nested && *slot==replacement &&
+                !state->provider_completion_active && !state->provider_completion_deferred &&
+                read_control(dialog,IDC_BATCH_HINT)==L"Synthetic newer lookup status" &&
+                state->preview_history.events().size()==history);
+            require(PeekMessageW(&wake,dialog,kReadOnlyNetworkDoneMessage,
+                kReadOnlyNetworkDoneMessage,PM_REMOVE)!=FALSE);
+            DispatchMessageW(&wake);
+            require(!*slot && !state->provider_completion_active &&
+                !state->online_user_cancel_requested &&
+                read_control(dialog,IDC_BATCH_HINT).find(L"Lookup cancelled.")==0 &&
+                state->online_context_version.matches(context) &&
+                state->candidate_rows.size()==candidates &&
+                state->preview_history.events().size()==history);
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
         }
     }
     // Deliver the actual three native navigation commands with an occupied

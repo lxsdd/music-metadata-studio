@@ -471,7 +471,10 @@ assert batch_table_dialog.count("if(state->retired) return TRUE;") >= 9
 # Completion messages are coalesced during source verification; the
 # original context checks and SDK worker ownership remain authoritative.
 completion_guard = batch_table_dialog.split("if (message == kReadOnlyNetworkDoneMessage)",1)[1]
-assert completion_guard.index("if(state->checking_snapshot)") < completion_guard.index("consume_discogs_network(dialog,*state)")
+assert completion_guard.index("if(state->checking_snapshot || state->provider_completion_active)") < completion_guard.index("consume_discogs_network(dialog,*state)")
+assert "ProviderCompletionScope" in completion_guard
+assert "state.provider_completion_active=false;" in completion_guard
+assert "!state.provider_completion_active && state.provider_completion_deferred" in batch_table_dialog
 assert "state->provider_completion_deferred=true;" in completion_guard
 assert "PostMessageW(state.dialog,kReadOnlyNetworkDoneMessage,0,0)" in batch_table_dialog
 assert "PostMessageW(state.dialog,kDeferredCueTargetDoneMessage,0,0)" in batch_table_dialog
