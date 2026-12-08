@@ -1876,11 +1876,24 @@ for marker in (
     "ReviewProposalTargets targets;",
     "preimage.targets.push_back(targets[i]);",
     "preimage.targets!=targets",
-    "preimage.decisions[i].action!=current.action",
-    "preimage.decisions[i].manual_value!=current.manual_value",
+    "preimage.decisions[i]!=current",
 ):
     if marker not in confirmation_preimage:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: owned confirmation scope lost: "+marker)
+# Exact memberwise C++20 equality now provides both prior checks. Keep the
+# concrete members and defaulted equality pinned on the canonical type.
+decision_header=(root / "include/djmeta/review_decisions.h").read_text(encoding="utf-8")
+decision_type=decision_header.split("struct ReviewDecision {",1)
+if len(decision_type)!=2:
+    raise SystemExit("STATIC FOOBAR AUDIT FAIL: canonical review decision type missing")
+decision_body=decision_type[1].split("\n};",1)[0]
+for marker in (
+    "ReviewAction action = ReviewAction::Pending;",
+    "std::string manual_value;",
+    "bool operator==(const ReviewDecision&) const = default;",
+):
+    if marker not in decision_body:
+        raise SystemExit("STATIC FOOBAR AUDIT FAIL: exact review decision equality lost: "+marker)
 if "review_decision_preimage_matches(review_preimage,route_review_targets(),state.review_decisions)" not in workspace_dialog:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: route confirmation lost its live owned scope")
 
