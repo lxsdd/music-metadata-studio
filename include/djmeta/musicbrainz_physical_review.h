@@ -116,12 +116,16 @@ inline std::vector<FieldReviewRow> review_musicbrainz_physical_edition(
 
     std::size_t verified=no_release_track;
     std::optional<TrackAssociation> association;
+    bool position_total_conflict=false;
     if (local && duration_ms>0 && duration_ms<=36000000 &&
         !identifier_conflict) {
         const auto matched=align_release({*local},edition);
         if (matched.tracks.size()==1) {
             association=matched.tracks.front();
-            if (association->decision==MatchDecision::Suggested &&
+            if(association->edition_track_index<edition.tracks.size())
+                position_total_conflict=discogs_position_totals_conflict(
+                    originals,edition,association->edition_track_index);
+            if (!position_total_conflict && association->decision==MatchDecision::Suggested &&
                 association->conflicts.empty() &&
                 musicbrainz_physical_track_provenance_trusted(
                     edition,association->edition_track_index))
@@ -154,11 +158,19 @@ inline std::vector<FieldReviewRow> review_musicbrainz_physical_edition(
             ? "musicbrainz_live_physical_track_provenance_unverified"
             : identifier_conflict
             ? "musicbrainz_live_physical_edition_identifier_conflict"
+            : discogs_physical_position_invalid(originals)
+            ? "musicbrainz_live_physical_position_invalid"
+            : position_total_conflict && association && association->edition_track_index==i
+            ? "musicbrainz_live_physical_position_total_conflict"
             : "musicbrainz_live_physical_track_match_unverified";
         match.candidate.values=i==verified && association
             ? association->evidence : std::vector<std::string>{};
         if (match.candidate.values.empty())
-            match.candidate.values={"No qualified physical release-track match"};
+            match.candidate.values={match.reason=="musicbrainz_live_physical_position_invalid"
+                ? "Local track/disc position or declared total is invalid or ambiguous"
+                : match.reason=="musicbrainz_live_physical_position_total_conflict"
+                ? "Declared local position total contradicts the qualified edition"
+                : "No qualified physical release-track match"};
         if (i==verified)
             match.candidate.values.push_back("Read-only comparison; no tag approval");
         rows.push_back(std::move(match));

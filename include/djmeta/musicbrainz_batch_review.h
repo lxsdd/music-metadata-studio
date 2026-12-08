@@ -80,6 +80,10 @@ inline PhysicalBatchEditionReview review_musicbrainz_physical_batch(
             qualified=false;
             source_problems.emplace(source.source_index,"EDITION_IDENTIFIER_CONFLICT");
         }
+        if(discogs_physical_position_invalid(source.originals)) {
+            qualified=false;
+            source_problems.emplace(source.source_index,"POSITION_EVIDENCE_INVALID");
+        }
         auto identity=discogs_physical_identity(
             source.originals,source.duration_ms);
         const auto isrc=unique_discogs_physical_tag(source.originals,"ISRC");
@@ -105,13 +109,21 @@ inline PhysicalBatchEditionReview review_musicbrainz_physical_batch(
         alignment=align_release(local,edition);
     std::map<std::size_t,std::size_t> verified;
     if(alignment.tracks.size()==sources.size())
-        for(const auto& match:alignment.tracks)
+        for(std::size_t i=0;i<alignment.tracks.size();++i) {
+            const auto& match=alignment.tracks[i];
+            if(match.edition_track_index<edition.tracks.size() &&
+               discogs_position_totals_conflict(sources[i].originals,edition,
+                                               match.edition_track_index)) {
+                source_problems.try_emplace(match.source_index,"POSITION_TOTAL_CONFLICT");
+                continue;
+            }
             if(match.decision==MatchDecision::Suggested &&
                match.conflicts.empty() &&
                match.edition_track_index<edition.tracks.size() &&
                musicbrainz_physical_track_provenance_trusted(
                    edition,match.edition_track_index))
                 verified.emplace(match.source_index,match.edition_track_index);
+        }
     PhysicalBatchEditionReview out;
     out.matched=verified.size();
     out.complete=qualified && verified.size()==sources.size() &&

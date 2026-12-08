@@ -906,6 +906,46 @@ int main() {
               batch.rows.end() &&
           second_tags==batch_before && physical_tags==originals_copy,
           "whole physical album comparison preserves all original vectors");
+    // Same physical numbering contract as Discogs, with MusicBrainz's
+    // direct release-occurrence and ISRC provenance still mandatory.
+    for(const auto* raw:{"1/2","1/3","1/1","1junk"}) {
+        auto tagged=physical_tags;
+        tagged.fields[2].values={raw};
+        const auto preserved=tagged;
+        const bool allowed=std::string_view(raw)=="1/2";
+        const auto single=review_musicbrainz_physical_edition(tagged,physical_release,420000);
+        const auto total_batch=review_musicbrainz_physical_batch({
+            {9,tagged,420000,true},{3,second_tags,240000,true}},physical_release);
+        check((get_row(single,"Album / ALBUM")->state!=FieldReviewState::Blocked)==allowed &&
+              total_batch.complete==allowed && tagged==preserved,
+              "MusicBrainz compound total is not lost after matching");
+    }
+    for(const auto* name:{"TOTALTRACKS","TRACKTOTAL","TOTALDISCS","DISCTOTAL"}) {
+        auto tagged=physical_tags;
+        const bool tracks=std::string_view(name)=="TOTALTRACKS" ||
+                          std::string_view(name)=="TRACKTOTAL";
+        tagged.fields.push_back({name,{tracks?"2":"1"}});
+        const auto good=review_musicbrainz_physical_edition(tagged,physical_release,420000);
+        check(get_row(good,"Album / ALBUM")->state!=FieldReviewState::Blocked,
+              "MusicBrainz matching separate totals remain reviewable");
+        tagged.fields.back().values={"3"};
+        const auto preserved=tagged;
+        const auto bad=review_musicbrainz_physical_edition(tagged,physical_release,420000);
+        const auto bad_batch=review_musicbrainz_physical_batch({
+            {9,tagged,420000,true},{3,second_tags,240000,true}},physical_release);
+        check(get_row(bad,"Release Track 1 / MATCH")->reason==
+                  "musicbrainz_live_physical_position_total_conflict" &&
+              get_row(bad,"Album / ALBUM")->state==FieldReviewState::Blocked &&
+              !bad_batch.complete && get_row(bad_batch.rows,"Physical #10 / MATCH")->reason==
+                  "musicbrainz_physical_batch_POSITION_TOTAL_CONFLICT" &&
+              tagged==preserved,
+              "MusicBrainz separate total conflict blocks single and batch with original source ID");
+        tagged.fields.back().values={"bad"};
+        const auto malformed=review_musicbrainz_physical_edition(tagged,physical_release,420000);
+        check(get_row(malformed,"Release Track 1 / MATCH")->reason==
+                  "musicbrainz_live_physical_position_invalid",
+              "MusicBrainz malformed explicit total is not missing evidence");
+    }
     // The same exact edition also qualifies when both original ALBUM
     // fields are already populated; neither path mutates existing tags.
     auto first_tagged=physical_tags;
