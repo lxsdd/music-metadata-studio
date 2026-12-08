@@ -16,6 +16,8 @@ enum class ReviewAction { Pending, Accept, Reject, ManualValue };
 struct ReviewDecision {
     ReviewAction action = ReviewAction::Pending;
     std::string manual_value;
+    // Exact staged decision identity, including unmodified Manual bytes.
+    bool operator==(const ReviewDecision&) const = default;
 };
 
 // Shared validation for one or many explicit manual replacements. Never

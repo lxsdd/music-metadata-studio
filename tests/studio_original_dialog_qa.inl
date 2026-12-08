@@ -1932,6 +1932,40 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 });
             };
             bulk_baseline();
+            // The real Next issue button must expose exactly one pending
+            // proposal and never create a marked master batch scope.
+            update_table(*state);
+            const auto guided_cursor=state->next_issue_cursor;
+            const auto guided_history_count=state->preview_history.events().size();
+            const auto guided_decisions=state->review_decisions;
+            state->next_issue_cursor=0;
+            const auto guided=current_workflow_issue(*state);
+            require(guided.source_index==0 && guided.proposal_index==0 &&
+                (guided.kind==djmeta::WorkflowNextIssueKind::PendingReview ||
+                 guided.kind==djmeta::WorkflowNextIssueKind::PendingConfident ||
+                 guided.kind==djmeta::WorkflowNextIssueKind::PendingSafe));
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_NEXT_ISSUE,BN_CLICKED),
+                reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_BATCH_NEXT_ISSUE)));
+            const int guided_row=ListView_GetNextItem(state->metadata_list,-1,LVNI_SELECTED);
+            require(!state->stale && TabCtrl_GetCurSel(state->tabs)==1 &&
+                state->selected_track_index==0 && guided_row>=0 &&
+                ListView_GetSelectedCount(state->metadata_track_list)==0 &&
+                ListView_GetSelectedCount(state->metadata_list)==1 &&
+                state->focused_metadata_rows.at(state->metadata_view_order.at(
+                    static_cast<std::size_t>(guided_row))).proposal_index==0 &&
+                state->next_issue_cursor==(guided.source_index+1)%state->entries.size() &&
+                state->review_decisions==guided_decisions &&
+                state->preview_history.events().size()==guided_history_count);
+            const auto guided_marks=selected_native_view_ids(state->metadata_list,state->metadata_view_order);
+            state->refreshing=true;
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_NEXT_ISSUE,BN_CLICKED),
+                reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_BATCH_NEXT_ISSUE)));
+            state->refreshing=false;
+            require(state->next_issue_cursor==(guided.source_index+1)%state->entries.size() &&
+                selected_native_view_ids(state->metadata_list,state->metadata_view_order)==guided_marks &&
+                state->review_decisions==guided_decisions && !state->stale);
+            state->next_issue_cursor=guided_cursor;
+            SendDlgItemMessageW(dialog,IDC_METADATA_REVIEW_SCOPE,CB_SETCURSEL,3,0);
             modal_bulk_review(IDNO,[] {});
             require(state->review_decisions[0][0].action==djmeta::ReviewAction::Pending &&
                     state->review_decisions[0][1].action==djmeta::ReviewAction::Accept);
@@ -2645,6 +2679,19 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     return allowed;
                 };
                 require(!discard_navigation(IDNO,[] {}) && state->online_included_fields==std::vector<std::size_t>{2});
+                // Even a stable source handle and Yes cannot discard an
+                // online preview when the caller's exact queue target expires.
+                const auto guarded_cursor=state->next_issue_cursor;
+                bool guarded_discard=false;
+                modal_review(L"Switch online preview source?",IDYES,
+                    [&] {++state->next_issue_cursor;},[&] {
+                        guarded_discard=confirm_online_preview_navigation(dialog,*state,1,false,
+                            [&] {return state->next_issue_cursor==guarded_cursor;});
+                    });
+                state->next_issue_cursor=guarded_cursor;
+                require(!guarded_discard && state->online_included_fields==std::vector<std::size_t>{2} &&
+                    state->online_raw_route_valid &&
+                    current_batch_route_inputs(*state)[0].raw_relative_path=="2001-02-03");
                 require(!discard_navigation(IDYES,[&] {
                     state->online_included_fields={1}; state->online_date_targets.clear(); stage_route_online();
                 }) && state->online_included_fields==std::vector<std::size_t>{1});

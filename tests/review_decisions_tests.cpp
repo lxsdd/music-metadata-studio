@@ -31,6 +31,22 @@ template<typename F> void should_reject(F action, const char* msg) {
 
 int main() {
     using namespace djmeta;
+    // The native guided navigation regression compares the entire captured
+    // decision matrix. Equality must preserve shape, action and exact bytes.
+    const std::vector<std::vector<ReviewDecision>> decision_matrix{
+        {{ReviewAction::Pending,{}},{ReviewAction::Accept,{}}},
+        {{ReviewAction::ManualValue,"exact Manual"}}};
+    auto decision_candidate=decision_matrix;
+    check(decision_candidate==decision_matrix,"identical decision matrix");
+    decision_candidate[0][0].action=ReviewAction::Accept;
+    decision_candidate[0][1].action=ReviewAction::Pending;
+    check(decision_candidate!=decision_matrix,"equal counts do not hide changed proposal decisions");
+    decision_candidate=decision_matrix;
+    decision_candidate[1][0].manual_value+=" ";
+    check(decision_candidate!=decision_matrix,"manual bytes including trailing spaces are significant");
+    decision_candidate=decision_matrix;
+    decision_candidate[0].pop_back();
+    check(decision_candidate!=decision_matrix,"decision matrix shape is significant");
     // Explicit correction drafts are detached and always disabled REVIEW.
     const MetadataDocument alias_original{{{"ARTIST",{"Alias "}},{"CUSTOM",{"keep","ordered"}}}};
     Rule alias_trim; alias_trim.id="qa.alias.trim"; alias_trim.fields={"ARTIST"};

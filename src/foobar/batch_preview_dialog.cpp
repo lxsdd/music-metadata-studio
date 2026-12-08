@@ -93,6 +93,7 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <functional>
 #ifdef MMS_DIALOG_DISPATCH_QA
 #include <source_location>
 #include <fstream>
@@ -4055,7 +4056,8 @@ void mark_stale_workspace(PreviewState& state);
 // and date mappings or trapping the user in the current source forever.
 // Ordinary single-click selection still uses LVN_ITEMCHANGING veto.
 bool confirm_online_preview_navigation(HWND dialog,PreviewState& state,
-    std::size_t next_source,bool changing_provider=false) {
+    std::size_t next_source,bool changing_provider=false,
+    const std::function<bool()>& target_current={}) {
     if(!native_online_preview_requires_explicit_discard(
            state.selected_track_index,next_source,
            state.online_included_fields.size(),changing_provider))
@@ -4147,6 +4149,15 @@ bool confirm_online_preview_navigation(HWND dialog,PreviewState& state,
         if(frame_current()) SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Online choices changed while rebuilding the local route; nothing discarded.");
         return false;
     }
+    // Guided navigation can have a narrower target than the source handle:
+    // e.g. a pending proposal or queue issue that ceased to exist during
+    // consent. Validate it BEFORE discarding any explicit online evidence.
+    if(target_current && !target_current()) {
+        if(frame_current()) SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+            L"Navigation target changed; online choices preserved. Review and retry.");
+        return false;
+    }
+    if(!navigation_current()) return false;
     state.entries[source]=std::move(local);
     if(state.last_preview_undo && state.last_preview_undo->previous_entries.contains(source))
         state.last_preview_undo.reset();
@@ -4295,14 +4306,39 @@ void navigate_preview_history(HWND dialog,PreviewState& state,int visible_row) {
         L"History jump: current preview only. No action replayed or FileOps/CUE approval.");
 }
 
-// Navigate the entire captured read-only batch; no implicit search or write.
-void navigate_next_workflow_issue(HWND dialog,PreviewState& state) {
-    if(state.stale) throw std::runtime_error("Workspace stale; refresh.");
+// Modal discard consent and SDK validation must not retain references
+// into the live source vector. Compare only the immutable source identity;
+// local staging may legitimately change when an online overlay is discarded.
+bool cue_navigation_source_current(const PreviewState& state,
+                                   std::size_t source,const PreviewEntry& captured) {
+    if(source>=state.entries.size()) return false;
+    const auto& current=state.entries[source];
+    return current.handle==captured.handle &&
+        current.input.source_path==captured.input.source_path &&
+        current.input_fingerprint==captured.input_fingerprint &&
+        current.observed_physical_key==captured.observed_physical_key &&
+        current.observed_source_guard==captured.observed_source_guard &&
+        current.input.physical_source_qualified==captured.input.physical_source_qualified;
+}
+
+// Read the current full queue using its existing priority policy.
+djmeta::WorkflowNextIssue current_workflow_issue(const PreviewState& state) {
     const auto audit=djmeta::audit_workflow_preview(
         state.table,state.analyses,state.review_decisions);
-    const auto next=djmeta::next_workflow_issue(
-        audit,state.table,state.analyses,state.review_decisions,
-        state.next_issue_cursor);
+    return djmeta::next_workflow_issue(
+        audit,state.table,state.analyses,state.review_decisions,state.next_issue_cursor);
+}
+
+bool same_workflow_issue(const djmeta::WorkflowNextIssue& a,
+                         const djmeta::WorkflowNextIssue& b) {
+    return a.kind==b.kind && a.source_index==b.source_index &&
+           a.proposal_index==b.proposal_index && a.issue_code==b.issue_code;
+}
+
+// Navigate the entire captured read-only batch; no implicit search or write.
+void navigate_next_workflow_issue(HWND dialog,PreviewState& state) {
+    if(state.stale || state.refreshing || state.checking_snapshot) return;
+    const auto next=current_workflow_issue(state);
     using Kind=djmeta::WorkflowNextIssueKind;
     if(next.kind==Kind::None || next.kind==Kind::FinalFileOpsUnqualified) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,
@@ -4314,28 +4350,57 @@ void navigate_next_workflow_issue(HWND dialog,PreviewState& state) {
               L"Final FileOps/CUE approval is not implied.");
         return;
     }
-    if(next.source_index>=state.entries.size())
+    if(next.source_index>=state.entries.size() || next.source_index>=state.analyses.size())
         throw std::runtime_error("Next issue source identity stale.");
-    if(!confirm_online_preview_navigation(dialog,state,next.source_index)) return;
-    if(next.source_index!=state.selected_track_index)
+    const bool route_issue=next.kind==Kind::RawRouteConflict || next.kind==Kind::RawRouteBlocker;
+    const auto generation=state.workspace_generation;
+    const auto cursor=state.next_issue_cursor;
+    const auto target=state.entries[next.source_index];
+    const auto proposals=state.analyses[next.source_index].proposals;
+    const int page=TabCtrl_GetCurSel(state.tabs);
+    const bool needs_consent=native_online_preview_requires_explicit_discard(
+        state.selected_track_index,next.source_index,state.online_included_fields.size(),false);
+    const auto target_current=[&] {
+        if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation ||
+           GetWindowLongPtrW(dialog,GWLP_USERDATA)!=reinterpret_cast<LONG_PTR>(&state))
+            return false;
+        return !state.stale && !state.refreshing && !state.checking_snapshot &&
+            TabCtrl_GetCurSel(state.tabs)==page && state.next_issue_cursor==cursor &&
+            cue_navigation_source_current(state,next.source_index,target) &&
+            next.source_index<state.analyses.size() &&
+            (route_issue || state.analyses[next.source_index].proposals==proposals) &&
+            same_workflow_issue(current_workflow_issue(state),next);
+    };
+    if(!confirm_online_preview_navigation(dialog,state,next.source_index,false,target_current)) return;
+    // The normal command gate already validated the full batch. A modal
+    // confirmation can pump messages; only that path needs another full
+    // host read and queue computation after the accepted overlay retirement.
+    if(needs_consent) {
+        if(!target_current()) {
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+                L"Next issue changed after online preview retirement; retry. No issue was skipped.");
+            return;
+        }
+        revalidate_workspace(state,true);
+        if(!target_current()) return;
+    } else if(!cue_navigation_source_current(state,next.source_index,target)) {
+        return;
+    }
+    if(next.source_index!=state.selected_track_index && !needs_consent)
         invalidate_online_request(state);
-    state.next_issue_cursor=(next.source_index+1)%state.entries.size();
-    if(next.kind==Kind::RawRouteConflict || next.kind==Kind::RawRouteBlocker) {
+    if(route_issue) {
+        state.selected_track_index=next.source_index;
         // Guided navigation reveals hidden source IDs without weakening audit.
         state.location_queue=djmeta::BatchLocationQueue::All;
         SendDlgItemMessageW(dialog,IDC_BATCH_LOCATION_FILTER,CB_SETCURSEL,0,0);
         update_table(state);
         TabCtrl_SetCurSel(state.tabs,2);
         show_preview_page(dialog,state,false,false);
-        const auto it=std::find(state.view_order.begin(),state.view_order.end(),
-                                next.source_index);
-        if(it==state.view_order.end())
-            throw std::runtime_error("Raw route source not visible.");
-        const auto row=static_cast<int>(it-state.view_order.begin());
-        ListView_SetItemState(state.list,-1,0,LVIS_SELECTED);
-        ListView_SetItemState(state.list,row,LVIS_SELECTED|LVIS_FOCUSED,
-                              LVIS_SELECTED|LVIS_FOCUSED);
-        ListView_EnsureVisible(state.list,row,FALSE);
+        const auto focused=native_focus_verified_physical_source(
+            state.list,state.view_order,next.source_index,state.entries.size());
+        if(!focused)
+            throw std::runtime_error("Raw route source not uniquely focusable.");
+        state.next_issue_cursor=(next.source_index+1)%state.entries.size();
         SetFocus(state.list);
         const std::wstring hint=L"Raw route issue on source #"+
             std::to_wstring(next.source_index+1)+L": "+
@@ -4352,36 +4417,49 @@ void navigate_next_workflow_issue(HWND dialog,PreviewState& state) {
     state.review_group_expanded={true,true,true};
     SendDlgItemMessageW(dialog,IDC_METADATA_TRACK_FILTER,CB_SETCURSEL,0,0);
     SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_SETCURSEL,2,0);
-    state.updating_track_selection=true;
-    ListView_SetItemState(state.metadata_track_list,-1,0,LVIS_SELECTED);
-    state.updating_track_selection=false;
+    // Review guidance focuses a proposal, not a bulk action. Keep the
+    // protected current-source mark if its online Includes remain active.
+    if(state.online_included_fields.empty()) {
+        state.updating_track_selection=true;
+        ListView_SetItemState(state.metadata_track_list,-1,0,LVIS_SELECTED);
+        state.updating_track_selection=false;
+    }
     state.selected_track_index=next.source_index;
     state.focused_track_index=(std::numeric_limits<std::size_t>::max)();
     update_master_table(state);
     TabCtrl_SetCurSel(state.tabs,1);
     show_preview_page(dialog,state,true,false);
-    const auto it=std::find(state.track_view_order.begin(),
-                            state.track_view_order.end(),next.source_index);
-    if(it==state.track_view_order.end())
-        throw std::runtime_error("Review source not visible.");
-    ListView_EnsureVisible(state.metadata_track_list,
-        static_cast<int>(it-state.track_view_order.begin()),FALSE);
-    bool found=false;
+    const auto master_row=native_verified_physical_source_row(
+        state.metadata_track_list,state.track_view_order,next.source_index,state.entries.size());
+    if(!master_row)
+        throw std::runtime_error("Review source not uniquely visible.");
+    ListView_EnsureVisible(state.metadata_track_list,*master_row,FALSE);
+    std::optional<int> proposal_row;
+    if(state.focused_track_index!=next.source_index ||
+       state.metadata_view_group.size()!=state.metadata_view_order.size() ||
+       state.metadata_view_order.size()!=static_cast<std::size_t>(ListView_GetItemCount(state.metadata_list)))
+        throw std::runtime_error("Review proposal projection changed.");
     for(std::size_t row=0;row<state.metadata_view_order.size();++row) {
-        if(row<state.metadata_view_group.size() &&
-           state.metadata_view_group[row]>=0) continue;
+        if(state.metadata_view_group[row]>=0) continue;
         const auto index=state.metadata_view_order[row];
-        if(index<state.focused_metadata_rows.size() &&
-           state.focused_metadata_rows[index].proposal_index==next.proposal_index) {
-            ListView_SetItemState(state.metadata_list,-1,0,LVIS_SELECTED);
-            ListView_SetItemState(state.metadata_list,static_cast<int>(row),
-                LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
-            ListView_EnsureVisible(state.metadata_list,static_cast<int>(row),FALSE);
-            found=true;break;
-        }
+        if(index>=state.focused_metadata_rows.size())
+            throw std::runtime_error("Review proposal row is stale.");
+        if(state.focused_metadata_rows[index].proposal_index!=next.proposal_index) continue;
+        if(proposal_row) throw std::runtime_error("Review proposal is ambiguous.");
+        proposal_row=static_cast<int>(row);
     }
-    if(!found) throw std::runtime_error(
+    if(!proposal_row) throw std::runtime_error(
         "Pending proposal no longer visible. Refresh snapshot.");
+    ListView_SetItemState(state.metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+    ListView_SetItemState(state.metadata_list,*proposal_row,
+        LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+    if(ListView_GetSelectedCount(state.metadata_list)!=1 ||
+       ListView_GetNextItem(state.metadata_list,-1,LVNI_SELECTED)!=*proposal_row ||
+       ListView_GetNextItem(state.metadata_list,-1,LVNI_FOCUSED)!=*proposal_row ||
+       state.focused_track_index!=next.source_index)
+        throw std::runtime_error("Pending proposal could not be focused.");
+    ListView_EnsureVisible(state.metadata_list,*proposal_row,FALSE);
+    state.next_issue_cursor=(next.source_index+1)%state.entries.size();
     SetFocus(state.metadata_list);
     const wchar_t* level=next.kind==Kind::PendingReview?L"REVIEW":
         next.kind==Kind::PendingConfident?L"CONFIDENT":L"SAFE";
@@ -9724,21 +9802,6 @@ bool restore_protected_master_marks(PreviewState& state,int first,int last,
         L"Double-click/Enter to switch with confirmation, or "
         L"Reset online preview. Nothing was discarded.");
     return true;
-}
-
-// Modal discard consent and SDK validation must not retain references
-// into the live source vector. Compare only the immutable source identity;
-// local staging may legitimately change when an online overlay is discarded.
-bool cue_navigation_source_current(const PreviewState& state,
-                                   std::size_t source,const PreviewEntry& captured) {
-    if(source>=state.entries.size()) return false;
-    const auto& current=state.entries[source];
-    return current.handle==captured.handle &&
-        current.input.source_path==captured.input.source_path &&
-        current.input_fingerprint==captured.input_fingerprint &&
-        current.observed_physical_key==captured.observed_physical_key &&
-        current.observed_source_guard==captured.observed_source_guard &&
-        current.input.physical_source_qualified==captured.input.physical_source_qualified;
 }
 
 bool file_cue_navigation_ready(HWND dialog,const PreviewState& state,

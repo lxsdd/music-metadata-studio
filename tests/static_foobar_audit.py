@@ -254,6 +254,12 @@ assert cue_navigation_open.index("update_master_table(state);") < cue_navigation
 assert "native_focus_verified_physical_source(" in batch_rules_guard.split("bool select_cue_navigation_target(",1)[1].split("bool open_cue_navigation_target(",1)[0]
 assert batch_rules_guard.count("if(!next_current()) return TRUE;")==2
 assert batch_rules_guard.count("if(!back_current()) return TRUE;")==2
+guided_issue_body=batch_rules_guard.split("void navigate_next_workflow_issue(",1)[1].split("void add_column(",1)[0]
+assert "same_workflow_issue(current_workflow_issue(state),next)" in guided_issue_body
+assert "confirm_online_preview_navigation(dialog,state,next.source_index,false,target_current)" in guided_issue_body
+assert guided_issue_body.index("native_focus_verified_physical_source(") < guided_issue_body.index("state.next_issue_cursor=(next.source_index+1)%state.entries.size();")
+assert guided_issue_body.rindex("state.next_issue_cursor=(next.source_index+1)%state.entries.size();") > guided_issue_body.index("Pending proposal could not be focused.")
+assert "target_current && !target_current()" in batch_rules_guard
 assert "if(!track && !state->updating_track_selection)\n                refresh_master_mark_caption(*state,false);" in batch_rules_guard
 assert "header->code==LVN_ODSTATECHANGED" in batch_rules_guard
 assert "restore_protected_master_marks(*state,changed->iFrom,changed->iTo," in batch_rules_guard
@@ -1870,11 +1876,24 @@ for marker in (
     "ReviewProposalTargets targets;",
     "preimage.targets.push_back(targets[i]);",
     "preimage.targets!=targets",
-    "preimage.decisions[i].action!=current.action",
-    "preimage.decisions[i].manual_value!=current.manual_value",
+    "preimage.decisions[i]!=current",
 ):
     if marker not in confirmation_preimage:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: owned confirmation scope lost: "+marker)
+# Exact memberwise C++20 equality now provides both prior checks. Keep the
+# concrete members and defaulted equality pinned on the canonical type.
+decision_header=(root / "include/djmeta/review_decisions.h").read_text(encoding="utf-8")
+decision_type=decision_header.split("struct ReviewDecision {",1)
+if len(decision_type)!=2:
+    raise SystemExit("STATIC FOOBAR AUDIT FAIL: canonical review decision type missing")
+decision_body=decision_type[1].split("\n};",1)[0]
+for marker in (
+    "ReviewAction action = ReviewAction::Pending;",
+    "std::string manual_value;",
+    "bool operator==(const ReviewDecision&) const = default;",
+):
+    if marker not in decision_body:
+        raise SystemExit("STATIC FOOBAR AUDIT FAIL: exact review decision equality lost: "+marker)
 if "review_decision_preimage_matches(review_preimage,route_review_targets(),state.review_decisions)" not in workspace_dialog:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: route confirmation lost its live owned scope")
 
