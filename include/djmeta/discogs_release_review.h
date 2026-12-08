@@ -28,15 +28,95 @@ inline std::optional<std::string> unique_discogs_physical_tag(
     }
     return result;
 }
-inline int discogs_physical_position(const MetadataDocument& original,
-                                     std::string_view wanted) {
-    const auto value=unique_discogs_physical_tag(original,wanted);
-    if(!value || value->empty() || value->size()>3) return -1;
-    int number=0;
-    const auto [end,error]=std::from_chars(
-        value->data(),value->data()+value->size(),number);
-    return error==std::errc{} && end==value->data()+value->size() &&
-           number>0 && number<=256 ? number : -1;
+// Preserve the distinction between absent, valid and contradictory local
+// position evidence. The positive decimal/optional-total contract follows
+// the reviewed Discogger numbering semantics, with Studio's 1..256 bound.
+struct DiscogsPhysicalPosition {
+    enum class Status { Missing, Valid, Invalid };
+    Status status=Status::Missing;
+    int number=-1;
+    int total=-1;
+};
+inline DiscogsPhysicalPosition discogs_physical_position(
+    const MetadataDocument& original,std::string_view wanted) {
+    using Status=DiscogsPhysicalPosition::Status;
+    const auto invalid=DiscogsPhysicalPosition{Status::Invalid,-1,-1};
+    const std::string* value=nullptr;
+    for(const auto& tag:original.fields) {
+        if(ascii_upper_field(tag.name)!=wanted) continue;
+        if(value || tag.values.size()!=1) return invalid;
+        value=&tag.values.front();
+    }
+    if(!value) return {};
+    if(value->size()>64) return invalid;
+    const auto trim=[](std::string_view text) {
+        constexpr std::string_view whitespace=" \t\r\n\f\v";
+        const auto first=text.find_first_not_of(whitespace);
+        if(first==std::string_view::npos) return std::string_view{};
+        return text.substr(first,text.find_last_not_of(whitespace)-first+1);
+    };
+    const auto positive=[&](std::string_view text) {
+        text=trim(text);
+        if(text.empty() || !std::all_of(text.begin(),text.end(),
+                [](char c){return c>='0' && c<='9';})) return -1;
+        int n=0;
+        const auto [last,error]=std::from_chars(text.data(),text.data()+text.size(),n);
+        return error==std::errc{} && last==text.data()+text.size() &&
+            n>0 && n<=256 ? n : -1;
+    };
+    const std::string_view raw=*value;
+    const auto slash=raw.find('/');
+    const int number=positive(raw.substr(0,slash));
+    if(number<1) return invalid;
+    if(slash==std::string_view::npos) return {Status::Valid,number,-1};
+    const int total=positive(raw.substr(slash+1));
+    if(total<number) return invalid;
+    return {Status::Valid,number,total};
+}
+inline bool discogs_physical_position_invalid(const MetadataDocument& original) {
+    using Status=DiscogsPhysicalPosition::Status;
+    return discogs_physical_position(original,"TRACKNUMBER").status==Status::Invalid ||
+           discogs_physical_position(original,"DISCNUMBER").status==Status::Invalid;
+}
+
+// Only use counts actually supported by the exact playable edition. A
+// qualified disc count requires explicit contiguous numeric disc evidence;
+// a textual A1/1-01 provider ID never fabricates a disc/track position.
+// Track totals may describe the release or the explicitly identified disc.
+inline bool discogs_position_totals_conflict(const MetadataDocument& original,
+    const ReleaseEdition& edition,std::size_t track_index) {
+    const auto track=discogs_physical_position(original,"TRACKNUMBER");
+    const auto disc=discogs_physical_position(original,"DISCNUMBER");
+    if(track.status==DiscogsPhysicalPosition::Status::Invalid ||
+       disc.status==DiscogsPhysicalPosition::Status::Invalid ||
+       track_index>=edition.tracks.size()) return true;
+    if(track.total<1 && disc.total<1) return false;
+    const auto count=static_cast<int>(edition.tracks.size());
+    if(track.total>count) return true;
+    std::map<int,int> disc_counts;
+    std::set<int> positions;
+    bool complete_discs=true;
+    bool sequential_tracks=true;
+    for(const auto& remote:edition.tracks) {
+        if(remote.disc_number<1 || remote.disc_number>256) complete_discs=false;
+        else ++disc_counts[remote.disc_number];
+        if(remote.track_number<1 || remote.track_number>count ||
+           !positions.insert(remote.track_number).second) sequential_tracks=false;
+    }
+    complete_discs=complete_discs && !disc_counts.empty() &&
+        disc_counts.rbegin()->first==static_cast<int>(disc_counts.size());
+    if(complete_discs) {
+        if(disc.total>0 && disc.total!=static_cast<int>(disc_counts.size())) return true;
+        const int matched_disc=edition.tracks[track_index].disc_number;
+        if(track.total>0 && track.total!=count &&
+           track.total!=disc_counts.at(matched_disc)) return true;
+    } else if(sequential_tracks && track.total>0 &&
+              (disc.number<1 || disc.total==1)) {
+        // With no explicit local multi-disc context and a complete
+        // numerical release sequence, the declared total must match it.
+        if(track.total!=count) return true;
+    }
+    return false;
 }
 inline std::optional<LocalReleaseTrack> discogs_physical_identity(
     const MetadataDocument& original, std::int64_t duration_ms) {
@@ -66,8 +146,12 @@ inline std::optional<LocalReleaseTrack> discogs_physical_identity(
     // duration-and-mix-qualified association; it stays in original tags.
     if(duration_ms>0 && duration_ms<=36000000)
         local.recording.duration_ms=duration_ms;
-    local.track_number=discogs_physical_position(original,"TRACKNUMBER");
-    local.disc_number=discogs_physical_position(original,"DISCNUMBER");
+    const auto track=discogs_physical_position(original,"TRACKNUMBER");
+    const auto disc=discogs_physical_position(original,"DISCNUMBER");
+    if(track.status==DiscogsPhysicalPosition::Status::Invalid ||
+       disc.status==DiscogsPhysicalPosition::Status::Invalid) return std::nullopt;
+    local.track_number=track.number;
+    local.disc_number=disc.number;
     return local;
 }
 
@@ -169,12 +253,16 @@ inline std::vector<FieldReviewRow> review_discogs_physical_edition(
     const auto local=discogs_physical_identity(
         originals,physical_duration_ms);
     std::optional<TrackAssociation> chosen_association;
+    bool position_total_conflict=false;
     if(local) {
         const auto alignment=align_release({*local},edition);
         if(alignment.tracks.size()==1) {
             const auto& link=alignment.tracks.front();
             chosen_association=link;
-            if(!identifier_conflict &&
+            if(link.edition_track_index<edition.tracks.size())
+                position_total_conflict=discogs_position_totals_conflict(
+                    originals,edition,link.edition_track_index);
+            if(!identifier_conflict && !position_total_conflict &&
                link.decision==MatchDecision::Suggested &&
                link.conflicts.empty() &&
                discogs_edition_track_provenance_trusted(
@@ -214,6 +302,13 @@ inline std::vector<FieldReviewRow> review_discogs_physical_edition(
             diagnosis.reason="discogs_live_match_edition_identifier_conflict";
             diagnosis.candidate.values={
                 "Local barcode/catalog number contradicts this exact edition"};
+        } else if(discogs_physical_position_invalid(originals)) {
+            diagnosis.reason="discogs_live_match_local_position_invalid";
+            diagnosis.candidate.values={"Local TRACKNUMBER or DISCNUMBER is present but invalid or ambiguous"};
+        } else if(position_total_conflict && chosen_association &&
+                  chosen_association->edition_track_index==i) {
+            diagnosis.reason="discogs_live_match_position_total_conflict";
+            diagnosis.candidate.values={"Declared local position total contradicts the qualified edition"};
         } else if(!local) {
             diagnosis.reason="discogs_live_match_local_identity_ambiguous";
             diagnosis.candidate.values={"Unique physical TITLE and ARTIST are required"};

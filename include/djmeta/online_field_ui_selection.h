@@ -97,6 +97,7 @@ inline std::optional<std::size_t> independently_verified_discogs_track(
     const auto& match=alignment.tracks.front();
     if(match.decision!=MatchDecision::Suggested ||
        !match.conflicts.empty() ||
+       discogs_position_totals_conflict(original,edition,match.edition_track_index) ||
        !discogs_edition_track_provenance_trusted(
            edition,match.edition_track_index))
         return std::nullopt;

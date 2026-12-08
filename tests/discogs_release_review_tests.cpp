@@ -580,5 +580,65 @@ int main() {
     require(!disc_scope_large.eligible && disc_scope_large.rows.size()==1 &&
             disc_scope_large.rows.front().state==FieldReviewState::Blocked,
             "Discogs selection above 128 never silently attempts a whole-library scan");
+    // FB-SHARED-06A: actual single, batch and independent staging consumers.
+    const auto position_case=[&](std::vector<std::string> values,bool allowed) {
+        auto doc=physical;
+        doc.fields[2].values=std::move(values);
+        const auto preserved=doc;
+        const auto position_rows=review_discogs_physical_edition(doc,exact,242000);
+        require((field(position_rows,"Album / ALBUM")->state!=FieldReviewState::Blocked)==allowed &&
+            independently_verified_discogs_track(doc,exact,242000).has_value()==allowed &&
+            (!physical_discogs_stageable_evidence(exact,doc,242000,verified).empty())==allowed &&
+            doc==preserved,"position evidence gates fresh and old rendered staging");
+        const auto batch=review_discogs_physical_batch({
+            {0,doc,242000,true},{1,album_case_second,242000,true}},exact);
+        require(batch.complete==allowed && doc==preserved,
+            "position evidence gates exact physical batch without changing originals");
+    };
+    for(const auto* raw:{"1","01"," 01 / 02 ","1/2"})
+        position_case({raw},true);
+    for(const auto* raw:{"2/12","2/2"," 2 ","1/3","1/1","2/1","1/0",
+                        "1/2/3","1junk","0","-1","+1","257","1/257",
+                        "2147483648",""})
+        position_case({raw},false);
+    position_case({},false);
+    position_case({"1","2"},false);
+    auto absent_position=physical;
+    absent_position.fields.erase(absent_position.fields.begin()+2);
+    require(independently_verified_discogs_track(absent_position,exact,242000).has_value(),
+        "genuinely absent optional position remains neutral");
+    auto duplicate_position=physical;
+    duplicate_position.fields.push_back({"tracknumber",{"1"}});
+    const auto duplicate_rows=review_discogs_physical_edition(duplicate_position,exact,242000);
+    require(field(duplicate_rows,"Release Track 1 / MATCH")->reason==
+        "discogs_live_match_local_position_invalid" &&
+        physical_discogs_stageable_evidence(exact,duplicate_position,242000,verified).empty(),
+        "duplicate case-insensitive positions remain present-invalid");
+    auto numbered=exact;
+    numbered.tracks[0].disc_number=1;
+    numbered.tracks[1].disc_number=2;
+    numbered.tracks[1].track_number=1;
+    auto multi_disc=physical;
+    multi_disc.fields[2].values={"1/1"};
+    multi_disc.fields.push_back({"DISCNUMBER",{"1/2"}});
+    require(independently_verified_discogs_track(multi_disc,numbered,242000).has_value(),
+        "explicit disc-local total and exact disc/track may match");
+    multi_disc.fields[2].values={"1/2"};
+    require(independently_verified_discogs_track(multi_disc,numbered,242000).has_value(),
+        "whole release total also supported with explicit disc");
+    multi_disc.fields.back().values={"2/2"};
+    require(!independently_verified_discogs_track(multi_disc,numbered,242000),
+        "compound disc position cannot erase conflicting disc");
+    multi_disc.fields.back().values={"1/3"};
+    const auto wrong_total=review_discogs_physical_edition(multi_disc,numbered,242000);
+    require(field(wrong_total,"Release Track 1 / MATCH")->reason==
+        "discogs_live_match_position_total_conflict" &&
+        !independently_verified_discogs_track(multi_disc,numbered,242000),
+        "qualified disc total conflict is visible and blocks staging");
+    auto opaque=exact;
+    opaque.tracks[0].source_track_id="A1";
+    opaque.tracks[0].track_number=-1;
+    require(independently_verified_discogs_track(absent_position,opaque,242000).has_value(),
+        "provider opaque position stays unknown rather than invented");
     std::cout<<"Discogs read-only physical edition review PASS\n";
 }
