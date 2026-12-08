@@ -2937,6 +2937,17 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         swap(state->entries,fixture.entries);
                         swap(state->table,fixture.table);
                         swap(state->cue_inspections,fixture.cue_inspections);
+                        swap(state->next_cue_cursor,fixture.next_cue_cursor);
+                        swap(state->cue_return,fixture.cue_return);
+                        swap(state->online_field_snapshot,fixture.online_field_snapshot);
+                        swap(state->online_field_preview,fixture.online_field_preview);
+                        swap(state->online_included_fields,fixture.online_included_fields);
+                        swap(state->online_date_targets,fixture.online_date_targets);
+                        swap(state->online_edition_source,fixture.online_edition_source);
+                        swap(state->online_raw_route_valid,fixture.online_raw_route_valid);
+                        swap(state->online_raw_route_before,fixture.online_raw_route_before);
+                        swap(state->online_raw_route_after,fixture.online_raw_route_after);
+                        swap(state->online_raw_target_observation,fixture.online_raw_target_observation);
                         swap(state->location_queue,fixture.location_queue);
                         swap(state->view_order,fixture.view_order);
                         swap(state->track_view_order,fixture.track_view_order);
@@ -3007,6 +3018,65 @@ void run_studio_original_dialog_qa(HWND dialog) {
                             ListView_GetItemCount(state->list)==1 &&
                             state->cue_inspections.stage(1)==djmeta::CueQueueStage::Missing);
                         const auto pending_receipt=state->cue_inspections.export_tsv({1});
+                        // Actual File locations commands and real default-No
+                        // modal consent: expiry of the narrower CUE target
+                        // must not retire an otherwise valid online Include.
+                        state->selected_track_index=0;
+                        TabCtrl_SetCurSel(state->tabs,2);
+                        show_preview_page(dialog,*state,false,false);
+                        const std::vector<djmeta::online::FieldEvidence> navigation_evidence{
+                            {"X_ROUTE_ONLINE",{"Synthetic retained choice"},"discogs",
+                             "qa-cue-navigation",djmeta::online::EvidenceScope::Edition}};
+                        state->online_field_snapshot=djmeta::online::capture_online_field_review(
+                            copy_original_doc,navigation_evidence,true,true);
+                        state->online_edition_source=0;
+                        state->online_included_fields={0};
+                        state->online_field_preview=djmeta::online::stage_selected_online_fields(
+                            *state->online_field_snapshot,copy_original_doc,state->online_included_fields,{});
+                        const auto retained_capture=*state->online_field_snapshot;
+                        const auto retained_cursor=state->next_cue_cursor;
+                        const auto retained_epoch=state->cue_inspections.epoch;
+                        const auto nav_command=[&](int command) {
+                            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,BN_CLICKED),
+                                reinterpret_cast<LPARAM>(GetDlgItem(dialog,command)));
+                        };
+                        const auto retained=[&] {
+                            require(!state->stale && !g_cue_target_job &&
+                                TabCtrl_GetCurSel(state->tabs)==2 && state->selected_track_index==0 &&
+                                state->online_included_fields==std::vector<std::size_t>{0} &&
+                                state->online_field_snapshot &&
+                                djmeta::online::same_online_field_review_snapshot(
+                                    retained_capture,*state->online_field_snapshot) &&
+                                state->cue_inspections.epoch==retained_epoch &&
+                                state->cue_inspections.export_tsv({1})==pending_receipt);
+                        };
+                        modal_review(L"Switch online preview source?",IDNO,[] {},[&] {
+                            nav_command(IDC_BATCH_NEXT_CUE);
+                        });
+                        retained();
+                        modal_review(L"Switch online preview source?",IDYES,[&] {
+                            ++state->next_cue_cursor;
+                        },[&] {nav_command(IDC_BATCH_NEXT_CUE);});
+                        retained();
+                        require(state->next_cue_cursor==retained_cursor+1);
+                        state->next_cue_cursor=retained_cursor;
+                        state->cue_return=PreviewState::CueReturnIdentity{1,
+                            state->entries[1].observed_physical_key,state->entries[1].observed_source_guard};
+                        modal_review(L"Switch online preview source?",IDYES,[&] {
+                            state->cue_return.reset();
+                        },[&] {nav_command(IDC_BATCH_BACK_TO_CUE);});
+                        retained();
+                        require(!state->cue_return);
+                        state->online_included_fields.clear();
+                        state->online_field_snapshot.reset();
+                        state->online_field_preview.reset();
+                        state->online_edition_source=(std::numeric_limits<std::size_t>::max)();
+                        state->selected_track_index=1;
+                        state->updating_track_selection=true;
+                        restore_native_view_selection(state->metadata_track_list,state->track_view_order,{1},1);
+                        state->updating_track_selection=false;
+                        TabCtrl_SetCurSel(state->tabs,0);
+                        show_preview_page(dialog,*state,true,true);
                         const auto inspect=[&] {
                             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_INSPECT_CUE,BN_CLICKED),
                                 reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE)));
