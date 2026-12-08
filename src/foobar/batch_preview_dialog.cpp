@@ -835,6 +835,16 @@ NativeUnifiedPreviewDecision marked_precision_cue_decision(const PreviewState& s
 bool marked_precision_cue_ready(const PreviewState& state) {
     return marked_precision_cue_decision(state).preview_allowed;
 }
+
+// Publish only after a complete native selection projection, never during
+// its intermediate owner-data notifications. Dispatch still checks afresh.
+NativeUnifiedPreviewDecision publish_marked_precision_cue_gate(PreviewState& state) {
+    const auto gate=marked_precision_cue_decision(state);
+    if(state.dialog)
+        EnableWindow(GetDlgItem(state.dialog,IDC_METADATA_GENERATE_CUE),
+            gate.preview_allowed ? TRUE : FALSE);
+    return gate;
+}
 // Resolve a single highlighted physical File locations row against current
 // CUE FILE receipts. Sorted/filtered ListView positions are never source IDs.
 // This is display/navigation only and never authorizes an operation.
@@ -3246,9 +3256,7 @@ void update_metadata_table(PreviewState& state) {
               state.entries[state.selected_track_index].handle->get_subsong_index() != 0));
         EnableWindow(GetDlgItem(state.dialog, IDC_METADATA_INSPECT_CUE),
                      native_workspace_action_ready(state.stale,cue_readable)?TRUE:FALSE);
-        const auto precision_gate=marked_precision_cue_decision(state);
-        EnableWindow(GetDlgItem(state.dialog, IDC_METADATA_GENERATE_CUE),
-            precision_gate.preview_allowed ? TRUE : FALSE);
+        const auto precision_gate=publish_marked_precision_cue_gate(state);
         const bool pending_online=state.discogs_request ||
             state.musicbrainz_request || state.beatport_public_request;
         EnableWindow(GetDlgItem(state.dialog, IDC_METADATA_MB_SEARCH),
@@ -3545,9 +3553,7 @@ void update_master_table(PreviewState& state) {
     state.updating_track_selection = false;
     // A filter rebuild may erase every explicit mark without emitting an
     // LVN_ITEMCHANGED. Recompute CUE eligibility from the rebuilt native grid.
-    if (state.dialog)
-        EnableWindow(GetDlgItem(state.dialog,IDC_METADATA_GENERATE_CUE),
-            marked_precision_cue_ready(state) ? TRUE : FALSE);
+    publish_marked_precision_cue_gate(state);
     InvalidateRect(state.metadata_track_list, nullptr, FALSE);
 }
 
@@ -10414,9 +10420,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             // changes must also refresh it, without a second full audit or
             // repeated audits during programmatic owner-data selection restore.
             if(!track && !state->updating_track_selection) {
-                const auto gate=marked_precision_cue_decision(*state);
-                EnableWindow(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE),
-                    gate.preview_allowed ? TRUE : FALSE);
+                const auto gate=publish_marked_precision_cue_gate(*state);
                 if(state->show_candidate && !state->stale && !state->cue_target_job &&
                    !state->discogs_request && !state->musicbrainz_request &&
                    !state->beatport_public_request) {
@@ -12759,6 +12763,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                                   LVIS_SELECTED|LVIS_FOCUSED,
                                   LVIS_SELECTED|LVIS_FOCUSED);
             state->updating_track_selection=false;
+            publish_marked_precision_cue_gate(*state);
             ListView_EnsureVisible(state->metadata_track_list,row,FALSE);
             if(!IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE)))
                 throw std::runtime_error("Related CUE is not inspectable.");
@@ -13104,6 +13109,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                                   LVIS_SELECTED|LVIS_FOCUSED,
                                   LVIS_SELECTED|LVIS_FOCUSED);
             state->updating_track_selection=false;
+            publish_marked_precision_cue_gate(*state);
             ListView_EnsureVisible(state->metadata_track_list,row,FALSE);
             SendMessageW(dialog,WM_COMMAND,
                 MAKEWPARAM(IDC_METADATA_INSPECT_CUE,BN_CLICKED),
@@ -13153,6 +13159,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                                   LVIS_SELECTED|LVIS_FOCUSED,
                                   LVIS_SELECTED|LVIS_FOCUSED);
             state->updating_track_selection=false;
+            publish_marked_precision_cue_gate(*state);
             ListView_EnsureVisible(state->metadata_track_list,row,FALSE);
             if(!IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE)))
                 throw std::runtime_error("CUE source is no longer inspectable. Refresh.");

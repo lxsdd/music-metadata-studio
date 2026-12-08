@@ -346,10 +346,12 @@ void run_studio_original_dialog_qa(HWND dialog) {
         restore_native_view_selection(state->metadata_track_list,original_order,
             original_selected,state->selected_track_index);
         state->updating_track_selection=original_updating;
+        publish_marked_precision_cue_gate(*state);
     };
     try {
         // Synthetic captured records only. SDK handles are identities; no
-        // files are created/read, no Generate handler or writer is invoked.
+        // files are created/read, and no writer is invoked. A later negative
+        // Generate dispatch must reject the joint plan before physical I/O.
         state->updating_track_selection=true;
         state->show_candidate=true;
         state->entries.resize(12);
@@ -369,27 +371,30 @@ void run_studio_original_dialog_qa(HWND dialog) {
         state->review_decisions.assign(12,original_decisions.front());
         state->table=djmeta::describe_batch_preview(current_batch_route_inputs(*state));
         const auto project=[&](std::vector<std::size_t> order,
-                               std::vector<std::size_t> selected) {
+                               std::vector<std::size_t> selected,
+                               bool notify=true) {
+            // Suppress all interim owner-data notifications, including
+            // SetItemCountEx. The fixture's outer setup flag is not a user
+            // event: explicitly leave rebuilding for the final notification.
+            const bool was_updating=state->updating_track_selection;
+            state->updating_track_selection=true;
             state->track_view_order=std::move(order);
             ListView_SetItemCountEx(state->metadata_track_list,
                 static_cast<int>(state->track_view_order.size()),LVSICF_NOSCROLL);
-            // Synthetic source identities are not a live foobar snapshot.
-            // Suppress selection-triggered revalidation while constructing the
-            // owner-data projection; real user notifications remain exercised
-            // below, after the projection has reached a consistent state.
-            const bool was_updating=state->updating_track_selection;
-            state->updating_track_selection=true;
             restore_native_view_selection(state->metadata_track_list,
                 state->track_view_order,selected,state->selected_track_index);
+            state->updating_track_selection=false;
+            if(notify) {
+                // A mark-only event does not retarget a synthetic source or
+                // probe a file. It must publish the real completed gate.
+                NMLISTVIEW changed{};
+                changed.hdr.hwndFrom=state->metadata_track_list;
+                changed.hdr.idFrom=IDC_METADATA_TRACK_LIST;
+                changed.hdr.code=LVN_ITEMCHANGED;
+                SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_TRACK_LIST,
+                    reinterpret_cast<LPARAM>(&changed));
+            }
             state->updating_track_selection=was_updating;
-            // Exercise the original notification handler even when a projection
-            // has the same row count and Windows emits no item change event.
-            NMLISTVIEW changed{};
-            changed.hdr.hwndFrom=state->metadata_track_list;
-            changed.hdr.idFrom=IDC_METADATA_TRACK_LIST;
-            changed.hdr.code=LVN_ITEMCHANGED;
-            SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_TRACK_LIST,
-                reinterpret_cast<LPARAM>(&changed));
         };
         const auto accepted=[&](std::vector<std::size_t> expected) {
             // A failed host gate must identify the scenario and exact state,
@@ -417,6 +422,14 @@ void run_studio_original_dialog_qa(HWND dialog) {
         // More than eight captured records, exactly two marked. The returned
         // identities follow the visible projection, never the entire batch.
         project({0,1,2,3,4,5,6,7,8,9,10,11},{2,10}); accepted({2,10});
+        // Programmatic remaps have no committed user event. Explicitly
+        // publish once after the final projection, as CUE navigation does.
+        project({2,10},{},false);
+        require(!publish_marked_precision_cue_gate(*state).preview_allowed &&
+            !IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE)));
+        project({2,10},{2,10},false);
+        require(publish_marked_precision_cue_gate(*state).preview_allowed);
+        accepted({2,10});
         project({11,10,9,8,7,6,5,4,3,2,1,0},{2,10}); accepted({10,2});
         project({10,7,2},{2,10}); accepted({10,2});
         project({7,2},{2,10}); accepted({2}); // hidden identity 10 excluded

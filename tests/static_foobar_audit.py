@@ -248,6 +248,8 @@ for marker in ("state.online_included_fields.clear();", "state.online_date_targe
 assert refresh_source.index("update_master_table(state);") < refresh_source.index("state.refreshing=false;") < refresh_source.index("else show_preview_page(")
 precision_entry_display=batch_rules_guard.split("NativeUnifiedPreviewDecision marked_precision_cue_decision(",1)[1].split("bool marked_precision_cue_ready(",1)[0]
 assert precision_entry_display.index("marked_precision_cue_sources(state)") < precision_entry_display.index("current_unified_preview_decision(state,sources.size())")
+assert batch_rules_guard.count("state->updating_track_selection=false;\n            publish_marked_precision_cue_gate(*state);\n            ListView_EnsureVisible(state->metadata_track_list,row,FALSE);")==3, "All CUE navigation remaps must publish final Precision admission"
+assert "if(!track && !state->updating_track_selection) {\n                const auto gate=publish_marked_precision_cue_gate(*state);" in batch_rules_guard
 precision_entry_dispatch=batch_rules_guard.split("if (id == IDC_METADATA_GENERATE_CUE && HIWORD(wp) == BN_CLICKED)",1)[1].split("if (id == IDC_BATCH_REFRESH",1)[0]
 assert precision_entry_dispatch.count("probe_host_file_readonly(entry.input.source_path)")==1
 assert precision_entry_dispatch.index("current_unified_preview_decision(*live,source_ids.size())") < precision_entry_dispatch.index("probe_host_file_readonly(entry.input.source_path)")
