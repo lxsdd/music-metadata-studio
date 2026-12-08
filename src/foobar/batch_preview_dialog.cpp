@@ -5577,6 +5577,11 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
         state,state.entries.size());
     if(!initial_decision.preview_allowed)
         throw std::invalid_argument("Unified review/file/CUE decision blocks preview: "+to_utf8(initial_decision.reason));
+    const NativeWorkflowAuditFence preparation(state);
+    const auto require_route_current=[&] {
+        if(!preparation.current()) throw std::runtime_error("File routing changed during preparation. Retry.");
+    };
+    require_route_current();
     verify_rules_snapshot(state.captured_rules);
     const auto choice=read_choice(dialog);
     const auto action=read_file_action(dialog);
@@ -5591,6 +5596,7 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
     };
     const auto selected=native_route_preview_source_ids(
         scope,state.entries.size(),state.view_order,selected_rows());
+    require_route_current();
     const auto selection_decision=current_unified_preview_decision(
         state,selected.size());
     if(!selection_decision.preview_allowed)
@@ -5598,6 +5604,7 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
     revalidate_workspace(state,true);
     if(state.retired) return;
     if(state.stale) throw std::runtime_error("Source changed; refresh preview.");
+    require_route_current();
     const auto scoped_online_source=[&] {
         return state.online_field_snapshot.has_value() && !state.online_included_fields.empty() &&
             std::find(selected.begin(),selected.end(),state.online_edition_source)!=selected.end();
@@ -5626,8 +5633,9 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
     std::optional<std::pair<std::string,std::string>> refreshed_joint_route;
     TitleformatBatchEvaluator formatter;
     for(auto index:selected) {
-        const auto& old=state.entries.at(index);
+        const auto old=state.entries.at(index);
         verify_snapshot(old);
+        require_route_current();
         PreviewEntry next=old;
         next.file_action=action;
         next.file_action_explicitly_staged=true;
@@ -5637,6 +5645,7 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
         next.input.raw_relative_path.clear();
         if(next.input.physical_source_qualified) {
             const auto current=next.handle->get_info_ref();
+            require_route_current();
             // The in-memory local-only staged document deliberately omits
             // separately accepted online edition fields. File locations
             // must use their JOINT, independently verified postimage for
@@ -5648,6 +5657,7 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
                    state.online_included_fields.size())) {
                 const auto original=metadata_from_file_info(current->info());
                 const auto latest=probe_host_file_readonly(next.input.source_path);
+                require_route_current();
                 if(latest.state!=HostFileState::ExistingFile ||
                    latest.host_physical_key!=next.observed_physical_key ||
                    latest.source_guard!=next.observed_source_guard)
@@ -5678,6 +5688,7 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
             next.input.raw_relative_path=formatter.evaluate(
                 next.handle->get_location(),current->info(),next.staged,
                 choice.titleformat_expression);
+            require_route_current();
             if(index==state.online_edition_source &&
                online_source_scoped) {
                 const auto original=metadata_from_file_info(current->info());
@@ -5693,6 +5704,7 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
                     refreshed_joint_route=std::make_pair(before,after);
             }
         }
+        require_route_current();
         // An explicitly rebuilt online overlay can change while the local
         // row remains identical (e.g. after editing the search context).
         const bool overlay_changed=index==online_source && online_source_scoped &&
@@ -5713,6 +5725,7 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
         candidate.emplace(index,std::move(next));
     }
     verify_rules_snapshot(state.captured_rules);
+    require_route_current();
     if(candidate.empty()) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,
             L"Identical route preview. No history, undo or file writes.");
@@ -5752,6 +5765,9 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
        GetWindowLongPtrW(dialog,GWLP_USERDATA)!=
            reinterpret_cast<LONG_PTR>(&state) ||
        TabCtrl_GetCurSel(state.tabs)!=2) return;
+    // Preserve the scoped modal checks below: an unrelated online query
+    // revision alone does not supersede a purely local route.
+    const NativeWorkflowAuditFence confirmation(state);
     revalidate_workspace(state,true);
     if(state.retired) return;
     const auto confirmed_decision=current_unified_preview_decision(state,selected.size());
@@ -5782,9 +5798,12 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
         if(state.entries.at(index).staged!=next.staged)
             throw std::runtime_error("Staged metadata changed during route confirmation. Retry.");
     verify_rules_snapshot(state.captured_rules);
+    if(!confirmation.current() || state.workflow_revision!=preparation.revision)
+        throw std::runtime_error("File routing changed during route confirmation. Retry.");
     const auto changed=candidate.size();
     const auto single=changed==1 ? candidate.begin()->first
         : static_cast<std::size_t>(-1);
+    ++state.workflow_revision;
     for(auto& [index,next]:candidate) {
         using std::swap;
         swap(state.entries[index],next);
@@ -5807,9 +5826,10 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
             ? std::move(refreshed_joint_route->second):std::string{};
     }
     state.online_raw_target_observation.reset();
+    update_table(state); // collision scan always covers the entire batch
+    if(state.retired) return;
     EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),
                  state.last_preview_undo ? TRUE : FALSE);
-    update_table(state); // collision scan always covers the entire batch
     record_preview_history(state,PreviewHistoryKind::Route,
         changed,changed,scope==NativeRoutePreviewScope::Visible ? 3u :
         scope==NativeRoutePreviewScope::All ? 2u : 1u,single);
