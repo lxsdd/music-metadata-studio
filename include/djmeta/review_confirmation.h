@@ -52,8 +52,7 @@ inline bool review_decision_preimage_matches(const ReviewDecisionPreimage& preim
         if((i && targets[i-1]>=targets[i]) || source>=decisions.size() ||
            proposal>=decisions[source].size()) return false;
         const auto& current=decisions[source][proposal];
-        if(preimage.decisions[i].action!=current.action ||
-           preimage.decisions[i].manual_value!=current.manual_value) return false;
+        if(preimage.decisions[i]!=current) return false;
     }
     return true;
 }
