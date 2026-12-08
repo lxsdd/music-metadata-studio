@@ -436,6 +436,13 @@ for token in (
 ):
     if token not in native_scope_start:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: per-command source guard missing: " + token)
+# The reentrant refusal must precede worker cancellation, modal consent and
+# the selected/full source check that otherwise returns early while busy.
+reentrant_scope = batch_table_dialog.split("if (message != WM_COMMAND) return FALSE;",1)[1]
+assert reentrant_scope.index("if(state->checking_snapshot &&") < reentrant_scope.index("if(cue_inspection_navigation && g_cue_target_job)")
+assert reentrant_scope.index("SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);") < reentrant_scope.index("revalidate_workspace(*state,")
+assert batch_table_dialog.count("if(state.checking_snapshot) return {false,kSourceValidationPending};")==2
+assert "!state.checking_snapshot &&\n        native_route_preview_snapshot_ready" in batch_table_dialog
 native_scope_header = (foobar / "native_preview_controls.h").read_text(encoding="utf-8")
 for token in ("NativeWorkspaceCheckScope::FullBatch",
               "NativeWorkspaceCheckScope::SelectedSource",
