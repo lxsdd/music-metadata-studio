@@ -39,7 +39,10 @@ std::uint64_t file_number(DWORD high, DWORD low) {
 
 } // namespace
 
-HostFileObservation probe_host_file_readonly(const std::string& path) {
+HostFileObservation probe_host_file_readonly(const std::string& path,
+    abort_callback* cancel) {
+    abort_callback& aborter=cancel?*cancel:fb2k::noAbort;
+    aborter.check();
     HostFileObservation out;
     try {
         if (path.empty() || path.find('\0') != std::string::npos) {
@@ -51,16 +54,24 @@ HostFileObservation probe_host_file_readonly(const std::string& path) {
         // stripping, ASCII-only case folding and path heuristics are unsafe.
         pfc::string8 canonical, native;
         filesystem::g_get_canonical_path(path.c_str(), canonical);
+        aborter.check();
         out.canonical_path = canonical.get_ptr();
-        if (out.canonical_path.empty() ||
-            !filesystem::g_get_native_path(canonical.get_ptr(), native, fb2k::noAbort)) {
+        const bool mapped=!out.canonical_path.empty() &&
+            filesystem::g_get_native_path(canonical.get_ptr(),native,aborter);
+        // The SDK native-path helper may catch an exception and fall back.
+        // Never translate cancellation into an unsupported path result.
+        aborter.check();
+        if (!mapped) {
             out.detail = "foobar cannot resolve a native physical file path.";
             return out;
         }
         const std::wstring native_path = utf8_to_native(native.get_ptr());
+        aborter.check();
         const DWORD attrs = GetFileAttributesW(native_path.c_str());
+        const DWORD attr_error=attrs==INVALID_FILE_ATTRIBUTES?GetLastError():ERROR_SUCCESS;
+        aborter.check();
         if (attrs == INVALID_FILE_ATTRIBUTES) {
-            const DWORD error = GetLastError();
+            const DWORD error = attr_error;
             if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
                 out.state = HostFileState::Missing;
                 out.detail = "Physical destination/source is absent.";
@@ -77,12 +88,14 @@ HostFileObservation probe_host_file_readonly(const std::string& path) {
         // Minimal read-attributes-only access; no write access or content
         // streaming, no Create/Move/Replace/Delete. FILE_SHARE_DELETE avoids
         // blocking normal foobar operations while the brief probe executes.
+        aborter.check();
         const HANDLE file_handle = CreateFileW(native_path.c_str(),
             FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             nullptr, OPEN_EXISTING,
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (file_handle == INVALID_HANDLE_VALUE) {
+            aborter.check();
             out.detail = "Cannot open physical file for read-only attributes.";
             return out;
         }
@@ -90,6 +103,7 @@ HostFileObservation probe_host_file_readonly(const std::string& path) {
         const BOOL have_native_info =
             GetFileInformationByHandle(file_handle, &native_info);
         CloseHandle(file_handle);
+        aborter.check();
         if (!have_native_info) {
             out.detail = "Host cannot provide a physical file ID.";
             return out;
@@ -117,7 +131,8 @@ HostFileObservation probe_host_file_readonly(const std::string& path) {
         constexpr std::uint32_t requested = stats2_size |
             stats2_timestamp | stats2_fileOrFolder | stats2_readOnly;
         const t_filestats2 stats =
-            filesystem::g_get_stats2(canonical.get_ptr(), requested, fb2k::noAbort);
+            filesystem::g_get_stats2(canonical.get_ptr(),requested,aborter);
+        aborter.check();
         if (!stats.haveSize() || !stats.haveTimestamp() ||
             !stats.attrib_valid(t_filestats2::attr_folder) ||
             stats.is_folder() ||
@@ -138,11 +153,16 @@ HostFileObservation probe_host_file_readonly(const std::string& path) {
             std::to_string(native_info.dwFileAttributes);
         out.state = HostFileState::ExistingFile;
         out.detail = "Physical identity and source attributes inspected (read-only).";
+    } catch (const foobar2000_io::exception_aborted&) {
+        throw;
     } catch (const std::exception&) {
+        aborter.check();
         out.detail = "foobar filesystem identity/statistics probe failed.";
     } catch (...) {
+        aborter.check();
         out.detail = "Unsupported foobar filesystem probe failure.";
     }
+    aborter.check();
     return out;
 }
 
@@ -152,7 +172,9 @@ HostFileObservation probe_host_file_readonly(const std::string& path) {
 // Explicitly no SDK File Operations sanitization, path creation or writes.
 HostDestinationParentChain probe_raw_destination_parent_chain_readonly(
     const std::string& literal_candidate,
-    const std::string& selected_destination_root) {
+    const std::string& selected_destination_root,abort_callback* cancel) {
+    abort_callback& aborter=cancel?*cancel:fb2k::noAbort;
+    aborter.check();
     HostDestinationParentChain out;
     try {
         if(literal_candidate.empty() ||
@@ -162,17 +184,21 @@ HostDestinationParentChain probe_raw_destination_parent_chain_readonly(
             throw std::invalid_argument("Empty or NUL raw target/root");
         pfc::string8 canonical,native;
         filesystem::g_get_canonical_path(literal_candidate.c_str(),canonical);
-        if(canonical.is_empty() ||
-           !filesystem::g_get_native_path(
-               canonical.get_ptr(),native,fb2k::noAbort))
+        aborter.check();
+        const bool mapped=!canonical.is_empty() &&
+            filesystem::g_get_native_path(canonical.get_ptr(),native,aborter);
+        aborter.check();
+        if(!mapped)
             throw std::invalid_argument("Unsupported native destination");
         out.native_target=utf8_to_native(native.get_ptr());
         pfc::string8 root_canonical,root_native;
         filesystem::g_get_canonical_path(
             selected_destination_root.c_str(),root_canonical);
-        if(root_canonical.is_empty() ||
-           !filesystem::g_get_native_path(
-               root_canonical.get_ptr(),root_native,fb2k::noAbort))
+        aborter.check();
+        const bool root_mapped=!root_canonical.is_empty() &&
+            filesystem::g_get_native_path(root_canonical.get_ptr(),root_native,aborter);
+        aborter.check();
+        if(!root_mapped)
             throw std::invalid_argument("Host cannot resolve destination root");
         const std::filesystem::path target(
             std::filesystem::path(out.native_target).lexically_normal());
@@ -197,6 +223,7 @@ HostDestinationParentChain probe_raw_destination_parent_chain_readonly(
         bool reached_top=false;
         bool found_selected_root=false;
         for(std::size_t depth=0;depth<64;++depth) {
+            aborter.check();
             if(parent.empty()) break;
             chain.push_back(parent);
             if(CompareStringOrdinal(parent.c_str(),-1,
@@ -221,6 +248,7 @@ HostDestinationParentChain probe_raw_destination_parent_chain_readonly(
         bool have_existing_ancestor=false;
         bool missing_ancestor=false;
         for(auto it=chain.rbegin();it!=chain.rend();++it) {
+            aborter.check();
             HostDestinationAncestor part;
             part.native_path=it->native();
             // Use Windows native filename semantics for spelling/case of
@@ -230,8 +258,10 @@ HostDestinationParentChain probe_raw_destination_parent_chain_readonly(
                                      out.native_destination_root.c_str(),-1,
                                      TRUE)==CSTR_EQUAL;
             const DWORD attrs=GetFileAttributesW(part.native_path.c_str());
+            const DWORD attr_error=attrs==INVALID_FILE_ATTRIBUTES?GetLastError():ERROR_SUCCESS;
+            aborter.check();
             if(attrs==INVALID_FILE_ATTRIBUTES) {
-                const DWORD error=GetLastError();
+                const DWORD error=attr_error;
                 if(error!=ERROR_FILE_NOT_FOUND &&
                    error!=ERROR_PATH_NOT_FOUND) {
                     out.rejection="RAW_PARENT_ATTRIBUTES_UNAVAILABLE";
@@ -250,6 +280,7 @@ HostDestinationParentChain probe_raw_destination_parent_chain_readonly(
                     out.rejection="RAW_PARENT_NOT_DIRECTORY_OR_REPARSE";
                     return out;
                 }
+                aborter.check();
                 const HANDLE handle=CreateFileW(part.native_path.c_str(),
                     FILE_READ_ATTRIBUTES,
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -257,12 +288,14 @@ HostDestinationParentChain probe_raw_destination_parent_chain_readonly(
                     FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
                     nullptr);
                 if(handle==INVALID_HANDLE_VALUE) {
+                    aborter.check();
                     out.rejection="RAW_PARENT_DIRECTORY_HANDLE_UNAVAILABLE";
                     return out;
                 }
                 BY_HANDLE_FILE_INFORMATION info{};
                 const BOOL valid=GetFileInformationByHandle(handle,&info);
                 CloseHandle(handle);
+                aborter.check();
                 if(!valid ||
                    !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
                    (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
@@ -310,11 +343,16 @@ HostDestinationParentChain probe_raw_destination_parent_chain_readonly(
             out.rejection=found_selected_root
                 ? "RAW_PARENT_NO_OBSERVED_DIRECTORY"
                 : "RAW_SELECTED_ROOT_NOT_ANCESTOR_OF_TARGET";
+    } catch(const foobar2000_io::exception_aborted&) {
+        throw;
     } catch(const std::exception&) {
+        aborter.check();
         out.rejection="RAW_PARENT_NATIVE_RESOLUTION_UNQUALIFIED";
     } catch(...) {
+        aborter.check();
         out.rejection="RAW_PARENT_UNSUPPORTED_HOST_FAILURE";
     }
+    aborter.check();
     return out;
 }
 

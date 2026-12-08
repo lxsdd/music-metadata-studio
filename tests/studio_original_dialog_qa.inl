@@ -2478,6 +2478,100 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 {std::ifstream in(sdk_classic_target,std::ios::binary);
                  require(std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>())==target_marker);}
                 require(std::filesystem::last_write_time(sdk_classic_target)==sdk_classic_time);
+                // Qualify the exact SDK modeless worker on the real host,
+                // using owned data from the same disposable CUE fixture.
+                auto qa_target_job=std::make_shared<ExternalCueTargetJob>();
+                qa_target_job->work=prepare_external_cue_target_work(cue_model,
+                    cue_model.entries[1],inv,{},raw.raw_text);
+                auto qa_target_done=std::make_shared<std::atomic_bool>(false);
+                auto qa_target_background=std::make_shared<std::atomic_bool>(false);
+                auto qa_target_callback=threaded_process_callback_lambda::create({},
+                    [qa_target_job,qa_target_background](threaded_process_status&,abort_callback& aborter) {
+                        qa_target_background->store(!core_api::is_main_thread(),std::memory_order_release);
+                        run_external_cue_target_job(*qa_target_job,aborter);
+                    },
+                    [qa_target_done](threaded_process_callback::ctx_t,bool aborted) {
+                        if(!aborted) qa_target_done->store(true,std::memory_order_release);
+                    });
+                (void)threaded_process::g_run_modeless(qa_target_callback,
+                    threaded_process::flag_silent,core_api::get_main_window(),"Studio original CUE worker QA");
+                const auto qa_target_deadline=GetTickCount64()+10000;
+                while(!qa_target_done->load(std::memory_order_acquire) &&
+                      GetTickCount64()<qa_target_deadline) {
+                    MSG qa_target_message{};
+                    if(PeekMessageW(&qa_target_message,nullptr,0,0,PM_REMOVE)) {
+                        if(qa_target_message.message==WM_QUIT) {
+                            PostQuitMessage(static_cast<int>(qa_target_message.wParam));
+                            break;
+                        }
+                        TranslateMessage(&qa_target_message);
+                        DispatchMessageW(&qa_target_message);
+                    } else Sleep(1);
+                }
+                if(!qa_target_done->load(std::memory_order_acquire))
+                    qa_target_job->cancel->request_stop();
+                require(qa_target_done->load(std::memory_order_acquire) &&
+                    qa_target_background->load(std::memory_order_acquire) &&
+                    qa_target_job->ready.load(std::memory_order_acquire) &&
+                    qa_target_job->result.has_value() && qa_target_job->error.empty());
+                require(qa_target_job->result->sdk_policies[0].target_code=="CUE_RAW_TARGET_EXISTS" &&
+                    qa_target_job->result->sdk_policies[1].target_code=="CUE_RAW_TARGET_ALL_MISSING_STABLE");
+                // The actual original HWND must ignore a completion from
+                // a retired workspace generation, even with a valid result.
+                require(!g_cue_target_job && !state->cue_target_job);
+                const auto qa_live_candidate_count=state->candidate_rows.size();
+                const auto qa_live_queue=state->cue_inspections.export_tsv(captured_cue_carriers(*state));
+                g_cue_target_job=qa_target_job->cancel;
+                consume_external_cue_target_job(dialog,state->workspace_generation+1,
+                    state->online_context_version.current(),qa_target_job,false);
+                require(!g_cue_target_job && !state->cue_target_job &&
+                    state->candidate_rows.size()==qa_live_candidate_count &&
+                    state->cue_inspections.export_tsv(captured_cue_carriers(*state))==qa_live_queue);
+                require(external_cue_target_work_current(cue_model,qa_target_job->work));
+                const auto qa_target_rows=finish_external_cue_target_work(
+                    cue_model,qa_target_job->work,*qa_target_job->result);
+                require(std::any_of(qa_target_rows.begin(),qa_target_rows.end(),[](const auto& row) {
+                    return row.candidate.source_id=="cue-sdk-modern-summary" &&
+                        row.candidate.values.front().find("CUE_RAW_TARGET_ALL_MISSING_STABLE")!=std::string::npos;
+                }));
+                // A captured worker must not be accepted after a route
+                // change followed by Undo/restoration of the same text.
+                auto qa_expired_work=prepare_external_cue_target_work(cue_model,
+                    cue_model.entries[1],inv,{},raw.raw_text);
+                const auto qa_prior_route=cue_model.entries[0].input.raw_relative_path;
+                cue_model.entries[0].input.raw_relative_path="Album/Other.wav";
+                cue_model.cue_inspections.observe(current_cue_plan_rows(
+                    cue_model,current_batch_route_inputs(cue_model)));
+                cue_model.entries[0].input.raw_relative_path=qa_prior_route;
+                cue_model.cue_inspections.observe(current_cue_plan_rows(
+                    cue_model,current_batch_route_inputs(cue_model)));
+                require(!external_cue_target_work_current(cue_model,qa_expired_work));
+                const auto qa_receipt_before=cue_model.cue_inspections.export_tsv({1});
+                bool qa_expired_refused=false;
+                try { (void)finish_external_cue_target_work(cue_model,qa_expired_work,*qa_target_job->result); }
+                catch(const std::runtime_error&) { qa_expired_refused=true; }
+                require(qa_expired_refused && cue_model.cue_inspections.export_tsv({1})==qa_receipt_before);
+                // A cancelled SDK probe is exceptional, not a stable
+                // Missing/Unqualified result that could enter a receipt.
+                abort_callback_impl qa_aborted_probe;
+                qa_aborted_probe.abort();
+                bool qa_file_abort=false,qa_parent_abort=false;
+                const auto qa_target_path=to_utf8(sdk_classic_target.native());
+                try { (void)probe_host_file_readonly(qa_target_path,&qa_aborted_probe); }
+                catch(const foobar2000_io::exception_aborted&) { qa_file_abort=true; }
+                try { (void)probe_raw_destination_parent_chain_readonly(
+                    qa_target_path,destination_root,&qa_aborted_probe); }
+                catch(const foobar2000_io::exception_aborted&) { qa_parent_abort=true; }
+                require(qa_file_abort && qa_parent_abort &&
+                    std::filesystem::last_write_time(sdk_classic_target)==sdk_classic_time);
+                ExternalCueTargetJob qa_cancelled_target_job;
+                qa_cancelled_target_job.work=prepare_external_cue_target_work(cue_model,
+                    cue_model.entries[1],inv,{},raw.raw_text);
+                require(qa_cancelled_target_job.cancel->request_stop());
+                run_external_cue_target_job(qa_cancelled_target_job,fb2k::noAbort);
+                require(qa_cancelled_target_job.ready.load(std::memory_order_acquire) &&
+                    !qa_cancelled_target_job.result.has_value() &&
+                    cue_model.cue_inspections.export_tsv({1})==qa_receipt_before);
                 // Exercise the same shared two-pass object used by the
                 // real field producer. RAW/SDK and direct/FILE aliases of
                 // an exact spelling share an observation; different names
@@ -2495,6 +2589,50 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     modern_missing.qualified() && modern_missing.file.state==HostFileState::Missing &&
                     stable_pass.distinct_count()==2 && stable_pass.rechecked_count()==0);
                 require(stable_pass.finish() && stable_pass.rechecked_count()==2);
+                // The exact production target context is a value snapshot,
+                // independent of subsequent edits to the live carrier.
+                const auto detached_graph=capture_cue_destination_graph_context(
+                    cue_model,cue_model.entries[1]);
+                require(detached_graph.batch_size==cue_model.entries.size() &&
+                    detached_graph.root==destination_root &&
+                    detached_graph.source_keys.count(cue_model.entries[0].observed_physical_key)==1);
+                const auto prior_graph_name=cue_model.entries[1].input.raw_relative_path;
+                cue_model.entries[1].input.raw_relative_path="Other.cue";
+                require(detached_graph.raw_name==prior_graph_name &&
+                    detached_graph!=capture_cue_destination_graph_context(cue_model,cue_model.entries[1]));
+                cue_model.entries[1].input.raw_relative_path=prior_graph_name;
+                require(detached_graph==capture_cue_destination_graph_context(cue_model,cue_model.entries[1]));
+                // Cancellation must refuse first I/O and prevent publication
+                // of a previously observed but unfinished graph.
+                std::stop_source pre_cancelled_graph;
+                LiteralDestinationPass pre_cancelled_pass(pre_cancelled_graph.get_token());
+                require(pre_cancelled_graph.request_stop());
+                bool pre_cancel_refused=false;
+                try { (void)pre_cancelled_pass.observe(classic_native,destination_root); }
+                catch(const std::runtime_error&) { pre_cancel_refused=true; }
+                require(pre_cancel_refused && pre_cancelled_pass.distinct_count()==0);
+                std::stop_source between_pass_cancel;
+                LiteralDestinationPass cancelled_pass(between_pass_cancel.get_token());
+                require(cancelled_pass.observe(classic_native,destination_root).qualified());
+                require(between_pass_cancel.request_stop());
+                bool finish_cancel_refused=false,evidence_cancel_refused=false;
+                try { (void)cancelled_pass.finish(); }
+                catch(const std::runtime_error&) { finish_cancel_refused=true; }
+                try { (void)cancelled_pass.evidence({classic_native,destination_root}); }
+                catch(const std::runtime_error&) { evidence_cancel_refused=true; }
+                require(finish_cancel_refused && evidence_cancel_refused &&
+                    cancelled_pass.rechecked_count()==0);
+                // Even a finished pass cannot be consumed after cancellation.
+                std::stop_source publication_cancel;
+                LiteralDestinationPass publication_pass(publication_cancel.get_token());
+                require(publication_pass.observe(classic_native,destination_root).qualified() &&
+                    publication_pass.finish());
+                require(publication_cancel.request_stop());
+                bool publication_refused=false;
+                try { (void)publication_pass.evidence({classic_native,destination_root}); }
+                catch(const std::runtime_error&) { publication_refused=true; }
+                require(publication_refused && publication_pass.rechecked_count()==1);
+                require(std::filesystem::last_write_time(sdk_classic_target)==sdk_classic_time);
                 // Mutate only the disposable target after both policies'
                 // first pass; a shared second pass must refuse the graph.
                 LiteralDestinationPass changed_pass;

@@ -4,6 +4,9 @@
 #include <string>
 #include <vector>
 
+// Forward declaration keeps the pure witness contracts portable.
+namespace foobar2000_io { class abort_callback; }
+
 namespace djmeta_foobar {
 
 // Non-mutating OS/foobar filesystem observation. This is intentionally
@@ -139,11 +142,14 @@ inline bool stable_raw_destination_parent_chain(
 }
 HostDestinationParentChain probe_raw_destination_parent_chain_readonly(
     const std::string& literal_candidate,
-    const std::string& selected_destination_root);
+    const std::string& selected_destination_root,
+    foobar2000_io::abort_callback* cancel=nullptr);
 
 // Missing is a legitimate observation for a proposed target but NOT for a
 // selected source. The caller enforces that distinction.
 // No files are opened for writing, created, moved or modified.
-HostFileObservation probe_host_file_readonly(const std::string& path);
+// Cancellation is exceptional, never a Missing/Unqualified observation.
+HostFileObservation probe_host_file_readonly(const std::string& path,
+    foobar2000_io::abort_callback* cancel=nullptr);
 
 } // namespace djmeta_foobar

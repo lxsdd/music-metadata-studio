@@ -2,6 +2,8 @@
 
 #include <SDK/coreDarkMode.h>
 #include <SDK/modeless_dialog.h>
+#include <SDK/threaded_process.h>
+#include <SDK/threadsLite.h>
 
 #include "batch_preview_dialog.h"
 #include "precision_cue_workspace.h"
@@ -98,6 +100,7 @@
 #endif
 #include <atomic>
 #include <cstdint>
+#include <stop_token>
 #include <charconv>
 #include <limits>
 #include <memory>
@@ -317,6 +320,7 @@ struct PreviewState {
     bool online_close_requested=false;
     bool online_user_cancel_requested=false; // UI-only, never a write authorization
     ReadOnlyContextVersion online_context_version;
+    std::shared_ptr<std::stop_source> cue_target_job; // UI-only cancellation/identity
     bool discogs_provider_selected = false; // visible runtime-only source selector
     bool beatport_offline_selected = false; // no approved Beatport API transport
     bool discogs_live_view = false; // last response, never inferred from combo
@@ -407,6 +411,9 @@ struct PreviewState {
 HWND g_workspace = nullptr;
 std::uint64_t g_workspace_generation = 0;
 PreviewState* g_pending_state = nullptr;
+// One native CUE target worker across workspace generations; retired windows
+// request stop, but cannot open a second worker before the old one completes.
+std::shared_ptr<std::stop_source> g_cue_target_job;
 
 // Retire the captured review before any model or page transition. Never
 // cache this receipt as a plan/approval, or carry it over a Refresh.
@@ -429,6 +436,7 @@ void hide_plan_review(PreviewState& state) {
 void invalidate_online_request(PreviewState& state) {
     hide_plan_review(state);
     state.online_context_version.invalidate();
+    if(state.cue_target_job) state.cue_target_job->request_stop();
     state.cue_postimage_snapshot.reset();
     state.cue_value_preview.reset();
     state.cue_value_preview_indices.clear();
@@ -977,7 +985,10 @@ void update_table(PreviewState& state) {
 
     const auto inputs=current_batch_route_inputs(state);
     state.table = djmeta::describe_batch_preview(inputs);
+    const auto previous_cue_epoch=state.cue_inspections.epoch;
     state.cue_inspections.observe(current_cue_plan_rows(state,inputs));
+    if(state.cue_target_job && state.cue_inspections.epoch!=previous_cue_epoch)
+        state.cue_target_job->request_stop();
     const auto sorted=djmeta::sort_batch_table_view(
         inputs, state.table, state.layout.sort_column, state.layout.sort_descending);
     if(state.location_queue==djmeta::BatchLocationQueue::CueAll ||
@@ -1580,11 +1591,11 @@ struct LiteralDestinationObservation {
     }
 };
 LiteralDestinationObservation observe_literal_destination_readonly(
-    const std::string& path,const std::string& root) {
+    const std::string& path,const std::string& root,abort_callback* cancel=nullptr) {
     LiteralDestinationObservation result;
     result.candidate=path;
-    result.parents=probe_raw_destination_parent_chain_readonly(path,root);
-    if(result.parents.qualified) result.file=probe_host_file_readonly(path);
+    result.parents=probe_raw_destination_parent_chain_readonly(path,root,cancel);
+    if(result.parents.qualified) result.file=probe_host_file_readonly(path,cancel);
     return result;
 }
 
@@ -1616,27 +1627,40 @@ struct LiteralDestinationEvidence {
 // A refused first observation is never reopened; a later inspection may retry.
 class LiteralDestinationPass {
 public:
+    explicit LiteralDestinationPass(std::stop_token cancel={},abort_callback* sdk_abort=nullptr)
+        : cancel_(cancel),sdk_abort_(sdk_abort) {}
+    void check_cancelled() const {
+        if(cancel_.stop_requested())
+            throw std::runtime_error("Destination inspection cancelled.");
+        if(sdk_abort_) sdk_abort_->check();
+    }
     const LiteralDestinationObservation& observe(std::string path,const std::string& root) {
-        if(finished_) throw std::logic_error("Destination inspection already finished.");
+        check_cancelled();
+        if(finished_ || finishing_) throw std::logic_error("Destination inspection already finished.");
         std::replace(path.begin(),path.end(),'/','\\');
         const auto key=std::make_pair(path,root);
         const auto found=observations_.find(key);
         if(found!=observations_.end()) return found->second.before;
+        auto observed=observe_literal_destination_readonly(path,root,sdk_abort_);
+        check_cancelled();
         return observations_.emplace(key,LiteralDestinationEvidence{
-            observe_literal_destination_readonly(path,root),{}}).first->second.before;
+            std::move(observed),{}}).first->second.before;
     }
     std::size_t distinct_count() const noexcept { return observations_.size(); }
     std::size_t rechecked_count() const noexcept { return rechecked_; }
     bool finish() {
-        if(finished_) throw std::logic_error("Destination inspection already finished.");
-        finished_=true;
+        check_cancelled();
+        if(finished_ || finishing_) throw std::logic_error("Destination inspection already finished.");
+        finishing_=true;
         bool stable=true;
         for(auto& [key,evidence]:observations_) {
+            check_cancelled();
             const auto& earlier=evidence.before;
             // Unqualified observations can never produce a positive graph.
             // There is no need to re-open a rejected root or path.
             if(!earlier.qualified()) continue;
-            evidence.after=observe_literal_destination_readonly(key.first,key.second);
+            evidence.after=observe_literal_destination_readonly(key.first,key.second,sdk_abort_);
+            check_cancelled();
             const auto& now=evidence.after;
             ++rechecked_;
             if(!now.qualified() ||
@@ -1644,9 +1668,12 @@ public:
                !stable_raw_destination_parent_chain(earlier.parents,now.parents))
                 stable=false;
         }
+        check_cancelled();
+        finished_=true;
         return stable;
     }
     const LiteralDestinationEvidence& evidence(std::pair<std::string,std::string> key) const {
+        check_cancelled();
         if(!finished_) throw std::logic_error("Destination inspection not finished.");
         std::replace(key.first.begin(),key.first.end(),'/','\\');
         return observations_.at(key);
@@ -1654,6 +1681,9 @@ public:
 private:
     std::map<std::pair<std::string,std::string>,LiteralDestinationEvidence> observations_;
     std::size_t rechecked_=0;
+    std::stop_token cancel_;
+    abort_callback* sdk_abort_=nullptr;
+    bool finishing_=false;
     bool finished_=false;
 };
 
@@ -3755,6 +3785,8 @@ bool show_precision_page(PreviewState& state) {
 
 void show_preview_page(HWND dialog, PreviewState& state,
                        bool metadata, bool candidate = false) {
+    if(state.cue_target_job && !(metadata && candidate))
+        state.cue_target_job->request_stop();
     hide_plan_review(state);
     hide_precision_page(state);
     if(state.history_list) ShowWindow(state.history_list,SW_HIDE);
@@ -5592,12 +5624,45 @@ void undo_last_preview_action(HWND dialog, PreviewState& state) {
 // filesystem mapping and native parent identity. This is intentionally NOT
 // the built-in File Operations sanitizer or an execution/overwrite gate.
 
+// Owned value-only context for the target graph. Capture on the UI thread;
+// the graph itself must never retain PreviewState, metadb handles or HWNDs.
+struct CueDestinationGraphContext {
+    std::size_t batch_size=0;
+    std::set<std::string> source_keys;
+    std::string root,raw_name;
+    djmeta::FileAction action=djmeta::FileAction::None;
+    bool carrier_staged=false,carrier_physical=false,carrier_guarded=false;
+    bool carrier_pending=false,carrier_collision=true;
+    bool operator==(const CueDestinationGraphContext&) const=default;
+};
+
+CueDestinationGraphContext capture_cue_destination_graph_context(
+    const PreviewState& state,const PreviewEntry& carrier) {
+    CueDestinationGraphContext result;
+    result.batch_size=state.entries.size();
+    for(const auto& entry:state.entries)
+        if(!entry.observed_physical_key.empty())
+            result.source_keys.insert(entry.observed_physical_key);
+    result.root=carrier.input.destination_root;
+    result.raw_name=carrier.input.raw_relative_path;
+    result.action=carrier.file_action;
+    result.carrier_staged=carrier.file_action_explicitly_staged;
+    result.carrier_physical=carrier.input.physical_source_qualified;
+    result.carrier_guarded=!carrier.observed_physical_key.empty() &&
+        !carrier.observed_source_guard.empty();
+    result.carrier_pending=carrier.input.semantic_proposals_pending;
+    result.carrier_collision=state.selected_track_index>=state.table.rows.size() ||
+        state.table.rows[state.selected_track_index].has_raw_target_collision;
+    return result;
+}
+
 std::string inspect_literal_cue_destination_graph(
-    const PreviewState& state,const PreviewEntry& carrier,
+    const CueDestinationGraphContext& graph,
     const djmeta::CueRawRouteImpact& impact,
     const djmeta::CueSidecarRawImpact& sidecar,
     const djmeta::CueRawReferencePreview& literal,
     LiteralDestinationPass& observations) {
+    observations.check_cancelled();
     if(!literal.rewrite.eligible)
         return "CUE_RAW_TARGET_NOT_PREVIEWED";
     if(literal.references.size()!=impact.references.size() ||
@@ -5605,7 +5670,7 @@ std::string inspect_literal_cue_destination_graph(
        !sidecar.raw_only_candidate || sidecar.raw_candidate.empty())
         return "CUE_RAW_TARGET_GRAPH_UNQUALIFIED";
     using Observation=LiteralDestinationObservation;
-    const auto& root=carrier.input.destination_root;
+    const auto& root=graph.root;
     const auto observe=[&](const std::string& path) {
         return &observations.observe(path,root);
     };
@@ -5620,7 +5685,7 @@ std::string inspect_literal_cue_destination_graph(
         const auto& reference=literal.references[i];
         const auto& route=impact.references[i];
         if(reference.reference_index!=i || route.reference_index!=i ||
-           route.selected_source_row>=state.entries.size() || route.raw_candidate.empty())
+           route.selected_source_row>=graph.batch_size || route.raw_candidate.empty())
             return "CUE_RAW_TARGET_GRAPH_UNQUALIFIED";
         const auto sibling=djmeta::preview_cue_sibling_locator(
             sidecar.raw_candidate,reference.proposed_filename);
@@ -5634,12 +5699,9 @@ std::string inspect_literal_cue_destination_graph(
     if(!std::all_of(direct.begin(),direct.end(),qualified) ||
        !std::all_of(linked.begin(),linked.end(),qualified))
         return "CUE_RAW_TARGET_HOST_UNQUALIFIED";
-    std::set<std::string> source_keys;
-    for(const auto& entry:state.entries)
-        if(!entry.observed_physical_key.empty())
-            source_keys.insert(entry.observed_physical_key);
     bool existing=false,source_alias=false,collision=false;
     for(std::size_t i=0;i<direct.size();++i) {
+        observations.check_cancelled();
         const auto& item=*direct[i];
         if(item.parents.destination_root_physical_key!=
                direct.front()->parents.destination_root_physical_key ||
@@ -5660,11 +5722,12 @@ std::string inspect_literal_cue_destination_graph(
             if(literal_destinations_may_alias(item,*direct[j])) collision=true;
         if(item.file.state==HostFileState::ExistingFile) {
             existing=true;
-            if(source_keys.count(item.file.host_physical_key))source_alias=true;
+            if(graph.source_keys.count(item.file.host_physical_key))source_alias=true;
         }
     }
     // Provisional result only: the caller must finish the shared second
     // pass after all policy graphs have contributed their observations.
+    observations.check_cancelled();
     if(collision)return "CUE_RAW_TARGET_COLLISION";
     if(source_alias)return "CUE_RAW_TARGET_SOURCE_ALIAS";
     if(existing)return "CUE_RAW_TARGET_EXISTS";
@@ -5685,7 +5748,7 @@ struct SdkCuePolicyReview {
 };
 
 std::array<SdkCuePolicyReview,2> preview_sdk_cue_policy_graphs(
-    const PreviewState& state,const PreviewEntry& carrier,
+    const CueDestinationGraphContext& graph,
     std::string_view bytes,
     const std::vector<djmeta::CueObservedFileSource>& files,
     const djmeta::CuePhysicalSelectionAudit& matched,
@@ -5694,28 +5757,25 @@ std::array<SdkCuePolicyReview,2> preview_sdk_cue_policy_graphs(
     const djmeta::CueRawReferencePreview& raw_literal,
     const std::string& raw_target_code,
     LiteralDestinationPass& observations) {
+    observations.check_cancelled();
     std::array<SdkCuePolicyReview,2> result;
     if(!matched.eligible || files.empty() || files.size()>128 ||
        matched.file_to_selected_row.size()!=files.size() ||
        matched.unselected_files!=0 || tracks.size()>100000 ||
        explicitly_staged.size()!=tracks.size() ||
-       !carrier.file_action_explicitly_staged ||
-       !carrier.input.physical_source_qualified ||
-       carrier.observed_physical_key.empty() || carrier.observed_source_guard.empty() ||
-       carrier.input.semantic_proposals_pending ||
-       state.selected_track_index>=state.table.rows.size() ||
-       state.table.rows[state.selected_track_index].has_raw_target_collision ||
-       (carrier.file_action!=djmeta::FileAction::Move &&
-        carrier.file_action!=djmeta::FileAction::Copy))
+       !graph.carrier_staged || !graph.carrier_physical ||
+       !graph.carrier_guarded || graph.carrier_pending || graph.carrier_collision ||
+       (graph.action!=djmeta::FileAction::Move &&
+        graph.action!=djmeta::FileAction::Copy))
         return result;
-    std::vector<std::string> raw_names{carrier.input.raw_relative_path};
+    std::vector<std::string> raw_names{graph.raw_name};
     std::set<std::size_t> ids;
     for(const auto id:matched.file_to_selected_row) {
         if(id>=tracks.size() || !ids.insert(id).second ||
            !explicitly_staged[id] || !tracks[id].qualified_physical ||
            tracks[id].pending_metadata_review || tracks[id].raw_batch_collision ||
-           tracks[id].file_action!=carrier.file_action ||
-           tracks[id].destination_root!=carrier.input.destination_root)
+           tracks[id].file_action!=graph.action ||
+           tracks[id].destination_root!=graph.root)
             return result;
         raw_names.push_back(tracks[id].raw_relative_path);
     }
@@ -5728,6 +5788,7 @@ std::array<SdkCuePolicyReview,2> preview_sdk_cue_policy_graphs(
         return djmeta::raw_relative_path_lexically_safe(relative)?relative:std::string{};
     };
     for(std::size_t policy=0;policy<result.size();++policy) {
+        observations.check_cancelled();
         auto& current=result[policy];
         for(const auto& raw:raw_names) current.names.push_back(project(raw,policy));
         if(std::any_of(current.names.begin(),current.names.end(),
@@ -5755,17 +5816,18 @@ std::array<SdkCuePolicyReview,2> preview_sdk_cue_policy_graphs(
             projected[matched.file_to_selected_row[i]].raw_relative_path=current.names[i+1];
         const auto impact=djmeta::inspect_cue_raw_route_impact(files,matched,projected);
         const auto sidecar=djmeta::inspect_cue_sidecar_raw_action(
-            impact,carrier.file_action,true,true,false,false,
-            carrier.input.destination_root,current.names.front());
+            impact,graph.action,true,true,false,false,
+            graph.root,current.names.front());
         const auto literal=djmeta::preview_raw_cue_references(
-            bytes,impact,sidecar,projected,explicitly_staged,carrier.file_action,
-            carrier.input.destination_root,current.names.front());
+            bytes,impact,sidecar,projected,explicitly_staged,graph.action,
+            graph.root,current.names.front());
         current.code=literal.code;
         current.eligible=literal.rewrite.eligible;
         current.references=literal.references;
         current.target_code=inspect_literal_cue_destination_graph(
-            state,carrier,impact,sidecar,literal,observations);
+            graph,impact,sidecar,literal,observations);
     }
+    observations.check_cancelled();
     return result;
 }
 
@@ -5802,12 +5864,62 @@ void append_sdk_cue_policy_review(
     }
 }
 
-void append_external_cue_file_reference_evidence(
+// All worker inputs are values. No metadb_handle, HWND or PreviewState
+// survives into the SDK background task. The UI separately owns the job ID.
+struct ExternalCueTargetWork {
+    std::size_t source_index=0,plan_epoch=0;
+    std::vector<djmeta::CueQueuePlanRow> plan;
+    std::string source_path,raw_cue_bytes;
+    CueDestinationGraphContext graph;
+    HostFileObservation original;
+    std::map<std::string,HostFileObservation> probes;
+    std::map<std::string,HostDestinationParentChain> parent_probes;
+    std::vector<djmeta::CueObservedFileSource> file_sources;
+    djmeta::CuePhysicalSelectionAudit matched;
+    std::vector<djmeta::CueRawRouteTrack> route_tracks;
+    std::vector<bool> explicitly_staged;
+    djmeta::CueRawRouteImpact impact;
+    djmeta::CueSidecarRawImpact sidecar;
+    djmeta::CueRawReferencePreview literal;
+    std::vector<djmeta::online::FieldReviewRow> rows;
+};
+struct ExternalCueTargetResult {
+    std::string target_code;
+    std::array<SdkCuePolicyReview,2> sdk_policies;
+};
+
+void recheck_external_cue_file_dependencies(
+    const std::map<std::string,HostFileObservation>& probes,
+    const std::map<std::string,HostDestinationParentChain>& parent_probes,
+    const std::string& source_path) {
+        // Every second (and later) file probe is immediately preceded by
+        // the corresponding independent parent witness, not a bulk file
+        // scan through an ancestor that may already have become unsafe.
+        for(const auto& [candidate_path,earlier]:parent_probes) {
+            const auto latest=probe_raw_destination_parent_chain_readonly(
+                candidate_path,
+                // The exact CUE parent is derived from the inspected carrier,
+                // never from a destination FileOps profile.
+                source_path.substr(
+                    0,source_path.find_last_of("/\\")+1));
+            if(!stable_raw_destination_parent_chain(earlier,latest))
+                throw std::runtime_error(
+                    "External CUE FILE parent directory or junction changed during inspection.");
+            const auto observed=probes.find(candidate_path);
+            if(observed==probes.end()) continue;
+            const auto file_latest=probe_host_file_readonly(candidate_path);
+            if(!stable_raw_target_observation(observed->second,file_latest))
+                throw std::runtime_error(
+                    "External CUE FILE dependency changed during read-only inspection. Refresh snapshot.");
+        }
+}
+ExternalCueTargetWork prepare_external_cue_target_work(
     PreviewState& state, const PreviewEntry& entry,
     const djmeta::CueMetadataInventory& inventory,
-    std::vector<djmeta::online::FieldReviewRow>& rows,
+    std::vector<djmeta::online::FieldReviewRow> rows,
     std::string_view raw_cue_bytes) {
-    if (!is_external_cue_locator(entry.input.source_path)) return;
+    if (!is_external_cue_locator(entry.input.source_path))
+        throw std::invalid_argument("External CUE target work requires a CUE carrier.");
     const auto original = probe_host_file_readonly(entry.input.source_path);
     if (original.state != HostFileState::ExistingFile ||
         original.source_guard.empty() ||
@@ -5911,29 +6023,7 @@ void append_external_cue_file_reference_evidence(
     // distinct physical reference. A CUE could remain byte-identical while
     // one of its audio dependencies is replaced, created or modified.
     // A stale or unsupported re-probe invalidates the entire preview.
-    const auto recheck_file_dependencies=[&] {
-        // Every second (and later) file probe is immediately preceded by
-        // the corresponding independent parent witness, not a bulk file
-        // scan through an ancestor that may already have become unsafe.
-        for(const auto& [candidate_path,earlier]:parent_probes) {
-            const auto latest=probe_raw_destination_parent_chain_readonly(
-                candidate_path,
-                // The exact CUE parent is derived from the inspected carrier,
-                // never from a destination FileOps profile.
-                entry.input.source_path.substr(
-                    0,entry.input.source_path.find_last_of("/\\")+1));
-            if(!stable_raw_destination_parent_chain(earlier,latest))
-                throw std::runtime_error(
-                    "External CUE FILE parent directory or junction changed during inspection.");
-            const auto observed=probes.find(candidate_path);
-            if(observed==probes.end()) continue;
-            const auto file_latest=probe_host_file_readonly(candidate_path);
-            if(!stable_raw_target_observation(observed->second,file_latest))
-                throw std::runtime_error(
-                    "External CUE FILE dependency changed during read-only inspection. Refresh snapshot.");
-        }
-    };
-    recheck_file_dependencies();
+    recheck_external_cue_file_dependencies(probes,parent_probes,entry.input.source_path);
     const auto current = probe_host_file_readonly(entry.input.source_path);
     if (current.state != HostFileState::ExistingFile ||
         current.host_physical_key != original.host_physical_key ||
@@ -6118,11 +6208,43 @@ void append_external_cue_file_reference_evidence(
             raw_cue_bytes,impact,sidecar,route_tracks,explicitly_staged,
             entry.file_action,entry.input.destination_root,entry.input.raw_relative_path);
     else literal.code="CUE_RAW_REFERENCE_SOURCE_SYNTAX_UNQUALIFIED";
-    LiteralDestinationPass target_observations;
+    ExternalCueTargetWork work;
+    work.source_index=state.selected_track_index;
+    work.plan_epoch=state.cue_inspections.epoch;
+    work.plan=current_cue_plan_rows(state,current_batch_route_inputs(state));
+    work.source_path=entry.input.source_path;
+    work.raw_cue_bytes=std::string(raw_cue_bytes);
+    work.graph=capture_cue_destination_graph_context(state,entry);
+    work.original=original;
+    work.probes=std::move(probes);
+    work.parent_probes=std::move(parent_probes);
+    work.file_sources=std::move(file_sources);
+    work.matched=matched;
+    work.route_tracks=std::move(route_tracks);
+    work.explicitly_staged=std::move(explicitly_staged);
+    work.impact=impact;
+    work.sidecar=sidecar;
+    work.literal=std::move(literal);
+    work.rows=std::move(rows);
+    return work;
+}
+
+ExternalCueTargetResult inspect_external_cue_target_work(
+    const ExternalCueTargetWork& work,std::stop_token cancel={},abort_callback* sdk_abort=nullptr) {
+    const auto& graph=work.graph;
+    const auto& impact=work.impact;
+    const auto& sidecar=work.sidecar;
+    const auto& literal=work.literal;
+    const auto& raw_cue_bytes=work.raw_cue_bytes;
+    const auto& file_sources=work.file_sources;
+    const auto& matched=work.matched;
+    const auto& route_tracks=work.route_tracks;
+    const auto& explicitly_staged=work.explicitly_staged;
+    LiteralDestinationPass target_observations(cancel,sdk_abort);
     auto target_code=inspect_literal_cue_destination_graph(
-        state,entry,impact,sidecar,literal,target_observations);
+        graph,impact,sidecar,literal,target_observations);
     auto sdk_policies=preview_sdk_cue_policy_graphs(
-        state,entry,raw_cue_bytes,file_sources,matched,route_tracks,
+        graph,raw_cue_bytes,file_sources,matched,route_tracks,
         explicitly_staged,literal,target_code,target_observations);
     // Finish once, after RAW and both SDK graphs. A changed observation
     // anywhere prevents publication of a stable target status for any
@@ -6134,10 +6256,42 @@ void append_external_cue_file_reference_evidence(
             if(policy.eligible)
                 policy.target_code="CUE_RAW_TARGET_CHANGED_DURING_INSPECTION";
     }
+    target_observations.check_cancelled();
+    return {std::move(target_code),std::move(sdk_policies)};
+}
+
+bool external_cue_target_work_current(const PreviewState& state,const ExternalCueTargetWork& work) {
+    if(state.stale || state.refreshing ||
+       state.selected_track_index!=work.source_index ||
+       work.source_index>=state.entries.size() ||
+       state.cue_inspections.epoch!=work.plan_epoch)
+        return false;
+    const auto& entry=state.entries[work.source_index];
+    return entry.input.source_path==work.source_path &&
+        entry.observed_physical_key==work.original.host_physical_key &&
+        entry.observed_source_guard==work.original.source_guard &&
+        capture_cue_destination_graph_context(state,entry)==work.graph &&
+        current_cue_plan_rows(state,current_batch_route_inputs(state))==work.plan;
+}
+
+std::vector<djmeta::online::FieldReviewRow> finish_external_cue_target_work(
+    PreviewState& state,ExternalCueTargetWork& work,const ExternalCueTargetResult& result) {
+    if(!external_cue_target_work_current(state,work))
+        throw std::runtime_error("CUE target inspection expired; inspect current plan again.");
+    const auto& entry=state.entries.at(work.source_index);
+    const auto& literal=work.literal;
+    const auto& matched=work.matched;
+    const auto& impact=work.impact;
+    const auto& sidecar=work.sidecar;
+    const auto& original=work.original;
+    const auto& raw_cue_bytes=work.raw_cue_bytes;
+    const auto& target_code=result.target_code;
+    const auto& sdk_policies=result.sdk_policies;
+    auto rows=std::move(work.rows);
     // New destination observations may take time on network storage.
     // Recheck the original FILE graph after every policy, before publishing.
     if(literal.rewrite.eligible || sdk_policies[0].eligible || sdk_policies[1].eligible) {
-        recheck_file_dependencies();
+        recheck_external_cue_file_dependencies(work.probes,work.parent_probes,entry.input.source_path);
         for(const auto index:matched.file_to_selected_row)
             if(index!=djmeta::cue_unselected_source_row) {
                 const auto& selected=state.entries.at(index);
@@ -6218,9 +6372,162 @@ void append_external_cue_file_reference_evidence(
     coverage.reason="cue_physical_source_only_not_fileops_approval";
     rows.push_back(std::move(coverage));
     // Failed or truncated CUE inventory must never be recorded as inspected.
+    // Recheck the plan again after the slow source/byte validation and row
+    // building, immediately before committing the path-free receipt.
+    if(!external_cue_target_work_current(state,work))
+        throw std::runtime_error("CUE target plan changed during final validation.");
+    verify_rules_snapshot(state.captured_rules);
     state.cue_inspections.observe(current_cue_plan_rows(
         state,current_batch_route_inputs(state)));
     state.cue_inspections.record(state.selected_track_index,impact,sidecar,literal.code,target_code);
+    return rows;
+}
+
+#ifdef MMS_DIALOG_DISPATCH_QA
+// The original host fixture also exercises these exact production phases
+// synchronously to isolate the filesystem and byte-preview regressions.
+void append_external_cue_file_reference_evidence(
+    PreviewState& state,const PreviewEntry& entry,
+    const djmeta::CueMetadataInventory& inventory,
+    std::vector<djmeta::online::FieldReviewRow>& rows,std::string_view raw_cue_bytes) {
+    if(!is_external_cue_locator(entry.input.source_path)) return;
+    auto work=prepare_external_cue_target_work(state,entry,inventory,std::move(rows),raw_cue_bytes);
+    const auto result=inspect_external_cue_target_work(work);
+    rows=finish_external_cue_target_work(state,work,result);
+}
+#endif
+
+void publish_cue_inventory(PreviewState& state,std::vector<djmeta::online::FieldReviewRow> fields) {
+    state.candidate_rows = std::move(fields);
+    state.candidate_source_index = state.selected_track_index;
+    state.cue_inspection_mode = true;
+    state.cue_candidate_comparison_mode = false;
+    state.musicbrainz_live_view = false;
+    state.discogs_live_view = false;
+    state.discogs_results.clear();
+    state.discogs_master_id=0;
+    state.discogs_master_page=state.discogs_master_pages=0;
+    state.discogs_direct_edition.reset();
+    state.discogs_search_was_cue = false;
+    state.musicbrainz_results.clear();
+    state.musicbrainz_detail_groups.clear();
+    update_metadata_table(state);
+}
+
+struct ExternalCueTargetJob {
+    ExternalCueTargetWork work;
+    std::shared_ptr<std::stop_source> cancel=std::make_shared<std::stop_source>();
+    std::optional<ExternalCueTargetResult> result;
+    std::string error;
+    std::atomic<bool> ready{false};
+};
+
+void consume_external_cue_target_job(HWND dialog,std::uint64_t generation,
+    std::uint64_t context_version,const std::shared_ptr<ExternalCueTargetJob>& job,bool host_aborted) {
+    // Only the SDK main-thread callback can consume result/clear the global
+    // slot. The worker never posts a raw pointer or touches native controls.
+    if(g_cue_target_job!=job->cancel) return;
+    g_cue_target_job.reset();
+    if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation) return;
+    auto* live=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
+    if(!live || live->workspace_generation!=generation || live->cue_target_job!=job->cancel) return;
+    live->cue_target_job.reset();
+    SetDlgItemTextW(dialog,IDC_METADATA_INSPECT_CUE,L"Inspect CUE");
+    if(live->stale || live->refreshing || !live->show_candidate ||
+       !live->online_context_version.matches(context_version) ||
+       !live->online_included_fields.empty())
+        return;
+    if(host_aborted || job->cancel->stop_requested()) {
+        SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"CUE target inspection cancelled; no evidence published.");
+        return;
+    }
+    try {
+        if(!job->ready.load(std::memory_order_acquire))
+            throw std::runtime_error("CUE target inspection did not complete.");
+        if(!job->result) {
+            if(job->error.empty()) throw std::runtime_error("CUE target inspection did not complete.");
+            throw std::runtime_error(job->error);
+        }
+        if(!external_cue_target_work_current(*live,job->work))
+            throw std::runtime_error("CUE target inspection expired; inspect the current plan again.");
+        verify_snapshot(live->entries.at(job->work.source_index));
+        verify_rules_snapshot(live->captured_rules);
+        auto fields=finish_external_cue_target_work(*live,job->work,*job->result);
+        publish_cue_inventory(*live,std::move(fields));
+        if(IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation)
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"CUE target inspection completed; read-only evidence, no writes.");
+    } catch(const std::exception& e) {
+        if(IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation)
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,(L"CUE target inspection blocked: "+from_utf8(e.what())).c_str());
+    } catch(...) {
+        if(IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation)
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"CUE target inspection blocked; inspect again.");
+    }
+}
+
+void run_external_cue_target_job(ExternalCueTargetJob& job,abort_callback& host_abort) {
+    try {
+        // SDK-owned cancellation and the workspace's stop request both
+        // reach the SDK I/O aborter. Individual synchronous Win32 calls
+        // can only be cancelled cooperatively at their surrounding fences.
+        abort_callback_impl combined_abort;
+        std::stop_callback stop_bridge(job.cancel->get_token(),[&combined_abort] {combined_abort.abort();});
+        fb2k::abort_notify host_bridge(host_abort,[&combined_abort] {combined_abort.abort();});
+        host_abort.check();
+        job.result=inspect_external_cue_target_work(job.work,job.cancel->get_token(),&combined_abort);
+        combined_abort.check();
+        host_abort.check();
+    } catch(const foobar2000_io::exception_aborted&) {
+        job.cancel->request_stop();
+        job.result.reset();
+    } catch(const std::exception& e) {
+        job.result.reset();
+        job.error=e.what();
+    } catch(...) {
+        job.result.reset();
+        job.error="Native CUE target observation failed.";
+    }
+    job.ready.store(true,std::memory_order_release);
+}
+
+void begin_external_cue_target_job(HWND dialog,PreviewState& state,ExternalCueTargetWork work) {
+    if(g_cue_target_job || state.cue_target_job)
+        throw std::runtime_error("A CUE target inspection is still finishing; inspect again after it completes.");
+    if(!external_cue_target_work_current(state,work))
+        throw std::runtime_error("CUE target plan changed before inspection.");
+    const auto generation=state.workspace_generation;
+    const auto version=state.online_context_version.current();
+    auto job=std::make_shared<ExternalCueTargetJob>();
+    job->work=std::move(work);
+    auto callback=threaded_process_callback_lambda::create({},
+        [job](threaded_process_status&,abort_callback& aborter) {
+            run_external_cue_target_job(*job,aborter);
+        },
+        [dialog,generation,version,job](threaded_process_callback::ctx_t,bool aborted) {
+            // Queue outside the SDK callback stack, even on the UI thread.
+            fb2k::inMainThread([dialog,generation,version,job,aborted] {
+                consume_external_cue_target_job(dialog,generation,version,job,aborted);
+            });
+        });
+    g_cue_target_job=state.cue_target_job=job->cancel;
+    SetDlgItemTextW(dialog,IDC_METADATA_INSPECT_CUE,L"Cancel CUE");
+    SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Checking CUE targets in background; previous evidence is not refreshed yet.");
+    try {
+        (void)threaded_process::g_run_modeless(callback,
+            threaded_process::flag_show_abort|threaded_process::flag_show_delayed,
+            core_api::get_main_window(),"Inspect CUE destination graph");
+    } catch(...) {
+        job->cancel->request_stop();
+        if(g_cue_target_job==job->cancel) g_cue_target_job.reset();
+        if(IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation) {
+            auto* live=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
+            if(live && live->cue_target_job==job->cancel) {
+                live->cue_target_job.reset();
+                SetDlgItemTextW(dialog,IDC_METADATA_INSPECT_CUE,L"Inspect CUE");
+            }
+        }
+        throw;
+    }
 }
 
 // Always independently derive the literal joint target from the current
@@ -6636,6 +6943,7 @@ std::vector<PreviewEntry> capture_preview(
 void mark_stale_workspace(PreviewState& state) {
     if (state.stale) return;
     state.stale = true;
+    if(state.cue_target_job) state.cue_target_job->request_stop();
     hide_plan_review(state);
     hide_precision_page(state);
     if (TabCtrl_GetCurSel(state.tabs)==4) {
@@ -7099,6 +7407,7 @@ void show_workspace_help(HWND dialog) {
 void begin_discogs_network(HWND dialog, PreviewState& state,
                            std::string path, std::string token,
                            PendingDiscogsContext context) {
+    if(state.cue_target_job) state.cue_target_job->request_stop();
     if(state.discogs_request || state.musicbrainz_request ||
        state.beatport_public_request)
         throw std::runtime_error("An official provider request is already active.");
@@ -7244,6 +7553,7 @@ void perform_beatport_public_page_lookup(HWND dialog,PreviewState& state) {
     const auto target=qualify_beatport_public_track_url(
         to_utf8(read_control(dialog,IDC_METADATA_MB_QUERY)));
     const auto info=entry.handle->get_info_ref();
+    if(state.cue_target_job) state.cue_target_job->request_stop();
     PendingBeatportPageContext ctx;
     ctx.source_index=state.selected_track_index;
     ctx.context_version=state.online_context_version.current();
@@ -8133,6 +8443,7 @@ void consume_discogs_network(HWND dialog, PreviewState& state) {
 // SDK access, local-CUE identity checks and presentation are main-thread only.
 void begin_musicbrainz_network(HWND dialog, PreviewState& state,
                                std::string path, PendingMusicBrainzContext ctx) {
+    if(state.cue_target_job) state.cue_target_job->request_stop();
     if(state.discogs_request || state.musicbrainz_request ||
        state.beatport_public_request)
         throw std::runtime_error("Another official provider request is active.");
@@ -9519,7 +9830,9 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     if (!state) return FALSE;
 
     if (message == WM_NCDESTROY) {
-        // No SDK or DLL code outlives the native workspace lifetime.
+        // The SDK owns the CUE worker lifetime; it contains no live HWND/state.
+        if(state->cue_target_job) state->cue_target_job->request_stop();
+        // Network workers are joined before their native workspace is destroyed.
         // WinHTTP timeouts bound the shutdown join; workers never detach.
         // Forced host teardown can bypass Close; stop before joining.
         if(state->musicbrainz_request)
@@ -9578,6 +9891,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         return FALSE; // Let the real dialog procedure emit WM_SIZE/WM_MOVE.
     }
     if (message == WM_CLOSE) {
+        if(state->cue_target_job) state->cue_target_job->request_stop();
         close_studio_precision_cue_generator(dialog);
         // Closing the modeless workspace must not freeze foobar while an
         // in-flight HTTPS request finishes. Hide, then destroy on completion.
@@ -10995,6 +11309,12 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
 
     if (message != WM_COMMAND) return FALSE;
     const int id = LOWORD(wp);
+    // A newer explicit action supersedes a pending CUE inspection. Copies
+    // and Help are read-only and do not replace the candidate view.
+    if(state->cue_target_job && HIWORD(wp)==BN_CLICKED &&
+       id!=IDC_METADATA_INSPECT_CUE && id!=IDC_BATCH_COPY_AUDIT &&
+       id!=IDC_BATCH_COPY_ISSUES && id!=IDC_BATCH_HELP)
+        state->cue_target_job->request_stop();
     // Programmatic edit notifications from the read-only receipt are inert.
     if(id==IDC_BATCH_PLAN_REVIEW) return TRUE;
     if(state->plan_review_visible) {
@@ -11780,6 +12100,13 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             return TRUE;
         }
         if (id == IDC_METADATA_INSPECT_CUE && HIWORD(wp) == BN_CLICKED) {
+            if(state->cue_target_job) {
+                state->cue_target_job->request_stop();
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Cancelling CUE target inspection...");
+                return TRUE;
+            }
+            if(g_cue_target_job)
+                throw std::runtime_error("A retired CUE target inspection is still finishing.");
             if(!state->online_included_fields.empty())
                 throw std::runtime_error(
                     "Reset included online fields before replacing this view with CUE evidence.");
@@ -11831,21 +12158,12 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
             // Shared source-only inventory for Inspect CUE and Discogs.
             auto fields=djmeta::online::cue_original_inventory_rows(inventory);
-            append_external_cue_file_reference_evidence(*state,entry,inventory,fields,raw.raw_text);
-            state->candidate_rows = std::move(fields);
-            state->candidate_source_index = state->selected_track_index;
-            state->cue_inspection_mode = true;
-            state->cue_candidate_comparison_mode = false;
-            state->musicbrainz_live_view = false;
-            state->discogs_live_view = false;
-            state->discogs_results.clear();
-            state->discogs_master_id=0;
-            state->discogs_master_page=state->discogs_master_pages=0;
-            state->discogs_direct_edition.reset();
-            state->discogs_search_was_cue = false;
-            state->musicbrainz_results.clear();
-            state->musicbrainz_detail_groups.clear();
-            update_metadata_table(*state);
+            if(is_external_cue_locator(entry.input.source_path)) {
+                auto work=prepare_external_cue_target_work(*state,entry,inventory,std::move(fields),raw.raw_text);
+                begin_external_cue_target_job(dialog,*state,std::move(work));
+                return TRUE;
+            }
+            publish_cue_inventory(*state,std::move(fields));
             return TRUE;
         }
         if (id == IDC_METADATA_IMPORT_CANDIDATE && HIWORD(wp) == BN_CLICKED) {
