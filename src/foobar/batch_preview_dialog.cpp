@@ -1368,40 +1368,53 @@ std::wstring workflow_audit_summary(
 // the last component only. This is a local display, not a path renderer.
 // Never sanitize a root or a directory, infer extensions, inspect a
 // hypothetical destination or feed these strings back into the plan.
-std::wstring sdk_filename_variant_review(std::string_view raw) {
-    constexpr auto refused=L"Unavailable: unsafe or oversized raw name.";
+struct SdkFilenameVariants {
+    bool valid_input=false;
+    std::string raw_leaf, parent, classic, modern;
+};
+
+SdkFilenameVariants sdk_filename_variants(std::string_view raw) {
     if(raw.empty() || raw.size()>2048 || raw.front()=='/' || raw.front()=='\\' ||
        (raw.size()>=2 && raw[1]==':'))
-        return refused;
+        return {};
     const auto split=raw.find_last_of("/\\");
     const auto leaf=std::string(raw.substr(split==std::string_view::npos?0:split+1));
     if(leaf.empty() || leaf.size()>512 ||
        (split!=std::string_view::npos &&
         !djmeta::raw_relative_path_lexically_safe(raw.substr(0,split))))
-        return refused;
-    // Allow only ordinary illegal filename punctuation in the leaf for
-    // comparison. The existing conservative guard still rejects controls,
-    // bidi overrides, malformed UTF-8, traversal, reserved devices and
-    // ambiguous trailing spaces/dots. Do not repair the original input.
+        return {};
+    // Allow ordinary illegal leaf punctuation for the SDK comparison,
+    // never repair controls, unsafe parents, invalid UTF-8 or device names.
     auto masked=leaf;
     for(auto& ch:masked)
         if(std::string_view("<>:\"|?*").find(ch)!=std::string_view::npos) ch='_';
-    if(!djmeta::raw_relative_path_lexically_safe(masked)) return refused;
+    if(!djmeta::raw_relative_path_lexically_safe(masked)) return {};
     const auto classic=pfc::io::path::validateFileName(
         pfc::string(leaf.c_str()),false,true,pfc::io::path::charReplaceDefault);
     const auto modern=pfc::io::path::validateFileName(
         pfc::string(leaf.c_str()),false,true,pfc::io::path::charReplaceModern);
-    const std::string classic_name=classic.c_str(), modern_name=modern.c_str();
+    return {true,leaf,
+        split==std::string_view::npos?std::string{}:std::string(raw.substr(0,split+1)),
+        classic.c_str(),modern.c_str()};
+}
+
+bool sdk_variant_leaf_safe(const std::string& value) {
+    return djmeta::raw_relative_path_lexically_safe(value) &&
+           value.find_first_of("/\\")==std::string::npos;
+}
+
+std::wstring sdk_filename_variant_review(std::string_view raw) {
+    const auto variants=sdk_filename_variants(raw);
+    if(!variants.valid_input) return L"Unavailable: unsafe or oversized raw name.";
     const auto display=[](const std::string& value) {
-        return djmeta::raw_relative_path_lexically_safe(value) &&
-               value.find_first_of("/\\")==std::string::npos
+        return sdk_variant_leaf_safe(value)
             ? from_utf8(value):std::wstring(L"(blocked by lexical guard)");
     };
-    return L"Raw filename: "+from_utf8(leaf)+
-        L"\n  SDK classic: "+display(classic_name)+
-        L"\n  SDK modern: "+display(modern_name)+
-        (classic_name==modern_name?L"\n  Replacement results agree.":
-                                    L"\n  Replacement results differ.");
+    return L"Raw filename: "+from_utf8(variants.raw_leaf)+
+        L"\n  SDK classic: "+display(variants.classic)+
+        L"\n  SDK modern: "+display(variants.modern)+
+        (variants.classic==variants.modern?L"\n  Replacement results agree.":
+                                           L"\n  Replacement results differ.");
 }
 
 std::wstring native_sdk_filename_review(const PreviewState& state) {
@@ -1424,6 +1437,198 @@ std::wstring native_sdk_filename_review(const PreviewState& state) {
     }
     if(!active) text+=L"\nNo explicitly staged file actions.";
     if(active>shown) text+=L"\nAdditional staged rows not displayed: "+std::to_wstring(active-shown);
+    return text;
+}
+
+// An explicit local Audit can inspect the literal destinations of these
+// two SDK variants. Capture owned inputs before I/O, deduplicate identical
+// path/root pairs and recheck the complete sample before displaying it.
+// This evidence NEVER enters the real FilePlan, queue or clipboard.
+struct SdkTargetSampleRow {
+    std::size_t index=0;
+    std::string root,raw,source,source_key,source_guard;
+    djmeta::FileAction action=djmeta::FileAction::None;
+    bool physical=false;
+    bool operator==(const SdkTargetSampleRow&) const=default;
+};
+struct SdkTargetSample {
+    std::vector<SdkTargetSampleRow> rows;
+    std::set<std::string> batch_source_keys;
+    std::size_t active=0;
+    bool operator==(const SdkTargetSample&) const=default;
+};
+
+SdkTargetSample capture_sdk_target_sample(const PreviewState& state) {
+    const auto inputs=current_batch_route_inputs(state);
+    SdkTargetSample sample;
+    for(std::size_t i=0;i<inputs.size();++i) {
+        const auto& row=state.entries[i];
+        if(!row.observed_physical_key.empty())
+            sample.batch_source_keys.insert(row.observed_physical_key);
+        if(!row.file_action_explicitly_staged || row.file_action==djmeta::FileAction::None)
+            continue;
+        ++sample.active;
+        if(sample.rows.size()>=8) continue;
+        const auto& input=inputs[i];
+        sample.rows.push_back({i,input.destination_root,input.raw_relative_path,
+            input.source_path,row.observed_physical_key,row.observed_source_guard,
+            row.file_action,input.physical_source_qualified});
+    }
+    return sample;
+}
+
+std::string sdk_literal_target_path(const SdkTargetSampleRow& row,
+                                    const SdkFilenameVariants& variants,
+                                    const std::string& leaf) {
+    if(!row.physical || row.source_key.empty() || row.source_guard.empty() ||
+       !variants.valid_input || !sdk_variant_leaf_safe(leaf) ||
+       !djmeta::raw_destination_root_lexically_safe(row.root))
+        return {};
+    const auto relative=variants.parent+leaf;
+    if(!djmeta::raw_relative_path_lexically_safe(relative)) return {};
+    auto full=row.root;
+    if(full.back()!='/' && full.back()!='\\') full+='\\';
+    full+=relative;
+    if(full.size()>2048) return {};
+    std::replace(full.begin(),full.end(),'/','\\');
+    return full;
+}
+
+// Shared by the SDK variant sample and the complete literal CUE graph.
+// A qualified parent chain is a prerequisite to even inspecting the file,
+// not merely a post-hoc condition on publishing its observed identity.
+struct LiteralDestinationObservation {
+    std::string candidate;
+    HostDestinationParentChain parents;
+    HostFileObservation file;
+    bool qualified() const {
+        return parents.qualified && !parents.native_target.empty() &&
+            !file.canonical_path.empty() &&
+            (file.state==HostFileState::Missing ||
+             file.state==HostFileState::ExistingFile);
+    }
+};
+LiteralDestinationObservation observe_literal_destination_readonly(
+    const std::string& path,const std::string& root) {
+    LiteralDestinationObservation result;
+    result.candidate=path;
+    result.parents=probe_raw_destination_parent_chain_readonly(path,root);
+    if(result.parents.qualified) result.file=probe_host_file_readonly(path);
+    return result;
+}
+
+// Conservative collision detection, not a proof of path equivalence or
+// permission. Same canonical locator, same Windows spelling (including
+// case-only aliases) or same existing physical file are all blockers.
+bool literal_destinations_may_alias(const LiteralDestinationObservation& a,
+                                    const LiteralDestinationObservation& b) {
+    if(!a.qualified() || !b.qualified()) return false;
+    if(a.file.canonical_path==b.file.canonical_path) return true;
+    if(a.file.state==HostFileState::ExistingFile &&
+       b.file.state==HostFileState::ExistingFile &&
+       !a.file.host_physical_key.empty() &&
+       a.file.host_physical_key==b.file.host_physical_key) return true;
+    const auto left=std::filesystem::path(a.parents.native_target).lexically_normal().native();
+    const auto right=std::filesystem::path(b.parents.native_target).lexically_normal().native();
+    return CompareStringOrdinal(left.c_str(),-1,right.c_str(),-1,TRUE)==CSTR_EQUAL;
+}
+struct SdkLiteralTargetEvidence {
+    LiteralDestinationObservation before,after;
+    bool stable() const {
+        return before.qualified() && after.qualified() &&
+            stable_raw_destination_parent_chain(before.parents,after.parents) &&
+            stable_raw_target_observation(before.file,after.file);
+    }
+};
+
+std::wstring native_sdk_target_review(const SdkTargetSample& sample) {
+    using Key=std::pair<std::string,std::string>; // full literal path, selected root
+    struct RowTargets {
+        std::size_t index=0;
+        std::array<std::optional<Key>,2> targets;
+    };
+    std::vector<RowTargets> rows;
+    std::map<Key,SdkLiteralTargetEvidence> evidence;
+    for(const auto& row:sample.rows) {
+        RowTargets result;
+        result.index=row.index;
+        const auto variants=sdk_filename_variants(row.raw);
+        const std::array<std::string,2> names{variants.classic,variants.modern};
+        for(std::size_t policy=0;policy<names.size();++policy) {
+            const auto path=sdk_literal_target_path(row,variants,names[policy]);
+            if(path.empty()) continue;
+            const Key key{path,row.root};
+            result.targets[policy]=key;
+            if(evidence.find(key)==evidence.end()) {
+                SdkLiteralTargetEvidence observed;
+                observed.before=observe_literal_destination_readonly(key.first,key.second);
+                evidence.emplace(key,std::move(observed));
+            }
+        }
+        rows.push_back(std::move(result));
+    }
+    // Second independent target/parent pass; no cached presence is final.
+    for(auto& [key,observed]:evidence)
+        observed.after=observe_literal_destination_readonly(key.first,key.second);
+    // Do not publish even advisory evidence for a replaced physical source.
+    for(std::size_t i=0;i<rows.size();++i) {
+        if(!rows[i].targets[0] && !rows[i].targets[1]) continue;
+        const auto& source=sample.rows[i];
+        const auto current=probe_host_file_readonly(source.source);
+        if(current.state!=HostFileState::ExistingFile ||
+           current.host_physical_key!=source.source_key ||
+           current.source_guard!=source.source_guard)
+            throw std::runtime_error("SDK target sample source changed; refresh preview.");
+    }
+    const auto same_target=[](const SdkLiteralTargetEvidence& left,
+                              const SdkLiteralTargetEvidence& right) {
+        if(!left.stable() || !right.stable()) return false;
+        return literal_destinations_may_alias(left.after,right.after);
+    };
+    std::wstring text=L"\n\nSDK literal destination observations - NOT FINAL FILEOPS\n"
+        L"Two read-only host observations per distinct sampled path/root, "
+        L"first eight explicitly staged rows only. No extension inferred, "
+        L"no directory created, no permission, full-batch collision or CUE link approval.";
+    text+=L"\nSample rows: "+std::to_wstring(rows.size())+
+        L"/"+std::to_wstring(sample.active)+L"; distinct literal candidates: "+
+        std::to_wstring(evidence.size())+L".";
+    for(std::size_t i=0;i<rows.size();++i) {
+        const auto& row=rows[i];
+        text+=L"\n#"+std::to_wstring(row.index+1);
+        for(std::size_t policy=0;policy<row.targets.size();++policy) {
+            text+=policy==0?L"\n  SDK classic target: ":L"\n  SDK modern target: ";
+            if(!row.targets[policy]) {
+                text+=L"NOT OBSERVED: unqualified source, route or length.";
+                continue;
+            }
+            const auto& key=*row.targets[policy];
+            const auto& observed=evidence.at(key);
+            text+=from_utf8(key.first)+L" - ";
+            if(!observed.before.parents.qualified || !observed.after.parents.qualified) {
+                text+=L"BLOCKED: root/parent chain unqualified.";
+                continue;
+            }
+            if(!observed.stable()) {
+                text+=L"BLOCKED: target observation changed or unqualified.";
+                continue;
+            }
+            if(observed.after.file.state==HostFileState::Missing)
+                text+=L"MISSING LITERAL TARGET";
+            else if(sample.batch_source_keys.count(observed.after.file.host_physical_key))
+                text+=L"BLOCKED: SOURCE ALIAS";
+            else
+                text+=L"EXISTING LITERAL FILE; separate review required";
+            // Compare only within the SAME policy across distinct sampled
+            // rows. The two policy variants for one row are alternatives,
+            // not two planned file operations.
+            for(std::size_t j=0;j<rows.size();++j)
+                if(i!=j && rows[j].targets[policy] &&
+                   same_target(observed,evidence.at(*rows[j].targets[policy]))) {
+                    text+=L"; BLOCKED: sampled target collision";
+                    break;
+                }
+        }
+    }
     return text;
 }
 
@@ -1454,7 +1659,20 @@ void show_workflow_audit(HWND dialog,PreviewState& state) {
         L"Copy audit and Copy issues independently recheck the complete batch.\r\n\r\n";
     // Only the local modeless Plan Review gets filename examples. Keep
     // copy/audit receipts path-free and leave the underlying plan untouched.
-    const auto local_report=report+native_sdk_filename_review(state);
+    const auto sdk_names=native_sdk_filename_review(state);
+    const auto sdk_sample=capture_sdk_target_sample(state);
+    const auto sdk_targets=native_sdk_target_review(sdk_sample);
+    // Filesystem callbacks may retire the workspace or change its routing.
+    // The sample is owned; only resume access to the live state after
+    // the same identity/lifetime checks used by the shared audit.
+    if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation ||
+       GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner) return;
+    if(state.stale || state.refreshing || TabCtrl_GetCurSel(state.tabs)!=2 ||
+       capture_sdk_target_sample(state)!=sdk_sample)
+        throw std::invalid_argument("SDK target sample expired; preview again.");
+    verify_rules_snapshot(state.captured_rules);
+    for(const auto& entry:state.entries) verify_snapshot(entry);
+    const auto local_report=report+sdk_names+sdk_targets;
     for(std::size_t i=0;i<local_report.size();++i) {
         if(local_report[i]==L'\n' && (i==0 || local_report[i-1]!=L'\r')) text+=L'\r';
         text+=local_report[i];
@@ -5261,25 +5479,17 @@ std::string inspect_literal_cue_destination_graph(
        literal.references.empty() || literal.references.size()>128 ||
        !sidecar.raw_only_candidate || sidecar.raw_candidate.empty())
         return "CUE_RAW_TARGET_GRAPH_UNQUALIFIED";
-    struct Observation {
-        std::string candidate;
-        HostFileObservation file;
-        HostDestinationParentChain parents;
-    };
+    using Observation=LiteralDestinationObservation;
     const auto& root=carrier.input.destination_root;
     const auto observe=[&](std::string path) {
         // Both paths are already validated literal absolute Windows
         // candidates. Compare the same native separator representation;
         // never case-fold, sanitize or add extensions.
         std::replace(path.begin(),path.end(),'/','\\');
-        return Observation{path,probe_host_file_readonly(path),
-            probe_raw_destination_parent_chain_readonly(path,root)};
+        return observe_literal_destination_readonly(path,root);
     };
     const auto normalized=[](const HostDestinationParentChain& chain) {
         return std::filesystem::path(chain.native_target).lexically_normal().native();
-    };
-    const auto same_spelling=[](const std::wstring& a,const std::wstring& b) {
-        return CompareStringOrdinal(a.c_str(),-1,b.c_str(),-1,TRUE)==CSTR_EQUAL;
     };
     std::vector<Observation> direct,linked;
     direct.reserve(literal.references.size()+1);
@@ -5298,17 +5508,12 @@ std::string inspect_literal_cue_destination_graph(
         direct.push_back(observe(route.raw_candidate));
         linked.push_back(observe(sibling.source_candidate));
     }
-    const auto qualified=[](const Observation& item) {
-        return item.parents.qualified && !item.parents.native_target.empty() &&
-            !item.file.canonical_path.empty() &&
-            (item.file.state==HostFileState::Missing ||
-             item.file.state==HostFileState::ExistingFile);
-    };
+    const auto qualified=[](const Observation& item) { return item.qualified(); };
     // Never present a partially observed graph as a complete target result.
     if(!std::all_of(direct.begin(),direct.end(),qualified) ||
        !std::all_of(linked.begin(),linked.end(),qualified))
         return "CUE_RAW_TARGET_HOST_UNQUALIFIED";
-    std::set<std::string> source_keys,target_keys;
+    std::set<std::string> source_keys;
     for(const auto& entry:state.entries)
         if(!entry.observed_physical_key.empty())
             source_keys.insert(entry.observed_physical_key);
@@ -5331,13 +5536,10 @@ std::string inspect_literal_cue_destination_graph(
                 return "CUE_RAW_TARGET_REFERENCE_UNQUALIFIED";
         }
         for(std::size_t j=0;j<i;++j)
-            if(same_spelling(normalized(item.parents),normalized(direct[j].parents)) ||
-               item.file.canonical_path==direct[j].file.canonical_path)
-                collision=true;
+            if(literal_destinations_may_alias(item,direct[j])) collision=true;
         if(item.file.state==HostFileState::ExistingFile) {
             existing=true;
             if(source_keys.count(item.file.host_physical_key))source_alias=true;
-            if(!target_keys.insert(item.file.host_physical_key).second)collision=true;
         }
     }
     const auto stable=[&](const Observation& earlier) {

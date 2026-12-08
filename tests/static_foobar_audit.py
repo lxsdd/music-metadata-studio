@@ -2292,8 +2292,8 @@ cue_literal_targets=workspace_dialog.split(
     "std::string inspect_literal_cue_destination_graph(",1)[1].split(
     "void append_external_cue_file_reference_evidence(",1)[0]
 for marker in (
-    "probe_host_file_readonly(path)",
-    "probe_raw_destination_parent_chain_readonly(path,root)",
+    "observe_literal_destination_readonly(path,root)",
+    "literal_destinations_may_alias(item,direct[j])",
     "direct.push_back(observe(sidecar.raw_candidate))",
     "linked.push_back(observe(sibling.source_candidate))",
     "stable_raw_target_observation(item.file,reference.file)",
@@ -2913,10 +2913,26 @@ for marker in ("const auto check=state.studio_review_check", "const auto notice=
 print("PASS: Studio stale/confirmed-refresh/close retire the owned CUE preview")
 
 # SDK filename variants are local, bounded and never promoted to a FilePlan.
-sdk_name_preview=batch_rules_guard.split("std::wstring sdk_filename_variant_review(",1)[1].split("void show_workflow_audit(",1)[0]
+sdk_name_preview=batch_rules_guard.split("struct SdkFilenameVariants",1)[1].split("struct SdkTargetSampleRow",1)[0]
 for marker in ("pfc::io::path::validateFileName(", "pfc::io::path::charReplaceDefault", "pfc::io::path::charReplaceModern", "raw_relative_path_lexically_safe", "shown>=8", "ADVISORY ONLY"):
     assert marker in sdk_name_preview, "Missing SDK filename comparison gate: "+marker
 for forbidden in ("probe_host_file_readonly(", "probe_raw_destination_parent_chain_readonly(", "filesystem_target_checked", "cue_dependencies_checked", "target_key="):
     assert forbidden not in sdk_name_preview, "SDK filename comparison must not grant destination evidence: "+forbidden
-assert "report+native_sdk_filename_review(state)" in batch_rules_guard
-print("PASS: native local-only SDK filename comparison remains advisory")
+assert "const auto sdk_names=native_sdk_filename_review(state);" in batch_rules_guard
+assert "report+sdk_names+sdk_targets" in batch_rules_guard
+sdk_targets=batch_rules_guard.split("struct SdkTargetSampleRow",1)[1].split("void show_workflow_audit(",1)[0]
+for marker in ("sample.rows.size()>=8", "probe_raw_destination_parent_chain_readonly(",
+               "probe_host_file_readonly(", "stable_raw_destination_parent_chain(",
+               "stable_raw_target_observation(", "BLOCKED: SOURCE ALIAS",
+               "BLOCKED: sampled target collision", "NOT FINAL FILEOPS"):
+    assert marker in sdk_targets, "Missing SDK literal target evidence: "+marker
+for forbidden in ("filesystem_target_checked", "cue_dependencies_checked", "target_key=",
+                  "CreateDirectory", "MoveFile", "CopyFile", "DeleteFile"):
+    assert forbidden not in sdk_targets, "SDK target sample must not authorize or mutate: "+forbidden
+assert "capture_sdk_target_sample(state)!=sdk_sample" in batch_rules_guard
+shared_literal_probe=sdk_targets.split("LiteralDestinationObservation observe_literal_destination_readonly(",1)[1].split("bool literal_destinations_may_alias(",1)[0]
+assert shared_literal_probe.count("probe_host_file_readonly(path)")==1
+assert shared_literal_probe.index("probe_raw_destination_parent_chain_readonly(path,root)") < shared_literal_probe.index("if(result.parents.qualified) result.file=probe_host_file_readonly(path)")
+assert "literal_destinations_may_alias(left.after,right.after)" in sdk_targets
+assert "probe_host_file_readonly(path)" not in cue_literal_targets
+print("PASS: native local-only SDK filename comparison remains advisory; SDK and CUE share parent-first target observation")

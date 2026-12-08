@@ -1769,6 +1769,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_AUDIT,BN_CLICKED),
                     reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_BATCH_AUDIT)));
             };
+            SetDlgItemTextW(dialog,IDC_BATCH_DESTINATION,copy_directory.c_str());
             stage_sdk_route(L"Album//Reviewed.wav","Album//Reviewed.wav");
             const auto unsafe_history=state->preview_history.events().size();
             const auto unsafe_marks=selected_native_view_ids(state->list,state->view_order);
@@ -1779,6 +1780,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(unsafe_sdk_report.find(L"Unavailable: unsafe or oversized raw name.")!=std::wstring::npos);
             require(unsafe_sdk_report.find(L"SDK classic:")==std::wstring::npos &&
                     unsafe_sdk_report.find(L"SDK modern:")==std::wstring::npos);
+            require(unsafe_sdk_report.find(L"distinct literal candidates: 0")!=std::wstring::npos &&
+                    unsafe_sdk_report.find(L"NOT OBSERVED: unqualified source, route or length.")!=std::wstring::npos);
             sdk_audit_command();
             require(!state->plan_review_visible &&
                 selected_native_view_ids(state->list,state->view_order)==unsafe_marks &&
@@ -1788,10 +1791,75 @@ void run_studio_original_dialog_qa(HWND dialog) {
             // filename comparison must not make them executable.
             stage_sdk_route(L"Album/Reviewed.wav","Album/Reviewed.wav");
             require(state->table.raw_collision_items==2);
+            const auto sdk_album=copy_directory/L"Album";
+            const auto sdk_destination=sdk_album/L"Reviewed.wav";
+            const auto sdk_report_check=[&](std::wstring_view marker,bool collision) {
+                const auto history=state->preview_history.events().size();
+                const auto marks=selected_native_view_ids(state->list,state->view_order);
+                sdk_audit_command();
+                require(state->plan_review_visible);
+                const auto observed=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
+                require(observed.find(L"SDK literal destination observations - NOT FINAL FILEOPS")!=std::wstring::npos &&
+                        observed.find(marker)!=std::wstring::npos &&
+                        (observed.find(L"BLOCKED: sampled target collision")!=std::wstring::npos)==collision);
+                sdk_audit_command();
+                require(!state->plan_review_visible &&
+                    selected_native_view_ids(state->list,state->view_order)==marks &&
+                    state->preview_history.events().size()==history);
+                for(const auto& row:state->entries)
+                    require(!row.input.filesystem_target_checked && !row.input.cue_dependencies_checked);
+            };
+            // Identical classic/modern paths and two rows share ONE pair
+            // of native observations. Missing nested directory is not created.
+            sdk_report_check(L"MISSING LITERAL TARGET",true);
+            require(!std::filesystem::exists(sdk_album));
+            require(std::filesystem::create_directory(sdk_album));
+            const std::string sdk_existing_marker="Synthetic SDK target; preserve bytes";
+            {std::ofstream out(sdk_destination,std::ios::binary);
+             out.write(sdk_existing_marker.data(),static_cast<std::streamsize>(sdk_existing_marker.size()));
+             require(out.good());}
+            const auto sdk_target_time=std::filesystem::last_write_time(sdk_destination);
+            // Both native consumers now share this actual parent-first probe
+            // and conservative alias predicate. Distinct existing targets
+            // are not aliases, while an existing file outside the selected
+            // root must not produce any file-observation evidence at all.
+            const auto sdk_root=to_utf8(copy_directory.native());
+            const auto sdk_path=to_utf8(sdk_destination.native());
+            const auto sdk_source=observe_literal_destination_readonly(copy_raw_path,sdk_root);
+            const auto sdk_existing=observe_literal_destination_readonly(sdk_path,sdk_root);
+            require(sdk_source.qualified() && sdk_existing.qualified() &&
+                    !literal_destinations_may_alias(sdk_source,sdk_existing));
+            const auto sdk_wrong_root=to_utf8((copy_directory/L"Absent SDK root").native());
+            const auto sdk_refused=observe_literal_destination_readonly(sdk_path,sdk_wrong_root);
+            require(!sdk_refused.qualified() && !sdk_refused.parents.qualified &&
+                    sdk_refused.file.state==HostFileState::Unqualified &&
+                    sdk_refused.file.canonical_path.empty() &&
+                    sdk_refused.file.host_physical_key.empty() &&
+                    sdk_refused.file.source_guard.empty() &&
+                    !literal_destinations_may_alias(sdk_existing,sdk_refused));
+            sdk_report_check(L"EXISTING LITERAL FILE; separate review required",true);
+            {std::ifstream in(sdk_destination,std::ios::binary);
+             require(std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>())==sdk_existing_marker);}
+            require(std::filesystem::last_write_time(sdk_destination)==sdk_target_time);
+            require(std::filesystem::remove(sdk_destination));
+            std::filesystem::create_hard_link(copy_path,sdk_destination);
+            const auto sdk_alias=observe_literal_destination_readonly(sdk_path,sdk_root);
+            require(sdk_alias.qualified() && literal_destinations_may_alias(sdk_source,sdk_alias));
+            sdk_report_check(L"BLOCKED: SOURCE ALIAS",true);
+            require(std::filesystem::remove(sdk_destination));
+            require(std::filesystem::remove(sdk_album));
+            const auto sdk_absent_root=copy_directory/L"Absent SDK root";
+            SetDlgItemTextW(dialog,IDC_BATCH_DESTINATION,sdk_absent_root.c_str());
+            stage_sdk_route(L"Album/Reviewed.wav","Album/Reviewed.wav");
+            sdk_report_check(L"BLOCKED: root/parent chain unqualified.",false);
+            require(!std::filesystem::exists(sdk_absent_root));
+            SetDlgItemTextW(dialog,IDC_BATCH_DESTINATION,copy_directory.c_str());
+            stage_sdk_route(L"Album/Reviewed.wav","Album/Reviewed.wav");
             const auto checked_local_report=workflow_audit_summary(*state);
             require(checked_local_report.find(L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos);
             require(checked_local_report.find(L"Detached SDK tag checks include ")!=std::wstring::npos);
-            require(checked_local_report.find(L"SDK filename comparison")==std::wstring::npos);
+            require(checked_local_report.find(L"SDK filename comparison")==std::wstring::npos &&
+                    checked_local_report.find(L"SDK literal destination observations")==std::wstring::npos);
             // Exercise the real Audit button, not a second dialog/test-only
             // renderer. The original workspace remains modeless and the
             // captured physical marks and local/online decisions stay intact.
@@ -1832,7 +1900,10 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     L"Precision CUE:",L"SDK filename comparison - ADVISORY ONLY",
                     L"Raw filename: Reviewed.wav",L"SDK classic: Reviewed.wav",
                     L"SDK modern: Reviewed.wav",L"Replacement results agree.",
-                    L"No extension appended",L"No execution or overwrite is authorized."}) {
+                    L"No extension appended",L"No execution or overwrite is authorized.",
+                    L"SDK literal destination observations - NOT FINAL FILEOPS",
+                    L"Sample rows: 2/2; distinct literal candidates: 1",
+                    L"MISSING LITERAL TARGET",L"BLOCKED: sampled target collision"}) {
                 if(plan_report.find(marker)==std::wstring::npos)
                     throw std::runtime_error("Plan Review missing "+to_utf8(marker));
             }
@@ -1874,7 +1945,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
             const auto copied_plan_report=from_utf8(read_manual_clipboard_text(dialog));
             require(copied_plan_report.find(
                 L"Raw name postimages independently rederived: local 2, joint online 0")!=std::wstring::npos &&
-                copied_plan_report.find(L"SDK filename comparison")==std::wstring::npos);
+                copied_plan_report.find(L"SDK filename comparison")==std::wstring::npos &&
+                copied_plan_report.find(L"SDK literal destination observations")==std::wstring::npos);
             const auto audit_must_refuse=[&](std::string_view expected) {
                 native_copy_audit_text_to_clipboard(dialog,L"Synthetic stale audit marker");
                 for(const bool attention_only:{false,true}) {
