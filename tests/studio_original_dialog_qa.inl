@@ -310,6 +310,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
     // This gate is mandatory: a hidden/non-Find grid must not skip scope QA.
     require(state->metadata_track_list != nullptr);
     const auto original_entries=state->entries;
+    const auto original_table=state->table;
+    const auto original_analyses=state->analyses;
+    const auto original_decisions=state->review_decisions;
     const auto original_order=state->track_view_order;
     const auto original_summaries=state->track_summaries;
     const auto original_labels=state->cached_track_sort_labels;
@@ -325,6 +328,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
     const auto restore=[&] {
         state->updating_track_selection=true;
         state->entries=original_entries;
+        state->table=original_table;
+        state->analyses=original_analyses;
+        state->review_decisions=original_decisions;
         state->track_view_order=original_order;
         state->track_summaries=original_summaries;
         state->cached_track_sort_labels=original_labels;
@@ -357,6 +363,11 @@ void run_studio_original_dialog_qa(HWND dialog) {
             entry.observed_physical_key="synthetic-id-"+std::to_string(i);
             entry.observed_source_guard="synthetic-guard-"+std::to_string(i);
         }
+        // Scope-only fixtures must still present a consistent joint plan.
+        // These are synthetic analysis/route values, not host observations.
+        state->analyses.assign(12,original_analyses.front());
+        state->review_decisions.assign(12,original_decisions.front());
+        state->table=djmeta::describe_batch_preview(current_batch_route_inputs(*state));
         const auto project=[&](std::vector<std::size_t> order,
                                std::vector<std::size_t> selected) {
             state->track_view_order=std::move(order);
@@ -429,6 +440,49 @@ void run_studio_original_dialog_qa(HWND dialog) {
             make_playable_location(state->entries[10].input.source_path.c_str(),0));
         state->stale=true; rejected(); state->stale=false;
         state->show_candidate=false; rejected(); state->show_candidate=true;
+        project({2,10},{2,10}); accepted({2,10});
+        // A physically admissible marked scope is not enough when the
+        // original joint route audit rejects the current table. Exercise
+        // the actual native notification and disabled command dispatch.
+        ++state->table.raw_collision_items;
+        project({2,10},{2,10});
+        const auto denied_gate=marked_precision_cue_decision(*state);
+        require(!denied_gate.preview_allowed &&
+            denied_gate.reason.find(L"file plan stale")!=std::wstring::npos &&
+            !IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE)) &&
+            read_control(dialog,IDC_BATCH_HINT).find(denied_gate.reason)!=std::wstring::npos);
+        require(!qa_bulk_review_dialog_action);
+        qa_review_modal_title=L"Batch Preview";
+        bool command_blocked=false;
+        unsigned warnings=0;
+        qa_bulk_review_dialog_action=[&](HWND modal) {
+            ++warnings;
+            try {
+                for(HWND child=GetWindow(modal,GW_CHILD);child;
+                    child=GetWindow(child,GW_HWNDNEXT)) {
+                    wchar_t text[1024]{};
+                    GetWindowTextW(child,text,1024);
+                    if(std::wstring_view(text).find(denied_gate.reason)!=std::wstring_view::npos)
+                        command_blocked=true;
+                }
+            } catch(...) {}
+            PostMessageW(modal,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),
+                reinterpret_cast<LPARAM>(GetDlgItem(modal,IDOK)));
+        };
+        const HHOOK warning_hook=SetWindowsHookExW(WH_CBT,qa_bulk_review_dialog_hook,nullptr,GetCurrentThreadId());
+        if(!warning_hook) {qa_bulk_review_dialog_action={}; throw std::runtime_error("Precision warning hook unavailable");}
+        // The modal activation can reenter WM_ACTIVATE on the synthetic
+        // source grid. Suppress only the unrelated live-file revalidation;
+        // the Generate command must still reject the real joint audit.
+        const bool prior_checking_snapshot=state->checking_snapshot;
+        state->checking_snapshot=true;
+        SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_GENERATE_CUE,BN_CLICKED),0);
+        state->checking_snapshot=prior_checking_snapshot;
+        UnhookWindowsHookEx(warning_hook);
+        qa_bulk_review_dialog_action={};
+        qa_review_modal_title=L"Confirm bulk metadata review";
+        require(warnings==1 && command_blocked && !state->precision_page_visible);
+        --state->table.raw_collision_items;
         project({2,10},{2,10}); accepted({2,10});
         // Same-count selection replacement must invalidate the captured
         // CUE review, even though the file-plan row count is unchanged.

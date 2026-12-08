@@ -246,6 +246,15 @@ for marker in ("state.online_included_fields.clear();", "state.online_date_targe
                "state.cue_inspections.observe({});", "state.musicbrainz_page_identity.clear();"):
     assert refresh_source.index("!= IDYES) return;") < refresh_source.index(marker) < refresh_source.index("update_table(state);"), "Refresh evidence retirement missing/misordered: "+marker
 assert refresh_source.index("update_master_table(state);") < refresh_source.index("state.refreshing=false;") < refresh_source.index("else show_preview_page(")
+precision_entry_display=batch_rules_guard.split("NativeUnifiedPreviewDecision marked_precision_cue_decision(",1)[1].split("bool marked_precision_cue_ready(",1)[0]
+assert precision_entry_display.index("marked_precision_cue_sources(state)") < precision_entry_display.index("current_unified_preview_decision(state,sources.size())")
+precision_entry_dispatch=batch_rules_guard.split("if (id == IDC_METADATA_GENERATE_CUE && HIWORD(wp) == BN_CLICKED)",1)[1].split("if (id == IDC_BATCH_REFRESH",1)[0]
+assert precision_entry_dispatch.count("probe_host_file_readonly(entry.input.source_path)")==1
+assert precision_entry_dispatch.index("current_unified_preview_decision(*live,source_ids.size())") < precision_entry_dispatch.index("probe_host_file_readonly(entry.input.source_path)")
+for marker in ("GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner", "g_workspace_generation!=generation",
+               "std::vector<PreviewEntry> captured", "live=get_live();", "online_context_version.matches(context)",
+               "final_selection", "final_decision", "if(get_live()) show_precision_page(*state)"):
+    assert marker in precision_entry_dispatch, "Precision CUE dispatch lifetime/decision gate missing: "+marker
 assert "mark_stale_workspace(state);" in refresh_source.split("} catch (...) {",1)[1]
 
 # Search and release completion for BOTH providers must reject context
