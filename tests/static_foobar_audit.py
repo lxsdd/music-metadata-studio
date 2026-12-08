@@ -1380,9 +1380,11 @@ print("PASS: foobar preview is analysis-only; no tag/file write path is present"
 # and no stale warning may be overwritten by post-network UI refresh.
 for token in (
     "void verify_online_source_snapshot(PreviewState& state, const PreviewEntry& entry)",
-    "if (!entry.observed_source_guard.empty() ||",
-    "latest.host_physical_key != entry.observed_physical_key",
-    "latest.source_guard != entry.observed_source_guard",
+    "if (!source_guard.empty() || physical || is_external_cue_locator(path))",
+    "latest.host_physical_key != physical_key",
+    "latest.source_guard != source_guard",
+    "if(current()) mark_stale_workspace(state);",
+    "g_qa_destroy_during_online_check",
     "mark_stale_workspace(state);",
     "if(state.stale) return; // Preserve disabled controls and stale warning.",
     "if(state.stale) return; // Never re-enable actions after file replacement.",
@@ -2459,6 +2461,10 @@ for marker in ("g_workspace_generation!=generation", "live->cue_target_job!=job-
                "finish_external_cue_target_work(*live,job->work,*job->result)"):
     assert marker in cue_target_consume, "CUE publication fence missing: "+marker
 assert cue_target_consume.index("external_cue_target_work_current(*live,job->work)") < cue_target_consume.index("publish_cue_inventory(*live,std::move(fields))")
+assert "const auto completion_lease=g_workspace_owner;" in cue_target_consume
+assert "completion_lease.get()!=live || live->retired" in cue_target_consume
+assert "require_online_context_current(*live,context_version);" in cue_target_consume
+assert "g_qa_cue_retirement_observed" in cue_target_consume
 for marker in ("live->online_close_requested", "live->precision_page_visible", "live->plan_review_visible",
                "current_hint==kCueTargetCheckingHint", "current_hint==kCueTargetCancellingHint"):
     assert marker in cue_target_consume, "CUE completion view/hint ownership missing: "+marker

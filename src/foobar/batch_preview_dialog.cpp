@@ -433,10 +433,22 @@ std::shared_ptr<PreviewState> g_pending_state;
 std::shared_ptr<PreviewState> g_workspace_owner;
 #ifdef MMS_DIALOG_DISPATCH_QA
 bool g_qa_destroy_during_source_check=false;
+bool g_qa_destroy_during_online_check=false;
+bool g_qa_destroy_during_cue_completion=false;
+bool g_qa_cue_retirement_observed=false;
 #endif
 // One native CUE target worker across workspace generations; retired windows
 // request stop, but cannot open a second worker before the old one completes.
 std::shared_ptr<std::stop_source> g_cue_target_job;
+
+bool online_context_current(const PreviewState& state,std::uint64_t version) noexcept {
+    return !state.retired && !state.stale && !state.refreshing &&
+        state.online_context_version.matches(version);
+}
+void require_online_context_current(const PreviewState& state,std::uint64_t version) {
+    if(!online_context_current(state,version))
+        throw std::runtime_error("Online or CUE source context changed; discard the old result.");
+}
 
 // Retire the captured review before any model or page transition. Never
 // cache this receipt as a plan/approval, or carry it over a Refresh.
@@ -766,9 +778,13 @@ void verify_rules_snapshot(const djmeta::RulesTextSnapshot& captured) {
 }
 
 void verify_snapshot(const PreviewEntry& entry) {
-    const auto info = entry.handle->get_info_ref();
+    // Own the minimal witness across the host callback. A nested Refresh
+    // can replace the entry vector even while the workspace itself lives.
+    const auto handle=entry.handle;
+    const auto fingerprint=entry.input_fingerprint;
+    const auto info = handle->get_info_ref();
     const auto latest = metadata_from_file_info(info->info());
-    if (djmeta::fingerprint(latest) != entry.input_fingerprint)
+    if (djmeta::fingerprint(latest) != fingerprint)
         throw std::runtime_error(
             "Metadata changed since this preview was created. "
             "Close and reopen Prepare Tracks.");
@@ -6461,7 +6477,7 @@ ExternalCueTargetResult inspect_external_cue_target_work(
 }
 
 bool external_cue_target_work_current(const PreviewState& state,const ExternalCueTargetWork& work) {
-    if(state.stale || state.refreshing ||
+    if(state.retired || state.stale || state.refreshing ||
        state.selected_track_index!=work.source_index ||
        work.source_index>=state.entries.size() ||
        state.cue_inspections.epoch!=work.plan_epoch)
@@ -6478,7 +6494,8 @@ std::vector<djmeta::online::FieldReviewRow> finish_external_cue_target_work(
     PreviewState& state,ExternalCueTargetWork& work,const ExternalCueTargetResult& result) {
     if(!external_cue_target_work_current(state,work))
         throw std::runtime_error("CUE target inspection expired; inspect current plan again.");
-    const auto& entry=state.entries.at(work.source_index);
+    const auto version=state.online_context_version.current();
+    const auto entry=state.entries.at(work.source_index);
     const auto& literal=work.literal;
     const auto& matched=work.matched;
     const auto& impact=work.impact;
@@ -6492,11 +6509,14 @@ std::vector<djmeta::online::FieldReviewRow> finish_external_cue_target_work(
     // Recheck the original FILE graph after every policy, before publishing.
     if(literal.rewrite.eligible || sdk_policies[0].eligible || sdk_policies[1].eligible) {
         recheck_external_cue_file_dependencies(work.probes,work.parent_probes,entry.input.source_path);
+        require_online_context_current(state,version);
         for(const auto index:matched.file_to_selected_row)
             if(index!=djmeta::cue_unselected_source_row) {
-                const auto& selected=state.entries.at(index);
+                const auto selected=state.entries.at(index);
                 verify_snapshot(selected);
+                require_online_context_current(state,version);
                 const auto live=probe_host_file_readonly(selected.input.source_path);
+                require_online_context_current(state,version);
                 if(live.state!=HostFileState::ExistingFile ||
                    live.host_physical_key!=selected.observed_physical_key ||
                    live.source_guard!=selected.observed_source_guard)
@@ -6506,9 +6526,13 @@ std::vector<djmeta::online::FieldReviewRow> finish_external_cue_target_work(
     }
     // Re-read the exact carrier bytes before displaying any postimage or
     // replacing its path-free receipt. No new file or writer is opened.
-    if(read_cue_raw_on_demand(entry.handle,entry.input.source_path).raw_text!=raw_cue_bytes ||
-       !stable_raw_target_observation(original,probe_host_file_readonly(entry.input.source_path)))
+    require_online_context_current(state,version);
+    if(read_cue_raw_on_demand(entry.handle,entry.input.source_path).raw_text!=raw_cue_bytes)
         throw std::runtime_error("External CUE bytes changed during literal reference preview.");
+    require_online_context_current(state,version);
+    if(!stable_raw_target_observation(original,probe_host_file_readonly(entry.input.source_path)))
+        throw std::runtime_error("External CUE bytes changed during literal reference preview.");
+    require_online_context_current(state,version);
     for(const auto& reference:literal.references) {
         if(rows.size()>=10000)
             throw std::invalid_argument("CUE literal reference display limit reached.");
@@ -6577,6 +6601,7 @@ std::vector<djmeta::online::FieldReviewRow> finish_external_cue_target_work(
     if(!external_cue_target_work_current(state,work))
         throw std::runtime_error("CUE target plan changed during final validation.");
     verify_rules_snapshot(state.captured_rules);
+    require_online_context_current(state,version);
     state.cue_inspections.observe(current_cue_plan_rows(
         state,current_batch_route_inputs(state)));
     state.cue_inspections.record(state.selected_track_index,impact,sidecar,literal.code,target_code);
@@ -6642,8 +6667,12 @@ void consume_external_cue_target_job(HWND dialog,std::uint64_t generation,
         g_cue_target_job.reset();
         return;
     }
+    // This direct SDK callback is not necessarily inside batch_dialog_proc.
+    // Pin the workspace independently until the callback has unwound.
+    const auto completion_lease=g_workspace_owner;
     auto* live=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
-    if(!live || live->workspace_generation!=generation || live->cue_target_job!=job->cancel) {
+    if(!live || completion_lease.get()!=live || live->retired ||
+       live->workspace_generation!=generation || live->cue_target_job!=job->cancel) {
         g_cue_target_job.reset();
         return;
     }
@@ -6663,7 +6692,14 @@ void consume_external_cue_target_job(HWND dialog,std::uint64_t generation,
     g_cue_target_job.reset();
     live->cue_target_job.reset();
     SetDlgItemTextW(dialog,IDC_METADATA_INSPECT_CUE,L"Inspect CUE");
-    if(live->stale || live->refreshing || !live->show_candidate ||
+#ifdef MMS_DIALOG_DISPATCH_QA
+    if(g_qa_destroy_during_cue_completion && !live->retired) {
+        g_qa_destroy_during_cue_completion=false;
+        DestroyWindow(dialog);
+        g_qa_cue_retirement_observed=completion_lease->retired && !g_workspace_owner;
+    }
+#endif
+    if(live->retired || live->stale || live->refreshing || !live->show_candidate ||
        live->online_close_requested || live->precision_page_visible ||
        live->plan_review_visible ||
        !live->online_context_version.matches(context_version) ||
@@ -6690,16 +6726,22 @@ void consume_external_cue_target_job(HWND dialog,std::uint64_t generation,
         if(!external_cue_target_work_current(*live,job->work))
             throw std::runtime_error("CUE target inspection expired; inspect the current plan again.");
         verify_snapshot(live->entries.at(job->work.source_index));
+        require_online_context_current(*live,context_version);
         verify_rules_snapshot(live->captured_rules);
+        require_online_context_current(*live,context_version);
         auto fields=finish_external_cue_target_work(*live,job->work,*job->result);
+        require_online_context_current(*live,context_version);
         publish_cue_inventory(*live,std::move(fields));
-        if(IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation)
+        if(online_context_current(*live,context_version) &&
+           IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation)
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"CUE target inspection completed; read-only evidence, no writes.");
     } catch(const std::exception& e) {
-        if(IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation)
+        if(online_context_current(*live,context_version) &&
+           IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation)
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,(L"CUE target inspection blocked: "+from_utf8(e.what())).c_str());
     } catch(...) {
-        if(IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation)
+        if(online_context_current(*live,context_version) &&
+           IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation)
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"CUE target inspection blocked; inspect again.");
     }
 }
@@ -7211,25 +7253,46 @@ void mark_stale_workspace(PreviewState& state) {
 // provider results. A cached foobar metadb fingerprint alone cannot detect
 // replacement on disk. Only the selected track is probed: no batch-wide scan.
 void verify_online_source_snapshot(PreviewState& state, const PreviewEntry& entry) {
+    const auto version=state.online_context_version.current();
+    const auto* entries=state.entries.data();
+    const auto count=state.entries.size();
+    const auto current=[&] {
+        return online_context_current(state,version) &&
+            state.entries.data()==entries && state.entries.size()==count;
+    };
+    const auto require_current=[&] {
+        if(!current()) throw std::runtime_error("Source context changed during online validation.");
+    };
+    require_current();
+    const auto path=entry.input.source_path;
+    const auto physical_key=entry.observed_physical_key;
+    const auto source_guard=entry.observed_source_guard;
+    const bool physical=entry.input.physical_source_qualified;
     try {
         verify_snapshot(entry);
-        if (!entry.observed_source_guard.empty() ||
-            entry.input.physical_source_qualified ||
-            is_external_cue_locator(entry.input.source_path)) {
-            if (entry.observed_source_guard.empty() ||
-                entry.observed_physical_key.empty())
+#ifdef MMS_DIALOG_DISPATCH_QA
+        if(g_qa_destroy_during_online_check && !state.retired) {
+            g_qa_destroy_during_online_check=false;
+            DestroyWindow(state.dialog);
+        }
+#endif
+        require_current();
+        if (!source_guard.empty() || physical || is_external_cue_locator(path)) {
+            if (source_guard.empty() || physical_key.empty())
                 throw std::runtime_error("Online source lacks a physical identity guard.");
-            const auto latest = probe_host_file_readonly(entry.input.source_path);
+            const auto latest = probe_host_file_readonly(path);
+            require_current();
             if (latest.state != HostFileState::ExistingFile ||
-                latest.host_physical_key != entry.observed_physical_key ||
-                latest.source_guard != entry.observed_source_guard)
+                latest.host_physical_key != physical_key ||
+                latest.source_guard != source_guard)
                 throw std::runtime_error(
                     "Physical source changed during the online lookup. Refresh snapshot.");
         }
         // External/embedded CUE has an independent original raw-text check
         // in each search/release publication path, including virtual subsongs.
     } catch (...) {
-        mark_stale_workspace(state);
+        // An old callback must not stale a newer capture after Refresh.
+        if(current()) mark_stale_workspace(state);
         throw;
     }
 }
@@ -7891,6 +7954,7 @@ void consume_beatport_public_network(HWND dialog,PreviewState& state) {
     }
     try {
         update_live_provider_controls(state);
+        if(state.retired) return;
         if(cancelled) {
             update_metadata_table(state);
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,
@@ -7908,9 +7972,11 @@ void consume_beatport_public_network(HWND dialog,PreviewState& state) {
            ctx->source_index>=state.entries.size() ||
            state.selected_track_index!=ctx->source_index)
             throw std::invalid_argument("Public-page request is stale.");
-        const auto& entry=state.entries[ctx->source_index];
+        const auto entry=state.entries[ctx->source_index];
+        require_online_context_current(state,ctx->context_version);
         verify_online_source_snapshot(state,entry);
         verify_rules_snapshot(state.captured_rules);
+        require_online_context_current(state,ctx->context_version);
         if(!entry.input.physical_source_qualified ||
            entry.handle->get_subsong_index()!=0 ||
            is_external_cue_locator(entry.input.source_path))
@@ -7936,8 +8002,10 @@ void consume_beatport_public_network(HWND dialog,PreviewState& state) {
             }
         }
         auto grouped=group_musicbrainz_release_rows(reviewed.fields);
+        require_online_context_current(state,ctx->context_version);
         verify_online_source_snapshot(state,entry);
         verify_rules_snapshot(state.captured_rules);
+        require_online_context_current(state,ctx->context_version);
         state.candidate_rows=std::move(grouped.summary);
         state.musicbrainz_detail_groups=std::move(grouped.detail);
         state.candidate_source_index=ctx->source_index;
@@ -7957,14 +8025,16 @@ void consume_beatport_public_network(HWND dialog,PreviewState& state) {
             L"Public Beatport HTML (unverified website facts). Independent "
             L"track/mix/ISRC/duration comparison only; never auto-stage or write.";
         update_metadata_table(state);
+        if(!online_context_current(state,ctx->context_version)) return;
         // One real user-triggered, source-verified comparison, not a write.
         // Failed, canceled or partial searches do not create history.
         record_preview_history(state,PreviewHistoryKind::BeatportTrack,
             1,1,1,ctx->source_index);
+        if(!online_context_current(state,ctx->context_version)) return;
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,
             state.search_attempt_notice.c_str());
     } catch(const std::exception& error) {
-        if(state.stale) return;
+        if(state.stale || (ctx && !state.online_context_version.matches(ctx->context_version))) return;
         state.search_attempt_notice=L"Beatport public HTML: "+
             from_utf8(error.what())+L" No metadata or files were changed.";
         update_metadata_table(state);
@@ -8180,9 +8250,11 @@ void publish_discogs_search(HWND dialog, PreviewState& state,
        state.selected_track_index!=request.source_index ||
        request.source_index>=state.entries.size())
         throw std::runtime_error("Discogs result discarded: the selected source changed.");
-    const auto& entry=state.entries[request.source_index];
+    const auto entry=state.entries[request.source_index];
+    require_online_context_current(state,request.context_version);
     verify_online_source_snapshot(state, entry);
     verify_rules_snapshot(state.captured_rules);
+    require_online_context_current(state,request.context_version);
     if(request.cue_mode && read_cue_raw_on_demand(
         entry.handle,entry.input.source_path).raw_text!=request.cue_before)
         throw std::runtime_error("CUE changed during Discogs lookup. Retry.");
@@ -8214,8 +8286,10 @@ void publish_discogs_search(HWND dialog, PreviewState& state,
     }
     // The final host recheck is on the UI thread immediately before display;
     // a remote response never becomes tag-write authorization.
+    require_online_context_current(state,request.context_version);
     verify_online_source_snapshot(state, entry);
     verify_rules_snapshot(state.captured_rules);
+    require_online_context_current(state,request.context_version);
     auto browse=discogs_search_rows(result,request.originals);
     state.candidate_rows=std::move(browse.summary);
     state.musicbrainz_detail_groups=std::move(browse.detail);
@@ -8272,9 +8346,15 @@ void publish_discogs_search(HWND dialog, PreviewState& state,
                   state.discogs_result_page<max_search_result_page
                     ? L"Next results page available; select only an exact edition."
                     : L"Select an exact release; Search restarts the plan.");
+    // This is an internal projection reset, not a new user selection.
+    state.updating_musicbrainz_selection=true;
     ListView_SetItemState(state.metadata_list,-1,0,LVIS_SELECTED);
+    state.updating_musicbrainz_selection=false;
+    if(!online_context_current(state,request.context_version)) return;
     update_metadata_table(state);
+    if(!online_context_current(state,request.context_version)) return;
     update_live_provider_controls(state);
+    if(!online_context_current(state,request.context_version)) return;
     if(state.discogs_direct_edition) {
         // The deliberate exact URL search already fetched this edition.
         // Reuse it for read-only Track/CUE field comparison in one action.
@@ -8297,9 +8377,11 @@ void publish_discogs_search(HWND dialog, PreviewState& state,
         state.updating_musicbrainz_selection=false;
         PendingDiscogsContext exact_request=request;
         exact_request.kind=PendingDiscogsContext::Kind::Release;
-        exact_request.context_version=state.online_context_version.current();
+        require_online_context_current(state,request.context_version);
+        if(!state.discogs_direct_edition) return;
+        const auto edition=*state.discogs_direct_edition;
         publish_discogs_release(dialog,state,exact_request,
-                                *state.discogs_direct_edition);
+                                edition);
     } else if(broaden_empty) {
         // Each request remains isolated, cancelable, token-header-only and
         // snapshot-checked. Stop on the first nonempty page or an error.
@@ -8443,9 +8525,11 @@ void publish_discogs_release(HWND dialog, PreviewState& state,
            "release:"+std::to_string(request.release_id))
         throw std::runtime_error(
             "Discogs release selection changed during lookup.");
-    const auto& entry=state.entries[request.source_index];
+    const auto entry=state.entries[request.source_index];
+    require_online_context_current(state,request.context_version);
     verify_online_source_snapshot(state, entry);
     verify_rules_snapshot(state.captured_rules);
+    require_online_context_current(state,request.context_version);
     std::optional<djmeta::CueMetadataInventory> cue;
     djmeta::MetadataDocument originals;
     if(request.cue_mode) {
@@ -8480,6 +8564,7 @@ void publish_discogs_release(HWND dialog, PreviewState& state,
         stageable=djmeta::online::physical_discogs_stageable_evidence(
             edition,originals,physical_duration_ms,flat);
     std::optional<std::pair<std::size_t,std::size_t>> batch_counts;
+    require_online_context_current(state,request.context_version);
     if(!cue && state.entries.size()>1) {
         // A mixed physical/CUE/virtual or oversized album must explain WHY
         // the 2-128 physical match was skipped, never silently disappear.
@@ -8506,6 +8591,7 @@ void publish_discogs_release(HWND dialog, PreviewState& state,
                 const auto& source=state.entries[i];
                 verify_online_source_snapshot(state,source);
                 const auto observed=source.handle->get_info_ref();
+                require_online_context_current(state,request.context_version);
                 const double duration=observed->info().get_length();
                 const std::int64_t ms=duration>0.0 && duration<=36000.0
                     ? static_cast<std::int64_t>(duration*1000.0+0.5):-1;
@@ -8533,8 +8619,10 @@ void publish_discogs_release(HWND dialog, PreviewState& state,
         if(candidate.eligible) cue_preview.emplace(std::move(candidate));
     }
     auto grouped=group_musicbrainz_release_rows(flat);
+    require_online_context_current(state,request.context_version);
     verify_online_source_snapshot(state, entry);
     verify_rules_snapshot(state.captured_rules);
+    require_online_context_current(state,request.context_version);
     // Store verified immutable field evidence, but ONLY for qualified
     // physical sources. A Discogs CUE release still has full read-only
     // comparison, and can never use the physical online staging controls.
@@ -8576,8 +8664,13 @@ void publish_discogs_release(HWND dialog, PreviewState& state,
             std::to_wstring(batch_counts->first)+L"/"+
             std::to_wstring(batch_counts->second)+
             L" uniquely matched; see Batch details (no bulk approval).";
+    // This is an internal projection reset, not a new user selection.
+    state.updating_musicbrainz_selection=true;
     ListView_SetItemState(state.metadata_list,-1,0,LVIS_SELECTED);
+    state.updating_musicbrainz_selection=false;
+    if(!online_context_current(state,request.context_version)) return;
     update_metadata_table(state);
+    if(!online_context_current(state,request.context_version)) return;
     // Exact edition really loaded; optional master-year enrichment is not
     // another review step. Never label a CUE as a physical audio ordinal.
     record_preview_history(state,PreviewHistoryKind::DiscogsEdition,1,1,0,
@@ -8586,7 +8679,8 @@ void publish_discogs_release(HWND dialog, PreviewState& state,
             ? request.source_index : static_cast<std::size_t>(-1));
     // Master lookup is a distinct official GET, initiated only as part of
     // this explicit exact-release Load action, never by browsing or focus.
-    if(state.online_field_snapshot && !edition.master_id.empty()) {
+    if(online_context_current(state,request.context_version) &&
+       state.online_field_snapshot && !edition.master_id.empty()) {
         std::uint64_t id=0;
         const auto [end,ec]=std::from_chars(
             edition.master_id.data(),
@@ -8640,16 +8734,20 @@ void publish_discogs_master_year(
     }
     if(!verified_discogs_master_year(*state.online_physical_edition,*candidate))
         throw std::invalid_argument("Discogs master date provenance is unqualified");
-    const auto& entry=state.entries[ctx.source_index];
+    const auto entry=state.entries[ctx.source_index];
+    require_online_context_current(state,ctx.context_version);
     verify_online_source_snapshot(state,entry);
     verify_rules_snapshot(state.captured_rules);
+    require_online_context_current(state,ctx.context_version);
     if(!entry.input.physical_source_qualified ||
        entry.handle->get_subsong_index()!=0 ||
        is_external_cue_locator(entry.input.source_path))
         throw std::invalid_argument("Master-year stage requires physical audio");
     const auto info=entry.handle->get_info_ref();
     const auto current=metadata_from_file_info(info->info());
-    if(current!=state.online_field_snapshot->physical_before)
+    require_online_context_current(state,ctx.context_version);
+    if(!state.online_field_snapshot || !state.online_physical_edition ||
+       current!=state.online_field_snapshot->physical_before)
         throw std::invalid_argument("Physical tag snapshot changed during master lookup");
     const double seconds=info->info().get_length();
     const auto duration=seconds>0 && seconds<=36000
@@ -8706,8 +8804,10 @@ void consume_discogs_network(HWND dialog, PreviewState& state) {
                  native_workspace_action_ready(state.stale,true)?TRUE:FALSE);
     try {
         update_live_provider_controls(state);
+        if(state.retired) return;
         if(cancelled) {
             update_metadata_table(state);
+            if(state.retired) return;
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,
                 L"Lookup cancelled. Existing comparisons and review decisions "
                 L"were preserved; no files changed.");
@@ -8732,6 +8832,7 @@ void consume_discogs_network(HWND dialog, PreviewState& state) {
                     job->response,context->release_id));
     } catch(const std::exception& error) {
         if(state.stale) return; // Preserve disabled controls and stale warning.
+        if(context && !state.online_context_version.matches(context->context_version)) return;
         state.search_attempt_notice=L"Discogs read-only lookup failed: "+
             from_utf8(error.what())+L" No changes were made.";
         update_metadata_table(state);
@@ -8769,9 +8870,11 @@ void publish_musicbrainz_search(
        state.selected_track_index!=request.source_index ||
        request.source_index>=state.entries.size())
         throw std::runtime_error("MusicBrainz search result discarded after source change.");
-    const auto& entry=state.entries[request.source_index];
+    const auto entry=state.entries[request.source_index];
+    require_online_context_current(state,request.context_version);
     verify_online_source_snapshot(state, entry);
     verify_rules_snapshot(state.captured_rules);
+    require_online_context_current(state,request.context_version);
     if(request.cue_mode && read_cue_raw_on_demand(
         entry.handle,entry.input.source_path).raw_text!=request.cue_before)
         throw std::runtime_error("CUE changed during online search. Retry.");
@@ -8830,8 +8933,10 @@ void publish_musicbrainz_search(
         previous,fresh,request.strategy,append_previous || append_page);
     auto rows=musicbrainz_search_rows(
         merged.result,request.local_title,request.local_artist,request.originals);
+    require_online_context_current(state,request.context_version);
     verify_online_source_snapshot(state, entry);
     verify_rules_snapshot(state.captured_rules);
+    require_online_context_current(state,request.context_version);
     state.candidate_rows=std::move(rows.summary);
     state.musicbrainz_detail_groups=std::move(rows.detail);
     state.musicbrainz_original_title=request.local_title;
@@ -8922,9 +9027,11 @@ void publish_musicbrainz_release(
            request.selected_release_key[1]!=request.release_mbid)
             throw std::runtime_error("MusicBrainz release selection changed during lookup.");
     }
-    const auto& entry=state.entries[request.source_index];
+    const auto entry=state.entries[request.source_index];
+    require_online_context_current(state,request.context_version);
     verify_online_source_snapshot(state, entry);
     verify_rules_snapshot(state.captured_rules);
+    require_online_context_current(state,request.context_version);
     const auto release=djmeta::online::musicbrainz::parse_release_lookup(
         reply,request.release_mbid);
     std::vector<djmeta::online::FieldReviewRow> compared;
@@ -8962,6 +9069,7 @@ void publish_musicbrainz_release(
         // An explicitly selected small album batch gets a whole-selection
         // exact-edition alignment, not one independent title-only guess per
         // file. Never bulk-scan a 54k library during an online lookup.
+        require_online_context_current(state,request.context_version);
         if(state.entries.size()>1) {
             // One common explicit physical-selection scope contract for
             // MusicBrainz and Discogs; never infer host identity from tags.
@@ -8986,6 +9094,7 @@ void publish_musicbrainz_release(
                     const auto& source=state.entries[i];
                     verify_online_source_snapshot(state,source);
                     const auto observed=source.handle->get_info_ref();
+                    require_online_context_current(state,request.context_version);
                     const double duration=observed->info().get_length();
                     const std::int64_t milliseconds=
                         duration>0.0 && duration<=36000.0
@@ -9010,8 +9119,10 @@ void publish_musicbrainz_release(
                 "Physical tags changed during MusicBrainz release comparison.");
     }
     auto grouped=group_musicbrainz_release_rows(compared);
+    require_online_context_current(state,request.context_version);
     verify_online_source_snapshot(state, entry);
     verify_rules_snapshot(state.captured_rules);
+    require_online_context_current(state,request.context_version);
     state.candidate_rows=std::move(grouped.summary);
     state.musicbrainz_detail_groups=std::move(grouped.detail);
     if(request.direct_release) {
@@ -9066,8 +9177,13 @@ void publish_musicbrainz_release(
             : L"Exact MusicBrainz edition and physical tracklist compared. "
               L"Unmatched or unverified fields are blocked; comparison only. "
               L"No tag selection or file writes.";
+    // This is an internal projection reset, not a new user selection.
+    state.updating_musicbrainz_selection=true;
     ListView_SetItemState(state.metadata_list,-1,0,LVIS_SELECTED);
+    state.updating_musicbrainz_selection=false;
+    if(!online_context_current(state,request.context_version)) return;
     update_metadata_table(state);
+    if(!online_context_current(state,request.context_version)) return;
     record_preview_history(state,PreviewHistoryKind::MusicBrainzEdition,
         1,1,0,
         !request.cue_mode && entry.input.physical_source_qualified &&
@@ -9092,8 +9208,10 @@ void consume_musicbrainz_network(HWND dialog, PreviewState& state) {
                  native_workspace_action_ready(state.stale,true)?TRUE:FALSE);
     try {
         update_live_provider_controls(state);
+        if(state.retired) return;
         if(cancelled) {
             update_metadata_table(state);
+            if(state.retired) return;
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,
                 L"Lookup cancelled. Existing comparisons and review decisions "
                 L"were preserved; no files changed.");
@@ -9114,7 +9232,7 @@ void consume_musicbrainz_network(HWND dialog, PreviewState& state) {
             // action and only while its source, kind and request generation
             // remain valid. No writer and no foobar UI-thread wait.
             const bool qualified =
-                !state.stale && !state.refreshing && state.show_candidate &&
+                !state.retired && !state.stale && !state.refreshing && state.show_candidate &&
                 !state.discogs_provider_selected && state.musicbrainz_live_view &&
                 state.musicbrainz_kind==request->kind &&
                 state.selected_track_index==request->source_index &&
@@ -9134,6 +9252,7 @@ void consume_musicbrainz_network(HWND dialog, PreviewState& state) {
         }
     } catch(const std::exception& error) {
         if(state.stale) return; // Never re-enable actions after file replacement.
+        if(request && !state.online_context_version.matches(request->context_version)) return;
         state.search_attempt_notice=L"MusicBrainz read-only lookup failed: "+
             from_utf8(error.what())+L" No files were changed.";
         update_metadata_table(state);
@@ -13706,7 +13825,8 @@ void show_batch_preview_dialog(
                 // A new physical selection, even at the same count, cannot
                 // inherit the previous review/file plan/CUE dispatch approval.
                 mark_stale_workspace(*existing);
-                SetDlgItemTextW(g_workspace,IDC_BATCH_HINT,
+                if(existing->retired) return;
+                SetDlgItemTextW(existing_dialog,IDC_BATCH_HINT,
                     L"BLOCKED: different foobar physical selection. "
                     L"Previous review/file plan/CUE decisions are stale. "
                     L"Close this workspace and reopen for the new selection. No writes.");
@@ -13784,6 +13904,51 @@ void show_batch_preview_dialog(
             SendMessageW(created,WM_ACTIVATE,WA_ACTIVE,0);
             if(!g_workspace_owner || g_workspace_owner->retired || g_workspace_owner->stale)
                 throw std::runtime_error("Replacement workspace source verification failed");
+            {
+                const auto generation=g_workspace_generation;
+                const std::weak_ptr<PreviewState> old=g_workspace_owner;
+                auto& live=*g_workspace_owner;
+                TabCtrl_SetCurSel(live.tabs,0);
+                show_preview_page(created,live,true,true);
+                live.beatport_offline_selected=true;
+                live.discogs_provider_selected=false;
+                live.selected_track_index=0;
+                PendingBeatportPageContext context;
+                context.source_index=0;
+                context.context_version=live.online_context_version.current();
+                live.beatport_public_context=std::move(context);
+                live.beatport_public_request=std::make_shared<ReadOnlyNetworkJob>();
+                live.beatport_public_request->finished.store(true,std::memory_order_release);
+                g_qa_destroy_during_online_check=true;
+                SendMessageW(created,kReadOnlyNetworkDoneMessage,0,0);
+                const bool retired=!g_qa_destroy_during_online_check && old.expired() &&
+                    !IsWindow(created) && !g_workspace_owner;
+                g_qa_destroy_during_online_check=false;
+                if(!g_workspace) created=create_workspace();
+                if(!retired || !g_workspace_owner || g_workspace_generation<=generation ||
+                   g_workspace_owner->stale)
+                    throw std::runtime_error("Original provider source-check retirement failed");
+            }
+            {
+                const auto generation=g_workspace_generation;
+                const std::weak_ptr<PreviewState> old=g_workspace_owner;
+                const auto version=g_workspace_owner->online_context_version.current();
+                auto job=std::make_shared<ExternalCueTargetJob>();
+                job->cancel->request_stop();
+                job->ready.store(true,std::memory_order_release);
+                g_cue_target_job=g_workspace_owner->cue_target_job=job->cancel;
+                g_qa_cue_retirement_observed=false;
+                g_qa_destroy_during_cue_completion=true;
+                consume_external_cue_target_job(created,generation,version,job,true);
+                const bool retired=!g_qa_destroy_during_cue_completion &&
+                    g_qa_cue_retirement_observed && old.expired() &&
+                    !IsWindow(created) && !g_workspace_owner && !g_cue_target_job;
+                g_qa_destroy_during_cue_completion=false;
+                if(!g_workspace) created=create_workspace();
+                if(!retired || !g_workspace_owner || g_workspace_generation<=generation ||
+                   g_workspace_owner->stale)
+                    throw std::runtime_error("Original direct CUE completion retirement failed");
+            }
             run_studio_original_dialog_qa(created);
             run_precision_original_dialog_qa(created,[](HWND window) {
                 auto* current=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(window,GWLP_USERDATA));
