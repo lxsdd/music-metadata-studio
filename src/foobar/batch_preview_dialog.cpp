@@ -6943,8 +6943,8 @@ std::vector<PreviewEntry> capture_preview(
 void mark_stale_workspace(PreviewState& state) {
     if (state.stale) return;
     state.stale = true;
-    if(state.cue_target_job) state.cue_target_job->request_stop();
     hide_plan_review(state);
+    if(state.cue_target_job) state.cue_target_job->request_stop();
     hide_precision_page(state);
     if (TabCtrl_GetCurSel(state.tabs)==4) {
         TabCtrl_SetCurSel(state.tabs,0);
