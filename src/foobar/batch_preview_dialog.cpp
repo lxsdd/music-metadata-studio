@@ -236,6 +236,7 @@ struct PreviewState {
     bool modeless_registered = false;
     NativeQueryKeyboardState query_keyboard;
     std::uint64_t workspace_generation = 0;
+    std::uint64_t workflow_revision = 0; // Rebuilt route/review or CUE evidence supersedes an audit.
     bool stale = false;
     bool retired = false; // HWND teardown is terminal even while a dispatch lease survives.
 #if defined(MMS_ENABLE_PHYSICAL_WRITES)
@@ -1107,6 +1108,7 @@ void refresh_file_location_projection(PreviewState& state,
 }
 
 void update_table(PreviewState& state) {
+    ++state.workflow_revision;
     hide_plan_review(state);
     // Invalidate the display cache before owner-data notifications remap rows.
     state.file_preview_gate_ready=false;
@@ -1240,10 +1242,37 @@ void verify_audit_sdk_postimage(
         throw std::invalid_argument("Detached SDK postimage differs from reviewed tags or technical information.");
 }
 
+// All read-only audit consumers must observe one native workflow revision.
+// A CUE/SDK callback can synchronously rebuild the parent or retire its HWND.
+struct NativeWorkflowAuditFence {
+    std::shared_ptr<PreviewState> lease;
+    const PreviewState* owner;
+    HWND dialog;
+    std::uint64_t generation, revision;
+    decltype(std::declval<PreviewState>().online_context_version.current()) context;
+    explicit NativeWorkflowAuditFence(const PreviewState& state)
+        : lease(g_workspace_owner), owner(&state), dialog(state.dialog),
+          generation(state.workspace_generation), revision(state.workflow_revision),
+          context(state.online_context_version.current()) {}
+    bool current() const noexcept {
+        return lease.get()==owner && g_workspace_owner==lease && !owner->retired &&
+            !owner->stale && !owner->refreshing && !owner->checking_snapshot &&
+            IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation &&
+            GetWindowLongPtrW(dialog,GWLP_USERDATA)==reinterpret_cast<LONG_PTR>(owner) &&
+            owner->workflow_revision==revision && owner->online_context_version.matches(context);
+    }
+    void require_current() const {
+        if(!current()) throw std::invalid_argument("Workflow audit changed during validation; retry.");
+    }
+};
+
 std::wstring workflow_audit_summary(
     const PreviewState& state,
     std::optional<djmeta::WorkflowOnlineSourceCounts>* verified_online=nullptr) {
     if(verified_online) verified_online->reset();
+    const NativeWorkflowAuditFence fence(state);
+    fence.require_current();
+    std::optional<djmeta::WorkflowOnlineSourceCounts> online_receipt;
     verify_rules_snapshot(state.captured_rules);
     const auto audit=djmeta::audit_workflow_preview(
         state.table,state.analyses,state.review_decisions);
@@ -1300,7 +1329,7 @@ std::wstring workflow_audit_summary(
     std::size_t sdk_exact_noops=0;
     TitleformatBatchEvaluator audit_formatter;
     for(std::size_t track=0;track<state.entries.size();++track) {
-        const auto& entry=state.entries[track];
+        const auto entry=state.entries[track];
         if(!entry.input.physical_source_qualified ||
            entry.handle->get_subsong_index()!=0 ||
            is_external_cue_locator(entry.input.source_path)) {
@@ -1311,13 +1340,16 @@ std::wstring workflow_audit_summary(
            !state.online_included_fields.empty())
             continue; // The mixed local + online branch below validates it.
         verify_snapshot(entry);
+        fence.require_current();
         const auto latest=probe_host_file_readonly(entry.input.source_path);
+        fence.require_current();
         if(latest.state!=HostFileState::ExistingFile ||
            latest.host_physical_key!=entry.observed_physical_key ||
            latest.source_guard!=entry.observed_source_guard)
             throw std::runtime_error(
                 "Batch audit: physical source changed; refresh whole batch.");
         const auto info=entry.handle->get_info_ref();
+        fence.require_current();
         const auto current=metadata_from_file_info(info->info());
         djmeta::UnifiedReviewBatchReprobe local;
         local.normalizer.live.captured={
@@ -1336,7 +1368,9 @@ std::wstring workflow_audit_summary(
                 "Batch audit: local physical source postimage unqualified: "+
                 post.rejection);
         verify_local_route_postimage(entry,info->info(),post.physical,audit_formatter);
+        fence.require_current();
         verify_audit_sdk_postimage(info->info(),local.normalizer.live.captured,latest,post.physical);
+        fence.require_current();
         ++verified_local_raw_names;
         if(!post.physical.changed) ++sdk_exact_noops;
         ++verified_local_sources;
@@ -1359,7 +1393,7 @@ std::wstring workflow_audit_summary(
            track>=state.review_decisions.size())
             throw std::invalid_argument(
                 "Batch audit: selected online source evidence is missing.");
-        const auto& entry=state.entries[track];
+        const auto entry=state.entries[track];
         verify_snapshot(entry);
         if(!entry.input.physical_source_qualified ||
            entry.handle->get_subsong_index()!=0 ||
@@ -1373,6 +1407,7 @@ std::wstring workflow_audit_summary(
             throw std::runtime_error(
                 "Batch audit: selected online physical source changed; refresh.");
         const auto info=entry.handle->get_info_ref();
+        fence.require_current();
         const auto current=metadata_from_file_info(info->info());
         djmeta::UnifiedReviewBatchReprobe unified;
         unified.normalizer.live.captured={
@@ -1400,8 +1435,10 @@ std::wstring workflow_audit_summary(
             latest.source_guard,state.analyses[track],
             state.analyses[track].ruleset_revision,state.review_decisions[track]);
         verify_local_route_postimage(entry,info->info(),local,audit_formatter);
+        fence.require_current();
         verify_audit_sdk_postimage(info->info(),unified.normalizer.live.captured,
             latest,combined.physical);
+        fence.require_current();
         ++verified_local_raw_names;
         if(!combined.physical.changed) ++sdk_exact_noops;
         if(state.online_raw_route_valid) {
@@ -1409,6 +1446,7 @@ std::wstring workflow_audit_summary(
                 info->info(),current,entry.route_expression);
             const auto after=audit_formatter.evaluate(entry.handle->get_location(),
                 info->info(),combined.physical.planned,entry.route_expression);
+            fence.require_current();
             if(before!=state.online_raw_route_before ||
                after!=state.online_raw_route_after ||
                before.size()>2048 || after.size()>2048 ||
@@ -1419,7 +1457,7 @@ std::wstring workflow_audit_summary(
             ++verified_joint_raw_names;
         }
         if(verified_online)
-            *verified_online=djmeta::WorkflowOnlineSourceCounts{
+            online_receipt=djmeta::WorkflowOnlineSourceCounts{
                 track,combined.physical.explicitly_changed,
                 combined.normalizer_changed_fields,
                 combined.online_changed_fields,
@@ -1449,7 +1487,9 @@ std::wstring workflow_audit_summary(
         L". Detached SDK tag checks include "+std::to_wstring(sdk_exact_noops)+
         L" exact no-op sources. Raw names remain advisory, not final FileOps targets.";
     report+=L"\n"+cue_inspection_summary(state);
-    report+=L"\n"+studio_precision_cue_audit_summary(state.dialog);
+    const auto precision_summary=studio_precision_cue_audit_summary(state.dialog);
+    fence.require_current();
+    report+=L"\n"+precision_summary;
     if(state.cue_value_preview)
         report+=L"\nCUE: independent read-only postimage; not a batch write.";
     std::size_t listed=0;
@@ -1470,6 +1510,8 @@ std::wstring workflow_audit_summary(
             L"Raw paths are not sanitized foobar FileOps destinations. "
             L"Source/target/CUE preflight and one final batch confirmation "
             L"are still required. No tags, CUE, audio or files were changed.";
+    fence.require_current();
+    if(verified_online) *verified_online=std::move(online_receipt);
     return report;
 }
 
@@ -1897,6 +1939,7 @@ void show_workflow_audit(HWND dialog,PreviewState& state) {
     // and validate the report completely before replacing any visible UI.
     const auto owner=reinterpret_cast<LONG_PTR>(&state);
     const auto generation=state.workspace_generation;
+    const NativeWorkflowAuditFence fence(state);
     const auto report=workflow_audit_summary(state);
     // The CUE child can revalidate its parent during the shared audit.
     // Do not publish a report for a retired or newly stale workspace.
@@ -1923,6 +1966,7 @@ void show_workflow_audit(HWND dialog,PreviewState& state) {
         throw std::invalid_argument("SDK target sample expired; preview again.");
     verify_rules_snapshot(state.captured_rules);
     for(const auto& entry:state.entries) verify_snapshot(entry);
+    fence.require_current();
     const auto local_report=report+sdk_names+sdk_targets;
     for(std::size_t i=0;i<local_report.size();++i) {
         if(local_report[i]==L'\n' && (i==0 || local_report[i-1]!=L'\r')) text+=L'\r';
@@ -1942,6 +1986,7 @@ void show_workflow_audit(HWND dialog,PreviewState& state) {
     }
     if(!SetWindowTextW(state.plan_review,text.c_str()))
         throw std::runtime_error("Cannot display native plan review.");
+    if(!fence.current()) return;
     native_workspace_pop_tooltips(state.help_tooltips,
         {state.metadata_track_list,state.metadata_list,state.musicbrainz_details,state.list});
     state.plan_review_hidden_controls=std::move(hidden);
@@ -6604,6 +6649,7 @@ std::vector<djmeta::online::FieldReviewRow> finish_external_cue_target_work(
     require_online_context_current(state,version);
     state.cue_inspections.observe(current_cue_plan_rows(
         state,current_batch_route_inputs(state)));
+    ++state.workflow_revision;
     state.cue_inspections.record(state.selected_track_index,impact,sidecar,literal.code,target_code);
     return rows;
 }
@@ -12422,6 +12468,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
             // Render all selected CUE fields together in the existing
             // modeless comparison grid, without a truncated modal popup.
+            ++state->workflow_revision;
             state->cue_value_preview=proposal;
             state->cue_value_preview_indices=selected_indices;
             update_online_field_preview_controls(*state);

@@ -2339,7 +2339,7 @@ for marker in (
 if "MessageBoxW(" in native_plan_review:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: successful plan review must be modeless")
 for marker in (
-    "void update_table(PreviewState& state) {\n    hide_plan_review(state);",
+    "void update_table(PreviewState& state) {\n    ++state.workflow_revision;\n    hide_plan_review(state);",
     "void invalidate_online_request(PreviewState& state) {\n    hide_plan_review(state);",
     "state.stale = true;\n    hide_plan_review(state);",
     "if(id==IDC_BATCH_PLAN_REVIEW) return TRUE;",
@@ -2511,6 +2511,9 @@ native_summary_source=workspace_dialog.split(
 for marker in (
     "verify_rules_snapshot(state.captured_rules);",
     "if(verified_online) verified_online->reset();",
+    "const NativeWorkflowAuditFence fence(state);",
+    "fence.require_current();",
+    "if(verified_online) *verified_online=std::move(online_receipt);",
     "if(verified_online)",
     "djmeta::WorkflowOnlineSourceCounts{",
     "combined.physical.explicitly_changed",
