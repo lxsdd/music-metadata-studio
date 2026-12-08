@@ -3135,11 +3135,38 @@ void update_online_release_load_button(PreviewState& state) {
     update_online_field_preview_controls(state);
 }
 
+// A display-only sort/filter must not discard a live source-bound online
+// context or retarget it to another marked track. In particular a pending
+// lookup may complete while its detail source is hidden by a Review filter.
+bool master_detail_context_retained(const PreviewState& state) {
+    return !state.online_included_fields.empty() ||
+        state.online_field_snapshot.has_value() ||
+        state.online_physical_edition.has_value() ||
+        state.musicbrainz_request || state.discogs_request ||
+        state.beatport_public_request || state.cue_target_job ||
+        (state.candidate_source_index==state.selected_track_index &&
+            (!state.candidate_rows.empty() || state.musicbrainz_live_view ||
+             state.discogs_live_view || state.cue_inspection_mode ||
+             state.cue_candidate_comparison_mode));
+}
+
+std::wstring master_detail_filter_notice(const PreviewState& state) {
+    if(!state.show_metadata || state.selected_track_index>=state.entries.size() ||
+       !master_detail_context_retained(state) ||
+       std::find(state.track_view_order.begin(),state.track_view_order.end(),
+                 state.selected_track_index)!=state.track_view_order.end())
+        return {};
+    return L" Current detail source is hidden by the track filter; its evidence "
+           L"is retained. Clear the track filter to see that source. "
+           L"Marked tracks are a separate action scope.";
+}
+
 // Every Review refresh uses the live dispatch audit, including selection,
 // Accept/Reject/Reset and Undo; a tab-switch-only suffix goes stale.
 void set_joint_preview_hint(PreviewState& state, const std::wstring& detail) {
     const auto decision=current_unified_preview_decision(state,state.entries.size());
-    const auto hint=detail+L" Unified review/file/CUE: "+decision.reason;
+    const auto hint=detail+master_detail_filter_notice(state)+
+        L" Unified review/file/CUE: "+decision.reason;
     SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
         native_workspace_display_hint(state.stale,hint.c_str()));
 }
@@ -3364,7 +3391,8 @@ void update_metadata_table(PreviewState& state) {
             : native_empty_online_candidate_hint(
                 state.discogs_provider_selected,
                 state.beatport_offline_selected);
-        const auto joint_hint=hint+L" Precision CUE entry: "+precision_gate.reason;
+        const auto joint_hint=hint+master_detail_filter_notice(state)+
+            L" Precision CUE entry: "+precision_gate.reason;
         SetDlgItemTextW(state.dialog, IDC_BATCH_HINT,
             native_workspace_display_hint(state.stale,joint_hint.c_str()));
         return;
@@ -3532,17 +3560,18 @@ void update_master_table(PreviewState& state) {
     std::vector<std::size_t> selected;
     for (const auto id : previously_selected)
         if (visible.count(id) != 0) selected.push_back(id);
-    // Filtering may remove every explicitly marked row. Keep a visible
-    // detail/focus target, but NEVER turn it into an LVIS_SELECTED action
-    // scope: Generate CUE and batch review require a deliberate mark.
-    if (!selected.empty() &&
-        std::find(selected.begin(), selected.end(), state.selected_track_index) == selected.end())
-        state.selected_track_index = selected.front();
-    else if (selected.empty())
-        state.selected_track_index = state.track_view_order.empty()
-            ? state.track_summaries.size()
-            : (visible.count(state.selected_track_index)
-                ? state.selected_track_index : state.track_view_order.front());
+    // Detail identity and the marked action scope are independent. Sorting
+    // or filtering cannot replace a visible current source just because it
+    // is unmarked (including an explicitly chosen navigation target).
+    // If its live evidence is hidden, keep that source until explicit
+    // navigation; never invent marks or silently retire its provider state.
+    const bool current_visible=visible.count(state.selected_track_index)!=0;
+    const bool retain_hidden=state.selected_track_index<state.entries.size() &&
+        master_detail_context_retained(state);
+    if(!current_visible && !retain_hidden)
+        state.selected_track_index=!selected.empty()?selected.front():
+            state.track_view_order.empty()?state.track_summaries.size():
+            state.track_view_order.front();
     if (!state.metadata_track_list) return;
     state.updating_track_selection = true;
     ListView_SetItemCountEx(state.metadata_track_list,
