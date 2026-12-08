@@ -10234,10 +10234,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         }
     }
 
-    const auto owner=g_workspace_owner;
+    const auto dispatch_lease=g_workspace_owner;
     auto* state = reinterpret_cast<PreviewState*>(
         GetWindowLongPtrW(dialog, GWLP_USERDATA));
-    if (!state || owner.get()!=state || state->retired) return FALSE;
+    if (!state || dispatch_lease.get()!=state || state->retired) return FALSE;
 
     if (message == WM_NCDESTROY) {
         // Fence nested dispatch before any teardown call can reenter.
@@ -10276,7 +10276,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         }
         if (g_workspace == dialog) g_workspace=nullptr;
         SetWindowLongPtrW(dialog,GWLP_USERDATA,0);
-        if(g_workspace_owner==owner) g_workspace_owner.reset();
+        if(g_workspace_owner==dispatch_lease) g_workspace_owner.reset();
         // Outstanding dispatch leases release the retired state on unwind.
         return FALSE;
     }
@@ -13761,8 +13761,10 @@ void show_batch_preview_dialog(
             throw std::runtime_error("Modeless workspace retired during activation.");
         return created;
         };
+#ifndef MMS_DIALOG_DISPATCH_QA
+        (void)create_workspace();
+#else
         HWND created=create_workspace();
-#ifdef MMS_DIALOG_DISPATCH_QA
         try {
             // Actual activation -> original source verification -> forced
             // native teardown. The state must die only after dispatch unwinds.

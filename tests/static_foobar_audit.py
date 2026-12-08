@@ -457,10 +457,12 @@ assert close_guard.index("if(state->checking_snapshot)") < close_guard.index("cl
 assert "i, selected_source, source_count," in batch_table_dialog
 # Native retirement releases the HWND's owner but not a nested dispatch lease.
 assert "const auto owner=g_workspace_owner;" in batch_table_dialog
-assert "if (!state || owner.get()!=state || state->retired) return FALSE;" in batch_table_dialog
+assert "const auto dispatch_lease=g_workspace_owner;" in batch_table_dialog
+assert "if (!state || dispatch_lease.get()!=state || state->retired) return FALSE;" in batch_table_dialog
 retirement = batch_table_dialog.split("if (message == WM_NCDESTROY) {",1)[1].split("if (message == kPrecisionCueBackToStudio)",1)[0]
 assert retirement.index("state->retired=true;") < retirement.index("request_stop()")
-assert "g_workspace_owner.reset();" in retirement and "delete state;" not in retirement
+assert "if(g_workspace_owner==dispatch_lease) g_workspace_owner.reset();" in retirement and "delete state;" not in retirement
+assert "#ifndef MMS_DIALOG_DISPATCH_QA\n        (void)create_workspace();\n#else\n        HWND created=create_workspace();" in batch_table_dialog
 assert "if(state.retired) return;\n    if (!fresh) mark_stale_workspace(state);" in batch_table_dialog
 assert "if(state.retired || state.checking_snapshot) return;" in batch_table_dialog
 assert "retired_owner.expired()" in batch_table_dialog
