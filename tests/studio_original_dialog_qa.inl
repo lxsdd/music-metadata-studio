@@ -464,37 +464,20 @@ void run_studio_original_dialog_qa(HWND dialog) {
             denied_gate.reason.find(L"file plan stale")!=std::wstring::npos &&
             !IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE)) &&
             read_control(dialog,IDC_BATCH_HINT).find(denied_gate.reason)!=std::wstring::npos);
-        require(!qa_bulk_review_dialog_action);
-        qa_review_modal_title=L"Batch Preview";
-        bool command_blocked=false;
-        unsigned warnings=0;
-        qa_bulk_review_dialog_action=[&](HWND modal) {
-            ++warnings;
-            try {
-                for(HWND child=GetWindow(modal,GW_CHILD);child;
-                    child=GetWindow(child,GW_HWNDNEXT)) {
-                    wchar_t text[1024]{};
-                    GetWindowTextW(child,text,1024);
-                    if(std::wstring_view(text).find(denied_gate.reason)!=std::wstring_view::npos)
-                        command_blocked=true;
-                }
-            } catch(...) {}
-            PostMessageW(modal,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),
-                reinterpret_cast<LPARAM>(GetDlgItem(modal,IDOK)));
-        };
-        const HHOOK warning_hook=SetWindowsHookExW(WH_CBT,qa_bulk_review_dialog_hook,nullptr,GetCurrentThreadId());
-        if(!warning_hook) {qa_bulk_review_dialog_action={}; throw std::runtime_error("Precision warning hook unavailable");}
-        // The modal activation can reenter WM_ACTIVATE on the synthetic
-        // source grid. Suppress only the unrelated live-file revalidation;
-        // the Generate command must still reject the real joint audit.
-        const bool prior_checking_snapshot=state->checking_snapshot;
-        state->checking_snapshot=true;
+        // The real disabled-button command must return synchronously,
+        // report the same denial inline, and never enter a modal loop or
+        // open the child. No hook or simulated approval is needed.
         SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_GENERATE_CUE,BN_CLICKED),0);
-        state->checking_snapshot=prior_checking_snapshot;
-        UnhookWindowsHookEx(warning_hook);
-        qa_bulk_review_dialog_action={};
-        qa_review_modal_title=L"Confirm bulk metadata review";
-        require(warnings==1 && command_blocked && !state->precision_page_visible);
+        require(!state->precision_page_visible &&
+            !IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE)) &&
+            read_control(dialog,IDC_BATCH_HINT)==denied_gate.reason);
+        project({2,10},{});
+        const auto empty_gate=marked_precision_cue_decision(*state);
+        require(!empty_gate.preview_allowed);
+        SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_GENERATE_CUE,BN_CLICKED),0);
+        require(!state->precision_page_visible &&
+            !IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE)) &&
+            read_control(dialog,IDC_BATCH_HINT)==empty_gate.reason);
         --state->table.raw_collision_items;
         project({2,10},{2,10}); accepted({2,10});
         // Same-count selection replacement must invalidate the captured

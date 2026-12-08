@@ -11559,7 +11559,19 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             return TRUE;
         }
         if (id == IDC_METADATA_GENERATE_CUE && HIWORD(wp) == BN_CLICKED) {
-            const auto source_ids=marked_precision_cue_sources(*state);
+            // Expected admission failures are normal read-only UI states,
+            // not modal errors. In particular a queued/forged BN_CLICKED
+            // on a disabled button must never open a nested message loop.
+            const auto deny_entry=[dialog](const std::wstring& reason) {
+                EnableWindow(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE),FALSE);
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,reason.c_str());
+            };
+            std::vector<std::size_t> source_ids;
+            try { source_ids=marked_precision_cue_sources(*state); }
+            catch(const std::invalid_argument& error) {
+                deny_entry(L"BLOCKED: "+from_utf8(error.what()));
+                return TRUE;
+            }
             metadb_handle_list selected;
             for(const auto source:source_ids)
                 selected.add_item(state->entries[source].handle);
@@ -11619,7 +11631,11 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 });
             };
             const auto blocker=precision_cue_review_callback_blocker(check_review);
-            require_precision_cue_entry_review(blocker);
+            try { require_precision_cue_entry_review(blocker); }
+            catch(const std::invalid_argument&) {
+                if(get_live()) deny_entry(blocker);
+                return TRUE;
+            }
             if(!get_live()) return TRUE;
             auto preview_notice=make_precision_history_recorder(dialog,source_ids,check_review);
             open_studio_precision_cue_generator(dialog,selected,std::move(check_review),

@@ -252,6 +252,9 @@ assert batch_rules_guard.count("state->updating_track_selection=false;\n        
 assert "if(!track && !state->updating_track_selection) {\n                const auto gate=publish_marked_precision_cue_gate(*state);" in batch_rules_guard
 precision_entry_dispatch=batch_rules_guard.split("if (id == IDC_METADATA_GENERATE_CUE && HIWORD(wp) == BN_CLICKED)",1)[1].split("if (id == IDC_BATCH_REFRESH",1)[0]
 assert precision_entry_dispatch.count("probe_host_file_readonly(entry.input.source_path)")==1
+assert "deny_entry(L\"BLOCKED: \"+from_utf8(error.what()));\n                return TRUE;" in precision_entry_dispatch
+assert "if(get_live()) deny_entry(blocker);\n                return TRUE;" in precision_entry_dispatch
+assert precision_entry_dispatch.index("if(get_live()) deny_entry(blocker);") < precision_entry_dispatch.index("open_studio_precision_cue_generator(")
 assert precision_entry_dispatch.index("current_unified_preview_decision(*live,source_ids.size())") < precision_entry_dispatch.index("probe_host_file_readonly(entry.input.source_path)")
 for marker in ("GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner", "g_workspace_generation!=generation",
                "std::vector<PreviewEntry> captured", "live=get_live();", "online_context_version.matches(context)",
