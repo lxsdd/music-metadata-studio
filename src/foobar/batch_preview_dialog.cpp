@@ -6229,6 +6229,14 @@ ExternalCueTargetWork prepare_external_cue_target_work(
     return work;
 }
 
+// RAW observation requires an eligible rewrite; SDK policy observation
+// requires an explicitly staged carrier. Otherwise both graph paths
+// return before observing a destination. Keep the source-only inventory
+// synchronous, without creating an unnecessary modeless worker.
+bool external_cue_target_work_needs_destination_io(const ExternalCueTargetWork& work) {
+    return work.literal.rewrite.eligible || work.graph.carrier_staged;
+}
+
 ExternalCueTargetResult inspect_external_cue_target_work(
     const ExternalCueTargetWork& work,std::stop_token cancel={},abort_callback* sdk_abort=nullptr) {
     const auto& graph=work.graph;
@@ -12160,7 +12168,12 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             auto fields=djmeta::online::cue_original_inventory_rows(inventory);
             if(is_external_cue_locator(entry.input.source_path)) {
                 auto work=prepare_external_cue_target_work(*state,entry,inventory,std::move(fields),raw.raw_text);
-                begin_external_cue_target_job(dialog,*state,std::move(work));
+                if(external_cue_target_work_needs_destination_io(work)) {
+                    begin_external_cue_target_job(dialog,*state,std::move(work));
+                } else {
+                    const auto result=inspect_external_cue_target_work(work);
+                    publish_cue_inventory(*state,finish_external_cue_target_work(*state,work,result));
+                }
                 return TRUE;
             }
             publish_cue_inventory(*state,std::move(fields));

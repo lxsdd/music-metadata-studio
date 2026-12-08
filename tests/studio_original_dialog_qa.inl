@@ -2337,6 +2337,33 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 const auto raw=read_cue_raw_on_demand(cue_fixture_handle,cue_fixture_url);
                 const auto inv=djmeta::inspect_cue_metadata(raw.raw_text,raw.carrier);
                 require(raw.raw_text==cue_fixture_bytes && inv.status==djmeta::CueSyntaxStatus::Parsed);
+                // An unstaged carrier is source inspection only. The real
+                // production phases must retain the original FILE evidence
+                // without requiring a background destination observation.
+                cue_model.entries[1].file_action_explicitly_staged=false;
+                cue_model.table=djmeta::describe_batch_preview(current_batch_route_inputs(cue_model));
+                auto inventory_only_work=prepare_external_cue_target_work(cue_model,
+                    cue_model.entries[1],inv,djmeta::online::cue_original_inventory_rows(inv),raw.raw_text);
+                require(!external_cue_target_work_needs_destination_io(inventory_only_work));
+                const auto inventory_only_result=inspect_external_cue_target_work(inventory_only_work);
+                require(inventory_only_result.target_code=="CUE_RAW_TARGET_NOT_PREVIEWED" &&
+                    !inventory_only_result.sdk_policies[0].eligible && !inventory_only_result.sdk_policies[1].eligible);
+                const auto inventory_only_rows=finish_external_cue_target_work(
+                    cue_model,inventory_only_work,inventory_only_result);
+                require(std::any_of(inventory_only_rows.begin(),inventory_only_rows.end(),[](const auto& row) {
+                    return row.candidate.source_id=="cue-file:1" &&
+                        row.state==djmeta::online::FieldReviewState::Blocked;
+                }));
+                require(cue_model.cue_inspections.export_tsv({1}).find("CUE_RAW_TARGET_NOT_PREVIEWED")!=std::string::npos);
+                require(read_cue_raw_on_demand(cue_fixture_handle,cue_fixture_url).raw_text==cue_fixture_bytes &&
+                    std::filesystem::last_write_time(cue_fixture_path)==cue_fixture_time);
+                cue_model.entries[1].file_action_explicitly_staged=true;
+                cue_model.table=djmeta::describe_batch_preview(current_batch_route_inputs(cue_model));
+                const auto staged_target_work=prepare_external_cue_target_work(cue_model,
+                    cue_model.entries[1],inv,{},raw.raw_text);
+                require(external_cue_target_work_needs_destination_io(staged_target_work));
+                // Existing native worker tests below still cover the staged
+                // target graph and all cancellation/publication fences.
                 const auto inspect_literal=[&](std::string_view expected_code,
                                                std::string_view expected_reference,
                                                std::string_view expected_target="CUE_RAW_TARGET_ALL_MISSING_STABLE") {
