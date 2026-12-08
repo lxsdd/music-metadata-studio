@@ -2264,7 +2264,10 @@ for marker in (
 ):
     if marker not in native_target_inspect:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: joint raw inspection missing "+marker)
-if 'update_table(state);\n    refresh_musicbrainz_detail_rows(state);' not in native_online_change:
+if not all(marker in native_online_change for marker in (
+        'update_table(state);', 'refresh_musicbrainz_detail_rows(state);',
+        'const NativeWorkflowAuditFence fence(state);', 'require_field_current();',
+        'published.revision!=published_revision')):
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: online change did not rebuild batch collisions")
 
 

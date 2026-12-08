@@ -2819,6 +2819,20 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->candidate_source_index=0;
                     TabCtrl_SetCurSel(state->tabs,0); show_preview_page(dialog,*state,true,true);
                     require(qualified_online_field_preview(*state));
+                    const auto prior_date_targets=state->online_date_targets;
+                    const auto prior_online_fields=state->online_included_fields;
+                    const auto prior_joint_route=state->online_raw_route_after;
+                    g_qa_rebuild_during_online_field_check=true;
+                    bool expired=false;
+                    try {change_online_field_preview(*state,IDC_ONLINE_RESET_FIELDS);}
+                    catch(const std::invalid_argument& error) {
+                        expired=std::string_view(error.what())=="Online field review changed during validation; retry.";
+                    }
+                    require(expired && !g_qa_rebuild_during_online_field_check &&
+                        state->online_included_fields==prior_online_fields &&
+                        state->online_date_targets==prior_date_targets &&
+                        state->online_raw_route_after==prior_joint_route &&
+                        state->preview_history.events().size()==joint_events+1);
                     SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_ONLINE_RESET_FIELDS,BN_CLICKED),
                         reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_ONLINE_RESET_FIELDS)));
                     require(state->online_included_fields.empty() && state->online_date_targets.empty() &&

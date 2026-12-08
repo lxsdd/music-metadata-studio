@@ -435,6 +435,7 @@ std::shared_ptr<PreviewState> g_workspace_owner;
 #ifdef MMS_DIALOG_DISPATCH_QA
 bool g_qa_destroy_during_source_check=false;
 bool g_qa_rebuild_during_undo_check=false;
+bool g_qa_rebuild_during_online_field_check=false;
 bool g_qa_destroy_during_online_check=false;
 bool g_qa_destroy_during_cue_completion=false;
 bool g_qa_cue_retirement_observed=false;
@@ -9373,13 +9374,31 @@ void consume_musicbrainz_network(HWND dialog, PreviewState& state) {
 }
 
 void change_online_field_preview(PreviewState& state,int action) {
+    const NativeWorkflowAuditFence fence(state);
+    const auto source=state.selected_track_index;
+    const auto require_field_current=[&] {
+        if(!fence.current() || state.selected_track_index!=source ||
+           state.candidate_source_index!=source || state.online_edition_source!=source ||
+           !state.show_candidate || !state.online_field_snapshot || !state.online_physical_edition)
+            throw std::invalid_argument("Online field review changed during validation; retry.");
+    };
     if(!qualified_online_field_preview(state))
         throw std::invalid_argument(
             "Load a verified exact Discogs edition for a physical audio file first.");
-    const auto& entry=state.entries[state.selected_track_index];
+    require_field_current();
+    const auto entry=state.entries.at(source);
     verify_online_source_snapshot(state,entry);
+#ifdef MMS_DIALOG_DISPATCH_QA
+    if(g_qa_rebuild_during_online_field_check) {
+        g_qa_rebuild_during_online_field_check=false;
+        SendMessageW(state.dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_LOCATION_FILTER,CBN_SELCHANGE),
+            reinterpret_cast<LPARAM>(GetDlgItem(state.dialog,IDC_BATCH_LOCATION_FILTER)));
+    }
+#endif
+    require_field_current();
     verify_rules_snapshot(state.captured_rules);
     const auto info=entry.handle->get_info_ref();
+    require_field_current();
     const auto current=metadata_from_file_info(info->info());
 
     std::set<std::size_t> included(state.online_included_fields.begin(),
@@ -9387,6 +9406,9 @@ void change_online_field_preview(PreviewState& state,int action) {
     auto date_targets=state.online_date_targets;
     const int chosen_target=static_cast<int>(SendDlgItemMessageW(
         state.dialog,IDC_ONLINE_DATE_TARGET,CB_GETCURSEL,0,0));
+    require_field_current();
+    std::optional<std::size_t> selected_group;
+    std::vector<std::size_t> selected_fields;
     if(action==IDC_ONLINE_RESET_FIELDS) {
         included.clear();
         date_targets.clear();
@@ -9421,7 +9443,9 @@ void change_online_field_preview(PreviewState& state,int action) {
         if(!group || *group>=state.musicbrainz_detail_groups.size())
             throw std::invalid_argument(
                 "Edition detail group or native selection expired.");
-        const auto& rows=state.musicbrainz_detail_groups[*group];
+        require_field_current();
+        selected_group=*group;
+        const auto rows=state.musicbrainz_detail_groups[*group];
         int row=-1;
         std::size_t selected_count=0;
         while((row=ListView_GetNextItem(
@@ -9430,6 +9454,8 @@ void change_online_field_preview(PreviewState& state,int action) {
                 state.musicbrainz_details,row,rows.size());
             if(!original)
                 throw std::invalid_argument("Visible edition field identity expired.");
+            require_field_current();
+            selected_fields.push_back(*original);
             const auto& detail=rows[*original];
             const bool is_date=djmeta::online::online_date_requires_explicit_target(
                 detail.candidate);
@@ -9464,6 +9490,7 @@ void change_online_field_preview(PreviewState& state,int action) {
             throw std::invalid_argument(
                 "Highlight one or more fields in the lower comparison table first.");
     }
+    require_field_current();
     const std::vector<std::size_t> proposed(included.begin(),included.end());
     // Recompute the ENTIRE projection against the immutable physical snapshot
     // before committing any in-memory selection. An exception leaves all
@@ -9474,6 +9501,7 @@ void change_online_field_preview(PreviewState& state,int action) {
     // multi-value and embedded-CUE metadata. Changes must be exactly the
     // user-selected provider fields, and tied to host-observed physical ID.
     const auto latest=probe_host_file_readonly(entry.input.source_path);
+    require_field_current();
     if(latest.state!=HostFileState::ExistingFile ||
        latest.host_physical_key!=entry.observed_physical_key ||
        latest.source_guard!=entry.observed_source_guard)
@@ -9536,10 +9564,12 @@ void change_online_field_preview(PreviewState& state,int action) {
     // Both values come from foobar's own Title Formatting runtime,
     // evaluated against the identical physical file_info. No file move,
     // target overwrite or tag write can occur via this preview.
+    require_field_current();
     std::string raw_before,raw_after;
     bool raw_route_valid=false;
     try {
         const auto typed_route=read_choice(state.dialog);
+        require_field_current();
         if(typed_route.display_name==state.current_choice.display_name &&
            typed_route.destination_root==state.current_choice.destination_root &&
            typed_route.titleformat_expression==state.current_choice.titleformat_expression &&
@@ -9563,6 +9593,31 @@ void change_online_field_preview(PreviewState& state,int action) {
         // evidence; they only suppress the optional naming what-if.
         raw_route_valid=false;
     }
+    require_field_current();
+    if(action!=IDC_ONLINE_RESET_FIELDS && SendDlgItemMessageW(
+            state.dialog,IDC_ONLINE_DATE_TARGET,CB_GETCURSEL,0,0)!=chosen_target)
+        throw std::invalid_argument("Online date target changed during validation; retry.");
+    require_field_current();
+    if(selected_group) {
+        const auto group=native_online_selected_candidate_index(
+            state.metadata_list,state.candidate_view_order,state.candidate_rows.size());
+        require_field_current();
+        if(group!=selected_group || *group>=state.musicbrainz_detail_groups.size())
+            throw std::invalid_argument("Online field selection changed during validation; retry.");
+        const auto size=state.musicbrainz_detail_groups[*group].size();
+        std::vector<std::size_t> now;
+        int row=-1;
+        while((row=ListView_GetNextItem(state.musicbrainz_details,row,LVNI_SELECTED))>=0) {
+            const auto original=native_evidence_source_row(state.musicbrainz_details,row,size);
+            require_field_current();
+            if(!original) throw std::invalid_argument("Online field identity expired.");
+            now.push_back(*original);
+        }
+        if(now!=selected_fields)
+            throw std::invalid_argument("Online field selection changed during validation; retry.");
+    }
+    require_field_current();
+    ++state.workflow_revision;
     state.online_raw_route_valid=raw_route_valid;
     state.online_raw_route_before=raw_route_valid?std::move(raw_before):std::string{};
     state.online_raw_route_after=raw_route_valid?std::move(raw_after):std::string{};
@@ -9573,8 +9628,14 @@ void change_online_field_preview(PreviewState& state,int action) {
     // The File Locations table consumes the SAME verified joint raw candidate.
     // This rebuild also checks collisions against every other batch source;
     // no target filesystem observation is trusted or performed here.
+    const auto published_revision=state.workflow_revision+1;
     update_table(state);
+    const NativeWorkflowAuditFence published(state);
+    if(!published.current() || published.revision!=published_revision ||
+       !state.online_context_version.matches(fence.context) ||
+       state.selected_track_index!=source || !state.online_field_preview) return;
     refresh_musicbrainz_detail_rows(state);
+    if(!published.current() || state.selected_track_index!=source || !state.online_field_preview) return;
     const auto& result=*state.online_field_preview;
     const bool year_only_date_target=std::any_of(
         state.online_date_targets.begin(),state.online_date_targets.end(),
