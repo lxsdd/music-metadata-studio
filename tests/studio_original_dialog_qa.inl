@@ -558,6 +558,24 @@ void run_studio_original_dialog_qa(HWND dialog) {
         require(!state->precision_page_visible &&
             read_control(dialog,IDC_BATCH_HINT)==checking_gate.reason &&
             selected_native_view_ids(state->metadata_track_list,state->track_view_order)==in_flight_marks);
+        // A real owner-data mark notification during checking may not
+        // replace the captured detail source or invalidate its evidence.
+        const auto checking_detail=state->selected_track_index;
+        const auto checking_context=state->online_context_version.current();
+        project({2,10},{2},false);
+        state->selected_track_index=2;
+        state->updating_track_selection=false;
+        ListView_SetItemState(state->metadata_track_list,1,LVIS_SELECTED,LVIS_SELECTED);
+        NMLISTVIEW checking_mark{};
+        checking_mark.hdr={state->metadata_track_list,IDC_METADATA_TRACK_LIST,LVN_ITEMCHANGED};
+        checking_mark.iItem=1; checking_mark.uChanged=LVIF_STATE;
+        checking_mark.uOldState=0; checking_mark.uNewState=LVIS_SELECTED;
+        SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_TRACK_LIST,reinterpret_cast<LPARAM>(&checking_mark));
+        require(state->selected_track_index==2 &&
+            selected_native_view_ids(state->metadata_track_list,state->track_view_order)==
+                std::vector<std::size_t>{2} &&
+            state->online_context_version.matches(checking_context));
+        state->selected_track_index=checking_detail;
         state->checking_snapshot=false;
         project({2,10},{2,10}); accepted({2,10});
         // A physically admissible marked scope is not enough when the
@@ -859,13 +877,16 @@ void run_studio_original_dialog_qa(HWND dialog) {
         const auto checking_route=state->entries[0].input.raw_relative_path;
         const auto checking_decisions=state->review_decisions;
         const auto checking_cursor=state->next_issue_cursor;
+        const auto checking_context=state->online_context_version.current();
         state->checking_snapshot=true;
+        state->validation_tab=2;
         update_file_preview_scope_controls(*state);
         file_scope_buttons(false,false,false);
         const auto checking_decision=current_unified_preview_decision(*state,state->entries.size());
         require(!checking_decision.preview_allowed && checking_decision.reason==kSourceValidationPending);
         for(const int command:{IDC_BATCH_APPLY_SELECTED,IDC_BATCH_APPLY_VISIBLE,
-                IDC_BATCH_APPLY_ALL,IDC_BATCH_UNDO,IDC_BATCH_NEXT_ISSUE,IDC_BATCH_NEXT_CUE}) {
+                IDC_BATCH_APPLY_ALL,IDC_BATCH_UNDO,IDC_BATCH_NEXT_ISSUE,IDC_BATCH_NEXT_CUE,
+                IDC_BATCH_REFRESH}) {
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,BN_CLICKED),0);
             require(read_control(dialog,IDC_BATCH_HINT)==checking_decision.reason &&
                 TabCtrl_GetCurSel(state->tabs)==2 && !state->stale &&
@@ -876,8 +897,29 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 state->next_issue_cursor==checking_cursor &&
                 selected_native_view_ids(state->list,state->view_order)==checking_marks);
         }
+        // The original tab veto, fallback after a native selection has
+        // already changed, and owned child Back message must preserve the
+        // live File locations page and its current online generation.
+        NMHDR tab_check{state->tabs,IDC_BATCH_TABS,TCN_SELCHANGING};
+        SendMessageW(dialog,WM_NOTIFY,IDC_BATCH_TABS,reinterpret_cast<LPARAM>(&tab_check));
+        require(GetWindowLongPtrW(dialog,DWLP_MSGRESULT)==TRUE);
+        TabCtrl_SetCurSel(state->tabs,4);
+        tab_check.code=TCN_SELCHANGE;
+        SendMessageW(dialog,WM_NOTIFY,IDC_BATCH_TABS,reinterpret_cast<LPARAM>(&tab_check));
+        require(TabCtrl_GetCurSel(state->tabs)==2 && !state->show_metadata &&
+            !state->precision_page_visible &&
+            state->online_context_version.matches(checking_context));
+        SendMessageW(dialog,kPrecisionCueBackToStudio,0,0);
+        require(TabCtrl_GetCurSel(state->tabs)==2 &&
+            state->online_context_version.matches(checking_context));
+        SendMessageW(dialog,WM_CLOSE,0,0);
+        require(IsWindow(dialog) &&
+            GetWindowLongPtrW(dialog,GWLP_USERDATA)==reinterpret_cast<LONG_PTR>(state) &&
+            state->checking_snapshot &&
+            read_control(dialog,IDC_BATCH_HINT).find(L"close again")!=std::wstring::npos);
         update_workflow_audit_hint(*state);
         assert_display(checking_decision);
+        state->validation_tab=-1;
         state->checking_snapshot=false;
         update_workflow_audit_hint(*state);
         file_scope_buttons(true,true,true);
@@ -3191,6 +3233,41 @@ void run_studio_original_dialog_qa(HWND dialog) {
                             return row.candidate.source_id=="cue-file:1" &&
                                 row.state==djmeta::online::FieldReviewState::Blocked;
                         }));
+                        // Native FILE activation during an already-running
+                        // check must not consume the real inspected graph.
+                        const auto cue_row_it=std::find_if(state->candidate_view_order.begin(),
+                            state->candidate_view_order.end(),[&](std::size_t id) {
+                                return state->candidate_rows.at(id).candidate.source_id=="cue-file:1" &&
+                                    state->candidate_rows.at(id).reason=="cue_raw_routing_impact_not_final_approval";
+                            });
+                        require(cue_row_it!=state->candidate_view_order.end());
+                        const int cue_row=static_cast<int>(cue_row_it-state->candidate_view_order.begin());
+                        ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                        ListView_SetItemState(state->metadata_list,cue_row,
+                            LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+                        const auto forward_receipt=state->cue_inspections.export_tsv({1});
+                        const auto forward_context=state->online_context_version.current();
+                        state->checking_snapshot=true;
+                        NMITEMACTIVATE cue_activation{};
+                        cue_activation.hdr={state->metadata_list,IDC_METADATA_LIST,NM_DBLCLK};
+                        cue_activation.iItem=cue_row;
+                        NMLVKEYDOWN cue_enter{};
+                        cue_enter.hdr={state->metadata_list,IDC_METADATA_LIST,LVN_KEYDOWN};
+                        cue_enter.wVKey=VK_RETURN;
+                        SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&cue_activation));
+                        require(read_control(dialog,IDC_BATCH_HINT)==kSourceValidationPending);
+                        SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&cue_enter));
+                        require(read_control(dialog,IDC_BATCH_HINT)==kSourceValidationPending &&
+                            TabCtrl_GetCurSel(state->tabs)==0 && state->selected_track_index==1 &&
+                            state->cue_inspection_mode && !g_cue_target_job &&
+                            state->cue_inspections.export_tsv({1})==forward_receipt &&
+                            state->online_context_version.matches(forward_context));
+                        state->checking_snapshot=false;
+                        // The same real FILE activation now succeeds.
+                        SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&cue_activation));
+                        require(!state->stale && TabCtrl_GetCurSel(state->tabs)==2 &&
+                            selected_file_navigation_source(*state)==std::size_t{0} &&
+                            state->cue_return && state->cue_return->source_index==1);
                         // Original Related CUE uses a fresh actual FILE
                         // receipt and the selected audio identity, not a row
                         // ordinal. Exercise decline, expired relationship and

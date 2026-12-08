@@ -233,6 +233,7 @@ struct PreviewState {
         std::make_shared<std::atomic_bool>(false);
 #endif
     bool checking_snapshot = false;
+    int validation_tab=-1; // original native tab during a synchronous source check
     bool refreshing = false;
     // Display-only cache of the last full File-plan gate. Selection notifications
     // must not rerun the whole-batch audit; dispatch always recomputes it.
@@ -3850,7 +3851,7 @@ void layout_precision_page(PreviewState& state) {
 
 bool show_precision_page(PreviewState& state) {
     const HWND pane=studio_precision_cue_view(state.dialog);
-    if (!pane || state.stale || state.refreshing) return false;
+    if (!pane || state.stale || state.refreshing || state.checking_snapshot) return false;
     hide_plan_review(state);
     if (!state.precision_page_visible) {
         state.precision_hidden_controls.clear();
@@ -7192,6 +7193,9 @@ void verify_online_source_snapshot(PreviewState& state, const PreviewEntry& entr
 void revalidate_workspace(PreviewState& state, bool full_source_check = false) {
     if (state.stale || state.checking_snapshot || state.refreshing) return;
     state.checking_snapshot = true;
+    state.validation_tab=state.tabs?TabCtrl_GetCurSel(state.tabs):-1;
+    const auto selected_source=state.selected_track_index;
+    const auto source_count=state.entries.size();
     bool fresh = true;
     try {
         verify_rules_snapshot(state.captured_rules);
@@ -7200,7 +7204,7 @@ void revalidate_workspace(PreviewState& state, bool full_source_check = false) {
             // file_info for all 54k sources. Batch decisions and Apply still
             // check ALL captured tags and physical guards.
             if (!native_workspace_should_validate_entry(
-                    i, state.selected_track_index, state.entries.size(),
+                    i, selected_source, source_count,
                     full_source_check))
                 continue;
             const auto& entry = state.entries[i];
@@ -7224,6 +7228,11 @@ void revalidate_workspace(PreviewState& state, bool full_source_check = false) {
     } catch (...) {
         fresh = false;
     }
+    // A selected-source pass must never combine two different focus
+    // identities, even if a nested host notification escaped the UI veto.
+    fresh=fresh && state.selected_track_index==selected_source &&
+        state.entries.size()==source_count;
+    state.validation_tab=-1;
     state.checking_snapshot = false;
     if (!fresh) mark_stale_workspace(state);
 }
@@ -9792,7 +9801,8 @@ void refresh_master_mark_caption(PreviewState& state,bool review_caption=true) {
 
 bool restore_protected_master_marks(PreviewState& state,int first,int last,
                                     UINT old_state,UINT new_state) {
-    if(state.updating_track_selection || state.online_included_fields.empty())
+    if(state.updating_track_selection ||
+       (state.online_included_fields.empty() && !state.checking_snapshot))
         return false;
     state.updating_track_selection=true;
     const auto restored=native_restore_online_master_marks(
@@ -9806,6 +9816,7 @@ bool restore_protected_master_marks(PreviewState& state,int first,int last,
     }
     refresh_master_mark_caption(state);
     SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
+        state.checking_snapshot ? kSourceValidationPending :
         L"Included online fields belong to this source. "
         L"Double-click/Enter to switch with confirmation, or "
         L"Reset online preview. Nothing was discarded.");
@@ -10177,6 +10188,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         return FALSE;
     }
     if (message == kPrecisionCueBackToStudio) {
+        if(state->checking_snapshot) {
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
+            return TRUE;
+        }
         TabCtrl_SetCurSel(state->tabs,0);
         show_preview_page(dialog,*state,true,true);
         SetFocus(state->metadata_track_list);
@@ -10207,6 +10222,15 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         return FALSE; // Let the real dialog procedure emit WM_SIZE/WM_MOVE.
     }
     if (message == WM_CLOSE) {
+        // The synchronous validator may still own references into entries.
+        // Do not destroy the HWND/state underneath a nested UI Close.
+        // An ordinary Close after the check still follows the existing
+        // asynchronous network cancellation and teardown lifecycle.
+        if(state->checking_snapshot) {
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+                L"Source validation still running; close again after it completes.");
+            return TRUE;
+        }
         if(state->cue_target_job) state->cue_target_job->request_stop();
         close_studio_precision_cue_generator(dialog);
         // Closing the modeless workspace must not freeze foobar while an
@@ -10354,6 +10378,31 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     }
     if (message == WM_NOTIFY) {
         const auto* header = reinterpret_cast<const NMHDR*>(lp);
+        // Keep owner-data display/tooltip callbacks live, but do not allow
+        // nested native activations to borrow an incomplete source check.
+        if(header && state->checking_snapshot) {
+            if(header->idFrom==IDC_BATCH_TABS && header->hwndFrom==state->tabs &&
+               (header->code==TCN_SELCHANGING || header->code==TCN_SELCHANGE)) {
+                if(header->code==TCN_SELCHANGING)
+                    SetWindowLongPtrW(dialog,DWLP_MSGRESULT,TRUE);
+                else if(state->validation_tab>=0)
+                    TabCtrl_SetCurSel(state->tabs,state->validation_tab);
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
+                return TRUE;
+            }
+            const bool source_grid=header->hwndFrom==state->metadata_track_list ||
+                header->hwndFrom==state->metadata_list ||
+                header->hwndFrom==state->history_list ||
+                header->hwndFrom==state->list ||
+                header->hwndFrom==state->musicbrainz_details;
+            if(source_grid && (header->code==NM_DBLCLK ||
+               header->code==LVN_COLUMNCLICK ||
+               (header->code==LVN_KEYDOWN &&
+                reinterpret_cast<const NMLVKEYDOWN*>(lp)->wVKey==VK_RETURN))) {
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
+                return TRUE;
+            }
+        }
         if (header && header->idFrom == IDC_BATCH_TABS &&
             header->code == TCN_SELCHANGE) {
             dismiss_workspace_tooltips(*state);
@@ -10602,9 +10651,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             const auto* changing=reinterpret_cast<const NMLISTVIEW*>(lp);
             if(changing && native_online_source_selection_veto(
                 *changing,state->track_view_order,state->selected_track_index,
-                !state->online_included_fields.empty(),
+                !state->online_included_fields.empty() || state->checking_snapshot,
                 state->updating_track_selection)) {
                 SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+                    state->checking_snapshot ? kSourceValidationPending :
                     L"Included online fields belong to this source. "
                     L"Double-click/Enter to switch with confirmation, or "
                     L"Reset online preview. Nothing was discarded.");
@@ -10644,6 +10694,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                     refresh_master_mark_caption(*state);
                     return TRUE;
                 }
+            }
+            if(state->checking_snapshot) {
+                refresh_master_mark_caption(*state);
+                return TRUE;
             }
             const auto track = native_selected_track_change(
                     *changed, state->track_view_order, state->updating_track_selection);
@@ -11721,7 +11775,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     // The existing per-command scope remains the sole validation policy.
     if(state->checking_snapshot &&
        (check_scope!=NativeWorkspaceCheckScope::None || cue_inspection_navigation ||
-        (id==IDC_METADATA_GENERATE_CUE && HIWORD(wp)==BN_CLICKED))) {
+        ((id==IDC_METADATA_GENERATE_CUE || id==IDC_BATCH_REFRESH) &&
+         HIWORD(wp)==BN_CLICKED))) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
         return TRUE;
     }

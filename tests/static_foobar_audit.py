@@ -443,6 +443,15 @@ assert reentrant_scope.index("if(state->checking_snapshot &&") < reentrant_scope
 assert reentrant_scope.index("SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);") < reentrant_scope.index("revalidate_workspace(*state,")
 assert batch_table_dialog.count("if(state.checking_snapshot) return {false,kSourceValidationPending};")==2
 assert "!state.checking_snapshot &&\n        native_route_preview_snapshot_ready" in batch_table_dialog
+# Refuse nested UI activation before the original navigation handlers;
+# ordinary owner-data paint remains independent of the source check.
+notify_guard = batch_table_dialog.split("if (message == WM_NOTIFY) {",1)[1]
+for token in ("TCN_SELCHANGING", "state->validation_tab", "header->code==NM_DBLCLK",
+              "header->code==LVN_COLUMNCLICK", "kSourceValidationPending"):
+    assert token in notify_guard.split("header->code == TCN_SELCHANGE",1)[0], token
+close_guard = batch_table_dialog.split("if (message == WM_CLOSE) {",1)[1]
+assert close_guard.index("if(state->checking_snapshot)") < close_guard.index("close_studio_precision_cue_generator(dialog)")
+assert "i, selected_source, source_count," in batch_table_dialog
 native_scope_header = (foobar / "native_preview_controls.h").read_text(encoding="utf-8")
 for token in ("NativeWorkspaceCheckScope::FullBatch",
               "NativeWorkspaceCheckScope::SelectedSource",
