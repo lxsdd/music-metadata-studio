@@ -1570,7 +1570,7 @@ if not (
 # distinct references must be rechecked together after the initial scan and
 # before publishing even advisory PRESENT/MISSING/ALIAS labels.
 cue_inventory = batch_rules_guard.split(
-    "void append_external_cue_file_reference_evidence(", 1)[1].split(
+    "void recheck_external_cue_file_dependencies(", 1)[1].split(
     "void inspect_selected_raw_targets(", 1)[0]
 if not (
     "for(const auto& [candidate_path,earlier]:parent_probes)" in cue_inventory
@@ -1578,7 +1578,7 @@ if not (
     and "stable_raw_target_observation(observed->second,file_latest)" in cue_inventory
     and cue_inventory.index("stable_raw_destination_parent_chain(earlier,latest)") <
         cue_inventory.index("const auto file_latest=probe_host_file_readonly(candidate_path)")
-    and cue_inventory.count("recheck_file_dependencies();")==2
+    and cue_inventory.count("recheck_external_cue_file_dependencies(")==2
     and "External CUE FILE dependency changed during read-only inspection." in cue_inventory
     and "observed.host_physical_key == original.host_physical_key" in cue_inventory
     and "NOT QUALIFIED: FILE resolves to the CUE carrier itself" in cue_inventory
@@ -2261,7 +2261,7 @@ if '"Copy issues", IDC_BATCH_COPY_ISSUES' not in resources or (
 # The real Inspect CUE action must bind independently probed FILE source
 # physical IDs to selected native audio rows, with a second guard recheck.
 cue_inspect_source=workspace_dialog.split(
-    "void append_external_cue_file_reference_evidence(",1)[1].split(
+    "ExternalCueTargetWork prepare_external_cue_target_work(",1)[1].split(
     "// Always independently derive the literal joint target",1)[0]
 for marker in (
     "djmeta::audit_cue_physical_selection(",
@@ -2274,8 +2274,9 @@ for marker in (
 ):
     if marker not in cue_inspect_source:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: CUE physical-selection source-only bridge missing "+marker)
-if "append_external_cue_file_reference_evidence(*state,entry,inventory,fields,raw.raw_text)" not in workspace_dialog:
-    raise SystemExit("STATIC FOOBAR AUDIT FAIL: native CUE source bridge not invoked")
+if ("prepare_external_cue_target_work(*state,entry,inventory,std::move(fields),raw.raw_text)" not in workspace_dialog or
+    "begin_external_cue_target_job(dialog,*state,std::move(work))" not in workspace_dialog):
+    raise SystemExit("STATIC FOOBAR AUDIT FAIL: native async CUE source bridge not invoked")
 # The provisional reference postimage must consume the exact original bytes
 # and complete source-linked graph, not act as a final FileOps resolver.
 for marker in (
@@ -2296,7 +2297,7 @@ for marker in (
 # just the carrier or a selected FILE. It remains separate from final paths.
 cue_literal_targets=workspace_dialog.split(
     "std::string inspect_literal_cue_destination_graph(",1)[1].split(
-    "void append_external_cue_file_reference_evidence(",1)[0]
+    "// All worker inputs are values.",1)[0]
 for marker in (
     "observations.observe(path,root)",
     "literal_destinations_may_alias(item,*direct[j])",
@@ -2313,24 +2314,64 @@ for marker in (
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: native CUE literal target graph missing "+marker)
 cue_shared_pass=workspace_dialog.split("class LiteralDestinationPass",1)[1].split("std::wstring native_sdk_target_review(",1)[0]
 for marker in ("observations_.find(key)", "observations_.emplace(key,LiteralDestinationEvidence{",
-               "observe_literal_destination_readonly(key.first,key.second)",
+               "observe_literal_destination_readonly(key.first,key.second,sdk_abort_)",
                "stable_raw_target_observation(earlier.file,now.file)",
                "stable_raw_destination_parent_chain(earlier.parents,now.parents)",
                "if(finished_ || finishing_) throw", "if(!earlier.qualified()) continue"):
     assert marker in cue_shared_pass, "Missing shared CUE observation pass: "+marker
 assert cue_inspect_source.index("preview_sdk_cue_policy_graphs(") < cue_inspect_source.index("target_observations.finish()") < cue_inspect_source.index("state.cue_inspections.record(")
 assert "std::stop_token cancel_" in cue_shared_pass and "cancel_.stop_requested()" in cue_shared_pass
-assert cue_shared_pass.index("check_cancelled();") < cue_shared_pass.index("observe_literal_destination_readonly(path,root)")
-assert cue_shared_pass.index("finishing_=true;") < cue_shared_pass.index("observe_literal_destination_readonly(key.first,key.second)") < cue_shared_pass.index("finished_=true;")
+assert cue_shared_pass.index("check_cancelled();") < cue_shared_pass.index("observe_literal_destination_readonly(path,root,sdk_abort_)")
+assert cue_shared_pass.index("finishing_=true;") < cue_shared_pass.index("observe_literal_destination_readonly(key.first,key.second,sdk_abort_)") < cue_shared_pass.index("finished_=true;")
 assert cue_shared_pass.count("check_cancelled();")>=6
-assert "const auto graph=capture_cue_destination_graph_context(state,entry);" in cue_inspect_source
+assert "work.graph=capture_cue_destination_graph_context(state,entry);" in cue_inspect_source
 for marker in ("const CueDestinationGraphContext& graph", "graph.batch_size", "graph.source_keys", "graph.root", "observations.check_cancelled()"):
     assert marker in cue_literal_targets, "Missing detached graph input or cancellation: "+marker
 for forbidden in ("PreviewState", "PreviewEntry", "state.entries", "carrier.input", "get_subsong_index()", "GetWindowLongPtrW("):
     assert forbidden not in cue_literal_targets, "Live native state escaped to graph inspection: "+forbidden
 assert 'target_code="CUE_RAW_TARGET_CHANGED_DURING_INSPECTION"' in cue_inspect_source
 assert 'policy.target_code="CUE_RAW_TARGET_CHANGED_DURING_INSPECTION"' in cue_inspect_source
-sdk_cue_graph=workspace_dialog.split("std::array<SdkCuePolicyReview,2> preview_sdk_cue_policy_graphs(",1)[1].split("void append_external_cue_file_reference_evidence(",1)[0]
+# The new production target worker and its SDK-owned callback must never
+# use live window/state/metadb objects in the background. The actual
+# original source checks, plan epoch and current carrier are UI fences.
+cue_target_worker=workspace_dialog.split("ExternalCueTargetResult inspect_external_cue_target_work(",1)[1].split("bool external_cue_target_work_current(",1)[0]
+for forbidden in ("PreviewState", "PreviewEntry", "HWND", "state.", "get_subsong_index()", "cue_inspections.record"):
+    assert forbidden not in cue_target_worker, "Live native state escaped to worker: "+forbidden
+cue_target_job=workspace_dialog.split("void run_external_cue_target_job(",1)[1].split("void begin_external_cue_target_job(",1)[0]
+for marker in ("std::stop_callback stop_bridge", "fb2k::abort_notify host_bridge",
+               "inspect_external_cue_target_work(job.work,job.cancel->get_token(),&combined_abort)",
+               "job.ready.store(true,std::memory_order_release)"):
+    assert marker in cue_target_job, "CUE background cancellation or result fence missing: "+marker
+for forbidden in ("PreviewState", "HWND", "GetWindowLongPtrW(", "SetDlgItemTextW(", "metadb_handle"):
+    assert forbidden not in cue_target_job, "Worker must not access UI/handles: "+forbidden
+cue_target_consume=workspace_dialog.split("void consume_external_cue_target_job(",1)[1].split("void run_external_cue_target_job(",1)[0]
+for marker in ("g_workspace_generation!=generation", "live->cue_target_job!=job->cancel",
+               "live->online_context_version.matches(context_version)", "job->cancel->stop_requested()",
+               "external_cue_target_work_current(*live,job->work)", "verify_snapshot(live->entries.at(job->work.source_index))",
+               "finish_external_cue_target_work(*live,job->work,*job->result)"):
+    assert marker in cue_target_consume, "CUE publication fence missing: "+marker
+assert cue_target_consume.index("external_cue_target_work_current(*live,job->work)") < cue_target_consume.index("publish_cue_inventory(*live,std::move(fields))")
+for marker in ("live->online_close_requested", "live->precision_page_visible", "live->plan_review_visible",
+               "current_hint==kCueTargetCheckingHint", "current_hint==kCueTargetCancellingHint"):
+    assert marker in cue_target_consume, "CUE completion view/hint ownership missing: "+marker
+cue_command_cancel=workspace_dialog.split("// A newer explicit action supersedes a pending CUE inspection.",1)[1].split("// Programmatic edit notifications",1)[0]
+assert "id!=IDC_BATCH_REFRESH" in cue_command_cancel, "Declined Refresh must not cancel a CUE job"
+cue_publish=workspace_dialog.split("void publish_cue_inventory(",1)[1].split("constexpr wchar_t kCueTargetCheckingHint",1)[0]
+assert "refresh_published_cue_location_projection(state)" in cue_publish, "CUE receipt must refresh native file queue"
+cue_projection=workspace_dialog.split("void refresh_published_cue_location_projection(",1)[1].split("const char* issue_status_text(",1)[0]
+assert "refresh_file_location_projection(state,current_batch_route_inputs(state))" in cue_projection
+for forbidden in ("describe_batch_preview(", "cue_inspections.observe(", "verify_snapshot("):
+    assert forbidden not in cue_projection, "Receipt-only projection must not repeat full plan/probe: "+forbidden
+assert "threaded_process::g_run_modeless(callback," in cue_inspect_source
+assert "fb2k::inMainThread([dialog,generation,version,job,aborted]" in cue_inspect_source
+assert "state.cue_inspections.epoch!=work.plan_epoch" in cue_inspect_source
+# Navigation must refuse before any selection/cursor change or nested Inspect.
+cue_nav_gate=workspace_dialog.split("const bool cue_inspection_navigation=",1)[1].split("// A newer explicit action",1)[0]
+for marker in ("id==41301u", "id==IDC_BATCH_NEXT_CUE", "id==IDC_BATCH_BACK_TO_CUE",
+               "if(cue_inspection_navigation && g_cue_target_job)",
+               "state->cue_target_job==g_cue_target_job", "request_stop()", "return TRUE;"):
+    assert marker in cue_nav_gate, "CUE navigation worker-slot gate missing: "+marker
+sdk_cue_graph=workspace_dialog.split("std::array<SdkCuePolicyReview,2> preview_sdk_cue_policy_graphs(",1)[1].split("// All worker inputs are values.",1)[0]
 for marker in ("matched.unselected_files!=0", "!explicitly_staged[id]", "tracks[id].raw_batch_collision",
                "sdk_filename_variants(raw)", "current.names==raw_names",
                "current.names==result[0].names", "djmeta::inspect_cue_raw_route_impact(",
@@ -2458,6 +2499,11 @@ assert parent_scan.index("if(!found_selected_root)") < parent_scan.index("GetFil
 assert parent_scan.index("for(auto it=chain.rbegin();it!=chain.rend();++it)") < parent_scan.index("GetFileAttributesW(")
 assert "RAW_PARENT_ANCESTOR_CHANGED_DURING_OBSERVATION" in parent_scan
 assert "std::reverse(out.ancestors.begin(),out.ancestors.end())" in parent_scan
+assert "filesystem::g_get_native_path(canonical.get_ptr(),native,aborter)" in native_probe
+assert "filesystem::g_get_stats2(canonical.get_ptr(),requested,aborter)" in native_probe
+assert native_probe.count("catch(const foobar2000_io::exception_aborted&)")+native_probe.count("catch (const foobar2000_io::exception_aborted&)")==2
+assert parent_scan.index("CloseHandle(handle);") < parent_scan.index("aborter.check();",parent_scan.index("CloseHandle(handle);"))
+assert "aborter.check();" in parent_scan
 for marker in (
     "stable_raw_destination_parent_chain(",
     "before.ancestors.size()!=after.ancestors.size()",
@@ -2526,7 +2572,7 @@ for marker in ("raw_relative_path_lexically_safe(relative)",
     if marker not in cue_locator:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: nested CUE lexical source qualification missing: "+marker)
 cue_native=workspace_dialog.split(
-    "void append_external_cue_file_reference_evidence(",1)[1].split(
+    "void recheck_external_cue_file_dependencies(",1)[1].split(
     "std::string recheck_joint_raw_target_candidate(",1)[0]
 for marker in ("candidate.source_parent", "parent_probes",
                "probe_raw_destination_parent_chain_readonly(",
@@ -2985,8 +3031,8 @@ for forbidden in ("probe_host_file_readonly(", "probe_raw_destination_parent_cha
     assert forbidden not in sdk_batch_lexical, "SDK lexical audit must not observe or authorize: "+forbidden
 assert "return sdk_batch_lexical_collision_review(sample)+text;" in sdk_targets
 shared_literal_probe=sdk_targets.split("LiteralDestinationObservation observe_literal_destination_readonly(",1)[1].split("bool literal_destinations_may_alias(",1)[0]
-assert shared_literal_probe.count("probe_host_file_readonly(path)")==1
-assert shared_literal_probe.index("probe_raw_destination_parent_chain_readonly(path,root)") < shared_literal_probe.index("if(result.parents.qualified) result.file=probe_host_file_readonly(path)")
+assert shared_literal_probe.count("probe_host_file_readonly(path,cancel)")==1
+assert shared_literal_probe.index("probe_raw_destination_parent_chain_readonly(path,root,cancel)") < shared_literal_probe.index("if(result.parents.qualified) result.file=probe_host_file_readonly(path,cancel)")
 assert "literal_destinations_may_alias(left.after,right.after)" in sdk_targets
 sdk_sample_pass=sdk_targets.split("std::wstring native_sdk_target_review(",1)[1]
 assert "LiteralDestinationPass observations;" in sdk_sample_pass
@@ -2997,6 +3043,6 @@ assert "observe_literal_destination_readonly(" not in sdk_sample_pass
 # A refused first leaf has no second observation: never misreport it as a parent failure.
 assert sdk_sample_pass.index("if(!observed.before.parents.qualified)") < sdk_sample_pass.index("if(!observed.before.qualified())") < sdk_sample_pass.index("if(!observed.after.parents.qualified)") < sdk_sample_pass.index("if(!observed.stable())")
 assert "BLOCKED: target file unqualified." in sdk_sample_pass
-assert "probe_host_file_readonly(path)" not in cue_literal_targets
-assert "probe_host_file_readonly(path)" not in cue_shared_pass
+assert "probe_host_file_readonly(path,cancel)" not in cue_literal_targets
+assert "probe_host_file_readonly(path,cancel)" not in cue_shared_pass
 print("PASS: native local-only SDK filename comparison remains advisory; SDK and CUE share parent-first target observation")

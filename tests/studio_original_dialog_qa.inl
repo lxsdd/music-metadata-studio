@@ -68,13 +68,121 @@ void run_studio_original_dialog_qa(HWND dialog) {
         const auto fingerprint=state->entries[0].input_fingerprint;
         const auto refresh_version=state->online_context_version.current();
         state->cue_value_preview.emplace();
-        modal_review(L"Refresh preview only",IDNO,[] {},[&] {refresh_workspace_snapshot(*state);});
-        require(state->online_context_version.matches(refresh_version) && state->cue_value_preview && !state->refreshing);
-        modal_review(L"Refresh preview only",IDYES,[] {},[&] {refresh_workspace_snapshot(*state);});
+        // Exercise the real WM_COMMAND, not only the refresh helper: the
+        // generic command cancellation must not preempt the No decision.
+        require(!g_cue_target_job && !state->cue_target_job);
+        auto refreshing_job=std::make_shared<ExternalCueTargetJob>();
+        g_cue_target_job=state->cue_target_job=refreshing_job->cancel;
+        const auto dispatch_refresh=[&] {
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_REFRESH,BN_CLICKED),0);
+        };
+        modal_review(L"Refresh preview only",IDNO,[&] {
+            require(!refreshing_job->cancel->stop_requested());
+        },dispatch_refresh);
+        require(state->online_context_version.matches(refresh_version) && state->cue_value_preview &&
+                !state->refreshing && !refreshing_job->cancel->stop_requested());
+        modal_review(L"Refresh preview only",IDYES,[&] {
+            require(!refreshing_job->cancel->stop_requested());
+        },dispatch_refresh);
+        require(refreshing_job->cancel->stop_requested());
+        const auto refreshed_hint=read_control(dialog,IDC_BATCH_HINT);
+        consume_external_cue_target_job(dialog,state->workspace_generation,refresh_version,refreshing_job,false);
+        require(!g_cue_target_job && !state->cue_target_job &&
+                read_control(dialog,IDC_BATCH_HINT)==refreshed_hint);
         require(!state->online_context_version.matches(refresh_version) && !state->cue_value_preview &&
                 !state->refreshing && !state->stale && !state->last_preview_undo &&
                 state->entries.size()==sources && state->entries[0].handle==first &&
                 state->entries[0].input_fingerprint==fingerprint);
+    }
+    // Deliver the actual three native navigation commands with an occupied
+    // worker slot. No navigation may be consumed until Inspect can run.
+    // Synthetic job identity only; the real SDK worker is exercised below.
+    for(const bool same_workspace:{true,false}) {
+        for(const int command:{41301,IDC_BATCH_NEXT_CUE,IDC_BATCH_BACK_TO_CUE}) {
+            require(!g_cue_target_job && !state->cue_target_job);
+            const auto prior_source=state->selected_track_index;
+            const auto prior_cursor=state->next_cue_cursor;
+            const auto prior_page=TabCtrl_GetCurSel(state->tabs);
+            const auto prior_context=state->online_context_version.current();
+            const auto prior_return=state->cue_return.has_value();
+            const auto prior_candidates=state->candidate_rows.size();
+            const auto prior_hint=read_control(dialog,IDC_BATCH_HINT);
+            const auto occupied=std::make_shared<std::stop_source>();
+            g_cue_target_job=occupied;
+            if(same_workspace) state->cue_target_job=occupied;
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,BN_CLICKED),0);
+            const bool preserved=g_cue_target_job==occupied &&
+                (same_workspace?state->cue_target_job==occupied:!state->cue_target_job) &&
+                occupied->stop_requested()==same_workspace &&
+                state->selected_track_index==prior_source &&
+                state->next_cue_cursor==prior_cursor &&
+                TabCtrl_GetCurSel(state->tabs)==prior_page &&
+                state->online_context_version.matches(prior_context) &&
+                state->cue_return.has_value()==prior_return &&
+                state->candidate_rows.size()==prior_candidates &&
+                read_control(dialog,IDC_BATCH_HINT).find(L"Retry this navigation")!=std::wstring::npos;
+            state->cue_target_job.reset();
+            g_cue_target_job.reset();
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,prior_hint.c_str());
+            require(preserved);
+        }
+    }
+    // Native cancellation completion must release the occupied slot exactly
+    // once, and must never overwrite a later view's hint. The SDK worker's
+    // real completion and physical target observations are tested below.
+    {
+        const auto saved_hint=read_control(dialog,IDC_BATCH_HINT);
+        const auto saved_caption=read_control(dialog,IDC_METADATA_INSPECT_CUE);
+        const bool saved_candidate=state->show_candidate;
+        const bool saved_closing=state->online_close_requested;
+        const bool saved_precision=state->precision_page_visible;
+        const bool saved_plan=state->plan_review_visible;
+        state->show_candidate=true;
+        const auto candidate_count=state->candidate_rows.size();
+        const auto queue_before=state->cue_inspections.export_tsv(captured_cue_carriers(*state));
+        for(const int scenario:{0,1,2,3,4,5}) {
+            require(!g_cue_target_job && !state->cue_target_job);
+            state->online_close_requested=scenario==3;
+            state->precision_page_visible=scenario==4;
+            state->plan_review_visible=scenario==5;
+            auto cancelled_job=std::make_shared<ExternalCueTargetJob>();
+            g_cue_target_job=state->cue_target_job=cancelled_job->cancel;
+            const auto context=state->online_context_version.current();
+            SetDlgItemTextW(dialog,IDC_METADATA_INSPECT_CUE,L"Cancel CUE");
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,kCueTargetCheckingHint);
+            if(scenario==0) {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_INSPECT_CUE,BN_CLICKED),0);
+                require(cancelled_job->cancel->stop_requested() &&
+                    read_control(dialog,IDC_BATCH_HINT)==kCueTargetCancellingHint);
+            } else if(scenario!=2) {
+                cancelled_job->cancel->request_stop();
+            }
+            if(scenario==1)
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Newer native review notice");
+            const auto hint_before=read_control(dialog,IDC_BATCH_HINT);
+            consume_external_cue_target_job(dialog,state->workspace_generation,context,cancelled_job,scenario==2);
+            const auto expected_hint=(scenario==0 || scenario==2)
+                ? std::wstring(kCueTargetCancelledHint):hint_before;
+            require(!g_cue_target_job && !state->cue_target_job &&
+                read_control(dialog,IDC_METADATA_INSPECT_CUE)==L"Inspect CUE" &&
+                read_control(dialog,IDC_BATCH_HINT)==expected_hint &&
+                state->candidate_rows.size()==candidate_count &&
+                state->cue_inspections.export_tsv(captured_cue_carriers(*state))==queue_before);
+            // A duplicate callback cannot release a newly occupied slot.
+            auto newer_job=std::make_shared<std::stop_source>();
+            g_cue_target_job=state->cue_target_job=newer_job;
+            consume_external_cue_target_job(dialog,state->workspace_generation,context,cancelled_job,false);
+            require(g_cue_target_job==newer_job && state->cue_target_job==newer_job &&
+                !newer_job->stop_requested() && read_control(dialog,IDC_BATCH_HINT)==expected_hint);
+            g_cue_target_job.reset();
+            state->cue_target_job.reset();
+        }
+        state->show_candidate=saved_candidate;
+        state->online_close_requested=saved_closing;
+        state->precision_page_visible=saved_precision;
+        state->plan_review_visible=saved_plan;
+        SetDlgItemTextW(dialog,IDC_METADATA_INSPECT_CUE,saved_caption.c_str());
+        SetDlgItemTextW(dialog,IDC_BATCH_HINT,saved_hint.c_str());
     }
     // The real parent History observer must not record a successful CUE
     // preview after its own reentrant review retires the captured context.
@@ -2337,6 +2445,33 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 const auto raw=read_cue_raw_on_demand(cue_fixture_handle,cue_fixture_url);
                 const auto inv=djmeta::inspect_cue_metadata(raw.raw_text,raw.carrier);
                 require(raw.raw_text==cue_fixture_bytes && inv.status==djmeta::CueSyntaxStatus::Parsed);
+                // An unstaged carrier is source inspection only. The real
+                // production phases must retain the original FILE evidence
+                // without requiring a background destination observation.
+                cue_model.entries[1].file_action_explicitly_staged=false;
+                cue_model.table=djmeta::describe_batch_preview(current_batch_route_inputs(cue_model));
+                auto inventory_only_work=prepare_external_cue_target_work(cue_model,
+                    cue_model.entries[1],inv,djmeta::online::cue_original_inventory_rows(inv),raw.raw_text);
+                require(!external_cue_target_work_needs_destination_io(inventory_only_work));
+                const auto inventory_only_result=inspect_external_cue_target_work(inventory_only_work);
+                require(inventory_only_result.target_code=="CUE_RAW_TARGET_NOT_PREVIEWED" &&
+                    !inventory_only_result.sdk_policies[0].eligible && !inventory_only_result.sdk_policies[1].eligible);
+                const auto inventory_only_rows=finish_external_cue_target_work(
+                    cue_model,inventory_only_work,inventory_only_result);
+                require(std::any_of(inventory_only_rows.begin(),inventory_only_rows.end(),[](const auto& row) {
+                    return row.candidate.source_id=="cue-file:1" &&
+                        row.state==djmeta::online::FieldReviewState::Blocked;
+                }));
+                require(cue_model.cue_inspections.export_tsv({1}).find("CUE_RAW_TARGET_NOT_PREVIEWED")!=std::string::npos);
+                require(read_cue_raw_on_demand(cue_fixture_handle,cue_fixture_url).raw_text==cue_fixture_bytes &&
+                    std::filesystem::last_write_time(cue_fixture_path)==cue_fixture_time);
+                cue_model.entries[1].file_action_explicitly_staged=true;
+                cue_model.table=djmeta::describe_batch_preview(current_batch_route_inputs(cue_model));
+                const auto staged_target_work=prepare_external_cue_target_work(cue_model,
+                    cue_model.entries[1],inv,{},raw.raw_text);
+                require(external_cue_target_work_needs_destination_io(staged_target_work));
+                // Existing native worker tests below still cover the staged
+                // target graph and all cancellation/publication fences.
                 const auto inspect_literal=[&](std::string_view expected_code,
                                                std::string_view expected_reference,
                                                std::string_view expected_target="CUE_RAW_TARGET_ALL_MISSING_STABLE") {
@@ -2422,6 +2557,168 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 inspect_literal("CUE_RAW_REFERENCE_BYTES_CHANGED","Audio\\Reviewed mix.wav");
                 require(cue_model.cue_inspections.counts({1}).literal_targets_missing==1);
                 require(!std::filesystem::exists(destination_fixture/L"Album"));
+                // Exercise the real Inspect button -> production modeless
+                // SDK worker -> main-thread callback -> both native grids.
+                // Reuse the already verified disposable physical graph,
+                // never the user's files. Restore the original live model.
+                {
+                    require(!g_cue_target_job && !state->cue_target_job &&
+                        !state->stale && !state->refreshing &&
+                        !state->discogs_request && !state->musicbrainz_request &&
+                        !state->beatport_public_request && state->online_included_fields.empty());
+                    PreviewState fixture;
+                    fixture.entries=cue_model.entries;
+                    fixture.entries[1].input_fingerprint=djmeta::fingerprint(
+                        metadata_from_file_info(cue_fixture_handle->get_info_ref()->info()));
+                    fixture.table=djmeta::describe_batch_preview(current_batch_route_inputs(fixture));
+                    fixture.cue_inspections.observe(current_cue_plan_rows(
+                        fixture,current_batch_route_inputs(fixture)));
+                    fixture.location_queue=djmeta::BatchLocationQueue::CueAttention;
+                    fixture.view_order={1};
+                    fixture.track_view_order={0,1};
+                    fixture.selected_track_index=1;
+                    fixture.track_summaries.resize(2);
+                    for(std::size_t i=0;i<fixture.entries.size();++i) {
+                        fixture.track_summaries[i].source_index=i;
+                        fixture.source_labels.push_back(fixture.entries[i].input.source_path);
+                        fixture.cached_track_sort_labels.push_back(readable_track_name(fixture.source_labels.back()));
+                        fixture.cached_track_names.push_back(from_utf8(fixture.cached_track_sort_labels.back()));
+                    }
+                    const auto prior_tab=TabCtrl_GetCurSel(state->tabs);
+                    const bool prior_metadata=state->show_metadata,prior_candidate=state->show_candidate;
+                    const bool prior_updating=state->updating_track_selection;
+                    const auto prior_track_selected=selected_native_view_ids(
+                        state->metadata_track_list,state->track_view_order);
+                    const auto prior_file_selected=selected_native_view_ids(state->list,state->view_order);
+                    const auto prior_query=read_control(dialog,IDC_METADATA_MB_QUERY);
+                    const auto swap_fixture=[&] {
+                        using std::swap;
+                        swap(state->entries,fixture.entries);
+                        swap(state->table,fixture.table);
+                        swap(state->cue_inspections,fixture.cue_inspections);
+                        swap(state->location_queue,fixture.location_queue);
+                        swap(state->view_order,fixture.view_order);
+                        swap(state->track_view_order,fixture.track_view_order);
+                        swap(state->selected_track_index,fixture.selected_track_index);
+                        swap(state->track_summaries,fixture.track_summaries);
+                        swap(state->source_labels,fixture.source_labels);
+                        swap(state->cached_track_sort_labels,fixture.cached_track_sort_labels);
+                        swap(state->cached_track_names,fixture.cached_track_names);
+                        swap(state->candidate_rows,fixture.candidate_rows);
+                        swap(state->candidate_view_order,fixture.candidate_view_order);
+                        swap(state->candidate_source_index,fixture.candidate_source_index);
+                        swap(state->cue_inspection_mode,fixture.cue_inspection_mode);
+                        swap(state->cue_candidate_comparison_mode,fixture.cue_candidate_comparison_mode);
+                        swap(state->musicbrainz_live_view,fixture.musicbrainz_live_view);
+                        swap(state->musicbrainz_release_loaded,fixture.musicbrainz_release_loaded);
+                        swap(state->musicbrainz_results,fixture.musicbrainz_results);
+                        swap(state->musicbrainz_detail_groups,fixture.musicbrainz_detail_groups);
+                        swap(state->discogs_live_view,fixture.discogs_live_view);
+                        swap(state->discogs_results,fixture.discogs_results);
+                        swap(state->discogs_master_id,fixture.discogs_master_id);
+                        swap(state->discogs_master_page,fixture.discogs_master_page);
+                        swap(state->discogs_master_pages,fixture.discogs_master_pages);
+                        swap(state->discogs_direct_edition,fixture.discogs_direct_edition);
+                        swap(state->discogs_search_was_cue,fixture.discogs_search_was_cue);
+                        swap(state->auto_search_text,fixture.auto_search_text);
+                        swap(state->auto_search_track,fixture.auto_search_track);
+                    };
+                    const auto drain_cue=[&] {
+                        const auto deadline=GetTickCount64()+10000;
+                        while(g_cue_target_job && GetTickCount64()<deadline) {
+                            MSG msg{};
+                            if(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+                                if(msg.message==WM_QUIT) {
+                                    PostQuitMessage(static_cast<int>(msg.wParam)); break;
+                                }
+                                TranslateMessage(&msg); DispatchMessageW(&msg);
+                            } else Sleep(1);
+                        }
+                        return !g_cue_target_job && !state->cue_target_job;
+                    };
+                    const auto restore_fixture=[&] {
+                        if(state->cue_target_job) state->cue_target_job->request_stop();
+                        state->online_context_version.invalidate();
+                        swap_fixture();
+                        state->updating_track_selection=true;
+                        ListView_SetItemCountEx(state->metadata_track_list,
+                            static_cast<int>(state->track_view_order.size()),LVSICF_NOSCROLL);
+                        restore_native_view_selection(state->metadata_track_list,state->track_view_order,
+                            prior_track_selected,state->selected_track_index);
+                        native_set_location_ownerdata_count(state->list,state->view_order.size());
+                        restore_native_view_selection(state->list,state->view_order,
+                            prior_file_selected,state->selected_track_index);
+                        state->updating_track_selection=prior_updating;
+                        TabCtrl_SetCurSel(state->tabs,prior_tab);
+                        show_preview_page(dialog,*state,prior_metadata,prior_candidate);
+                        SetDlgItemTextW(dialog,IDC_METADATA_MB_QUERY,prior_query.c_str());
+                    };
+                    swap_fixture();
+                    try {
+                        state->updating_track_selection=true;
+                        ListView_SetItemCountEx(state->metadata_track_list,2,LVSICF_NOSCROLL);
+                        restore_native_view_selection(state->metadata_track_list,state->track_view_order,{1},1);
+                        state->updating_track_selection=false;
+                        TabCtrl_SetCurSel(state->tabs,0);
+                        show_preview_page(dialog,*state,true,true);
+                        refresh_published_cue_location_projection(*state);
+                        require(state->view_order==std::vector<std::size_t>{1} &&
+                            ListView_GetItemCount(state->list)==1 &&
+                            state->cue_inspections.stage(1)==djmeta::CueQueueStage::Missing);
+                        const auto pending_receipt=state->cue_inspections.export_tsv({1});
+                        const auto inspect=[&] {
+                            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_INSPECT_CUE,BN_CLICKED),
+                                reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE)));
+                        };
+                        // Real launched worker, explicit Cancel before
+                        // publication; no receipt or candidate may change.
+                        inspect();
+                        require(g_cue_target_job && state->cue_target_job==g_cue_target_job &&
+                            read_control(dialog,IDC_METADATA_INSPECT_CUE)==L"Cancel CUE");
+                        inspect();
+                        require(drain_cue() && state->candidate_rows.empty() &&
+                            state->cue_inspections.export_tsv({1})==pending_receipt &&
+                            state->view_order==std::vector<std::size_t>{1});
+                        // A newer query context invalidates the real worker
+                        // even when a result has already reached its callback.
+                        inspect();
+                        require(g_cue_target_job && state->cue_target_job==g_cue_target_job);
+                        SetDlgItemTextW(dialog,IDC_METADATA_MB_QUERY,L"Newer synthetic query");
+                        require(drain_cue() && state->candidate_rows.empty() &&
+                            state->cue_inspections.export_tsv({1})==pending_receipt &&
+                            state->view_order==std::vector<std::size_t>{1});
+                        // Successful original production callback publishes
+                        // rows and removes the inspected carrier from the
+                        // still-active attention queue, without a new plan.
+                        const auto original_epoch=state->cue_inspections.epoch;
+                        inspect();
+                        require(g_cue_target_job && state->cue_target_job==g_cue_target_job);
+                        require(drain_cue() && state->cue_inspection_mode &&
+                            state->candidate_source_index==1 &&
+                            state->cue_inspections.epoch==original_epoch &&
+                            state->cue_inspections.stage(1)==djmeta::CueQueueStage::RawOnly &&
+                            state->view_order.empty() && ListView_GetItemCount(state->list)==0 &&
+                            ListView_GetItemCount(state->metadata_list)==static_cast<int>(state->candidate_view_order.size()));
+                        require(std::any_of(state->candidate_rows.begin(),state->candidate_rows.end(),[](const auto& row) {
+                            return row.candidate.source_id=="cue-file:1" &&
+                                row.state==djmeta::online::FieldReviewState::Blocked;
+                        }));
+                        state->location_queue=djmeta::BatchLocationQueue::CueRawOnly;
+                        refresh_published_cue_location_projection(*state);
+                        require(state->view_order==std::vector<std::size_t>{1} &&
+                            ListView_GetItemCount(state->list)==1 &&
+                            state->cue_inspections.epoch==original_epoch);
+                        require(read_cue_raw_on_demand(cue_fixture_handle,cue_fixture_url).raw_text==cue_fixture_bytes &&
+                            std::filesystem::last_write_time(cue_fixture_path)==cue_fixture_time &&
+                            !std::filesystem::exists(destination_fixture/L"Album"));
+                    } catch(...) {
+                        if(state->cue_target_job) state->cue_target_job->request_stop();
+                        (void)drain_cue();
+                        restore_fixture();
+                        throw;
+                    }
+                    restore_fixture();
+                }
                 // Existing unrelated target must be reported, never
                 // overwritten. Creating/removing this fixture is QA only.
                 const auto target_folder=destination_fixture/L"Album"/L"Audio";
@@ -2478,6 +2775,100 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 {std::ifstream in(sdk_classic_target,std::ios::binary);
                  require(std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>())==target_marker);}
                 require(std::filesystem::last_write_time(sdk_classic_target)==sdk_classic_time);
+                // Qualify the exact SDK modeless worker on the real host,
+                // using owned data from the same disposable CUE fixture.
+                auto qa_target_job=std::make_shared<ExternalCueTargetJob>();
+                qa_target_job->work=prepare_external_cue_target_work(cue_model,
+                    cue_model.entries[1],inv,{},raw.raw_text);
+                auto qa_target_done=std::make_shared<std::atomic_bool>(false);
+                auto qa_target_background=std::make_shared<std::atomic_bool>(false);
+                auto qa_target_callback=threaded_process_callback_lambda::create({},
+                    [qa_target_job,qa_target_background](threaded_process_status&,abort_callback& aborter) {
+                        qa_target_background->store(!core_api::is_main_thread(),std::memory_order_release);
+                        run_external_cue_target_job(*qa_target_job,aborter);
+                    },
+                    [qa_target_done](threaded_process_callback::ctx_t,bool aborted) {
+                        if(!aborted) qa_target_done->store(true,std::memory_order_release);
+                    });
+                (void)threaded_process::g_run_modeless(qa_target_callback,
+                    threaded_process::flag_silent,core_api::get_main_window(),"Studio original CUE worker QA");
+                const auto qa_target_deadline=GetTickCount64()+10000;
+                while(!qa_target_done->load(std::memory_order_acquire) &&
+                      GetTickCount64()<qa_target_deadline) {
+                    MSG qa_target_message{};
+                    if(PeekMessageW(&qa_target_message,nullptr,0,0,PM_REMOVE)) {
+                        if(qa_target_message.message==WM_QUIT) {
+                            PostQuitMessage(static_cast<int>(qa_target_message.wParam));
+                            break;
+                        }
+                        TranslateMessage(&qa_target_message);
+                        DispatchMessageW(&qa_target_message);
+                    } else Sleep(1);
+                }
+                if(!qa_target_done->load(std::memory_order_acquire))
+                    qa_target_job->cancel->request_stop();
+                require(qa_target_done->load(std::memory_order_acquire) &&
+                    qa_target_background->load(std::memory_order_acquire) &&
+                    qa_target_job->ready.load(std::memory_order_acquire) &&
+                    qa_target_job->result.has_value() && qa_target_job->error.empty());
+                require(qa_target_job->result->sdk_policies[0].target_code=="CUE_RAW_TARGET_EXISTS" &&
+                    qa_target_job->result->sdk_policies[1].target_code=="CUE_RAW_TARGET_ALL_MISSING_STABLE");
+                // The actual original HWND must ignore a completion from
+                // a retired workspace generation, even with a valid result.
+                require(!g_cue_target_job && !state->cue_target_job);
+                const auto qa_live_candidate_count=state->candidate_rows.size();
+                const auto qa_live_queue=state->cue_inspections.export_tsv(captured_cue_carriers(*state));
+                g_cue_target_job=qa_target_job->cancel;
+                consume_external_cue_target_job(dialog,state->workspace_generation+1,
+                    state->online_context_version.current(),qa_target_job,false);
+                require(!g_cue_target_job && !state->cue_target_job &&
+                    state->candidate_rows.size()==qa_live_candidate_count &&
+                    state->cue_inspections.export_tsv(captured_cue_carriers(*state))==qa_live_queue);
+                require(external_cue_target_work_current(cue_model,qa_target_job->work));
+                const auto qa_target_rows=finish_external_cue_target_work(
+                    cue_model,qa_target_job->work,*qa_target_job->result);
+                require(std::any_of(qa_target_rows.begin(),qa_target_rows.end(),[](const auto& row) {
+                    return row.candidate.source_id=="cue-sdk-modern-summary" &&
+                        row.candidate.values.front().find("CUE_RAW_TARGET_ALL_MISSING_STABLE")!=std::string::npos;
+                }));
+                // A captured worker must not be accepted after a route
+                // change followed by Undo/restoration of the same text.
+                auto qa_expired_work=prepare_external_cue_target_work(cue_model,
+                    cue_model.entries[1],inv,{},raw.raw_text);
+                const auto qa_prior_route=cue_model.entries[0].input.raw_relative_path;
+                cue_model.entries[0].input.raw_relative_path="Album/Other.wav";
+                cue_model.cue_inspections.observe(current_cue_plan_rows(
+                    cue_model,current_batch_route_inputs(cue_model)));
+                cue_model.entries[0].input.raw_relative_path=qa_prior_route;
+                cue_model.cue_inspections.observe(current_cue_plan_rows(
+                    cue_model,current_batch_route_inputs(cue_model)));
+                require(!external_cue_target_work_current(cue_model,qa_expired_work));
+                const auto qa_receipt_before=cue_model.cue_inspections.export_tsv({1});
+                bool qa_expired_refused=false;
+                try { (void)finish_external_cue_target_work(cue_model,qa_expired_work,*qa_target_job->result); }
+                catch(const std::runtime_error&) { qa_expired_refused=true; }
+                require(qa_expired_refused && cue_model.cue_inspections.export_tsv({1})==qa_receipt_before);
+                // A cancelled SDK probe is exceptional, not a stable
+                // Missing/Unqualified result that could enter a receipt.
+                abort_callback_impl qa_aborted_probe;
+                qa_aborted_probe.abort();
+                bool qa_file_abort=false,qa_parent_abort=false;
+                const auto qa_target_path=to_utf8(sdk_classic_target.native());
+                try { (void)probe_host_file_readonly(qa_target_path,&qa_aborted_probe); }
+                catch(const foobar2000_io::exception_aborted&) { qa_file_abort=true; }
+                try { (void)probe_raw_destination_parent_chain_readonly(
+                    qa_target_path,destination_root,&qa_aborted_probe); }
+                catch(const foobar2000_io::exception_aborted&) { qa_parent_abort=true; }
+                require(qa_file_abort && qa_parent_abort &&
+                    std::filesystem::last_write_time(sdk_classic_target)==sdk_classic_time);
+                ExternalCueTargetJob qa_cancelled_target_job;
+                qa_cancelled_target_job.work=prepare_external_cue_target_work(cue_model,
+                    cue_model.entries[1],inv,{},raw.raw_text);
+                require(qa_cancelled_target_job.cancel->request_stop());
+                run_external_cue_target_job(qa_cancelled_target_job,fb2k::noAbort);
+                require(qa_cancelled_target_job.ready.load(std::memory_order_acquire) &&
+                    !qa_cancelled_target_job.result.has_value() &&
+                    cue_model.cue_inspections.export_tsv({1})==qa_receipt_before);
                 // Exercise the same shared two-pass object used by the
                 // real field producer. RAW/SDK and direct/FILE aliases of
                 // an exact spelling share an observation; different names
