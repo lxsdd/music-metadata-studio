@@ -455,6 +455,17 @@ assert "SetWindowLongPtrW(dialog,DWLP_MSGRESULT,TRUE);\n                return T
 close_guard = batch_table_dialog.split("if (message == WM_CLOSE) {",1)[1]
 assert close_guard.index("if(state->checking_snapshot)") < close_guard.index("close_studio_precision_cue_generator(dialog)")
 assert "i, selected_source, source_count," in batch_table_dialog
+# Completion messages are coalesced during source verification; the
+# original context checks and SDK worker ownership remain authoritative.
+completion_guard = batch_table_dialog.split("if (message == kReadOnlyNetworkDoneMessage)",1)[1]
+assert completion_guard.index("if(state->checking_snapshot)") < completion_guard.index("consume_discogs_network(dialog,*state)")
+assert "state->provider_completion_deferred=true;" in completion_guard
+assert "PostMessageW(state.dialog,kReadOnlyNetworkDoneMessage,0,0)" in batch_table_dialog
+assert "PostMessageW(state.dialog,kDeferredCueTargetDoneMessage,0,0)" in batch_table_dialog
+assert "if(state->checking_snapshot || !state->deferred_cue_completion) return TRUE;" in batch_table_dialog
+assert "if(!live->deferred_cue_completion)" in batch_table_dialog
+assert "if(live->deferred_cue_completion) return;" in batch_table_dialog
+assert "g_cue_target_job==state->deferred_cue_completion->job->cancel" in batch_table_dialog
 native_scope_header = (foobar / "native_preview_controls.h").read_text(encoding="utf-8")
 for token in ("NativeWorkspaceCheckScope::FullBatch",
               "NativeWorkspaceCheckScope::SelectedSource",

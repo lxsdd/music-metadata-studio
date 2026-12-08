@@ -158,6 +158,54 @@ void run_studio_original_dialog_qa(HWND dialog) {
             current_unified_preview_decision(*state,state->entries.size()).preview_allowed &&
             state->entries[0].handle==first && state->entries[0].input_fingerprint==fingerprint);
     }
+    // Deliver actual HWND network completion messages while a source check
+    // is active. Each provider keeps its finished job until the original
+    // validator reposts the notification; duplicates never republish.
+    {
+        const auto hint=read_control(dialog,IDC_BATCH_HINT);
+        const auto context=state->online_context_version.current();
+        const auto history=state->preview_history.events().size();
+        const auto selected=state->selected_track_index;
+        const auto candidates=state->candidate_rows.size();
+        for(auto* slot:{&state->discogs_request,&state->musicbrainz_request,
+                &state->beatport_public_request}) {
+            require(!state->discogs_request && !state->musicbrainz_request &&
+                !state->beatport_public_request && !state->provider_completion_deferred);
+            auto job=std::make_shared<ReadOnlyNetworkJob>();
+            job->finished.store(true,std::memory_order_release);
+            *slot=job;
+            state->online_user_cancel_requested=true;
+            state->checking_snapshot=true;
+            for(int i=0;i<3;++i)
+                SendMessageW(dialog,kReadOnlyNetworkDoneMessage,0,0);
+            require(*slot==job && state->provider_completion_deferred &&
+                state->online_user_cancel_requested &&
+                read_control(dialog,IDC_BATCH_HINT)==hint &&
+                state->online_context_version.matches(context) &&
+                state->candidate_rows.size()==candidates &&
+                state->selected_track_index==selected);
+            MSG wake{};
+            require(!PeekMessageW(&wake,dialog,kReadOnlyNetworkDoneMessage,
+                kReadOnlyNetworkDoneMessage,PM_REMOVE));
+            state->checking_snapshot=false;
+            revalidate_workspace(*state,true);
+            require(!state->stale && *slot==job && !state->provider_completion_deferred);
+            require(PeekMessageW(&wake,dialog,kReadOnlyNetworkDoneMessage,
+                kReadOnlyNetworkDoneMessage,PM_REMOVE)!=FALSE);
+            DispatchMessageW(&wake);
+            require(!*slot && !state->online_user_cancel_requested &&
+                read_control(dialog,IDC_BATCH_HINT).find(L"Lookup cancelled.")==0 &&
+                state->online_context_version.matches(context) &&
+                state->candidate_rows.size()==candidates &&
+                state->preview_history.events().size()==history);
+            require(!PeekMessageW(&wake,dialog,kReadOnlyNetworkDoneMessage,
+                kReadOnlyNetworkDoneMessage,PM_REMOVE));
+            const auto cancellation_hint=read_control(dialog,IDC_BATCH_HINT);
+            SendMessageW(dialog,kReadOnlyNetworkDoneMessage,0,0);
+            require(read_control(dialog,IDC_BATCH_HINT)==cancellation_hint);
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+        }
+    }
     // Deliver the actual three native navigation commands with an occupied
     // worker slot. No navigation may be consumed until Inspect can run.
     // Synthetic job identity only; the real SDK worker is exercised below.
@@ -3223,7 +3271,38 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         const auto original_epoch=state->cue_inspections.epoch;
                         inspect();
                         require(g_cue_target_job && state->cue_target_job==g_cue_target_job);
-                        require(drain_cue() && state->cue_inspection_mode &&
+                        // Let the real SDK worker finish while the native
+                        // validator is marked busy. The occupied slot and
+                        // exact immutable callback must survive until wake.
+                        state->checking_snapshot=true;
+                        const auto busy_deadline=GetTickCount64()+10000;
+                        while(!state->deferred_cue_completion && GetTickCount64()<busy_deadline) {
+                            MSG msg{};
+                            if(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+                                if(msg.message==WM_QUIT) {
+                                    PostQuitMessage(static_cast<int>(msg.wParam)); break;
+                                }
+                                TranslateMessage(&msg); DispatchMessageW(&msg);
+                            } else Sleep(1);
+                        }
+                        state->checking_snapshot=false;
+                        require(state->deferred_cue_completion && !state->cue_completion_posted &&
+                            g_cue_target_job && state->cue_target_job==g_cue_target_job &&
+                            state->candidate_rows.empty() &&
+                            state->cue_inspections.export_tsv({1})==pending_receipt);
+                        const auto retained_completion=*state->deferred_cue_completion;
+                        consume_external_cue_target_job(dialog,retained_completion.generation,
+                            retained_completion.context_version,retained_completion.job,
+                            !retained_completion.host_aborted);
+                        require(state->deferred_cue_completion &&
+                            state->deferred_cue_completion->host_aborted==retained_completion.host_aborted &&
+                            state->cue_target_job==g_cue_target_job &&
+                            state->candidate_rows.empty());
+                        revalidate_workspace(*state,true);
+                        require(!state->stale && state->cue_completion_posted &&
+                            state->deferred_cue_completion);
+                        require(drain_cue() && !state->deferred_cue_completion &&
+                            !state->cue_completion_posted && state->cue_inspection_mode &&
                             state->candidate_source_index==1 &&
                             state->cue_inspections.epoch==original_epoch &&
                             state->cue_inspections.stage(1)==djmeta::CueQueueStage::RawOnly &&
@@ -3233,6 +3312,14 @@ void run_studio_original_dialog_qa(HWND dialog) {
                             return row.candidate.source_id=="cue-file:1" &&
                                 row.state==djmeta::online::FieldReviewState::Blocked;
                         }));
+                        const auto retained_result=state->cue_inspections.export_tsv({1});
+                        const auto retained_rows=state->candidate_rows.size();
+                        SendMessageW(dialog,kDeferredCueTargetDoneMessage,0,0);
+                        consume_external_cue_target_job(dialog,retained_completion.generation,
+                            retained_completion.context_version,retained_completion.job,
+                            retained_completion.host_aborted);
+                        require(!g_cue_target_job && state->candidate_rows.size()==retained_rows &&
+                            state->cue_inspections.export_tsv({1})==retained_result);
                         // Native FILE activation during an already-running
                         // check must not consume the real inspected graph.
                         const auto cue_row_it=std::find_if(state->candidate_view_order.begin(),
