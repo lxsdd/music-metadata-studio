@@ -1837,6 +1837,18 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     sdk_refused.file.host_physical_key.empty() &&
                     sdk_refused.file.source_guard.empty() &&
                     !literal_destinations_may_alias(sdk_existing,sdk_refused));
+            // The common production pass must retain the refusal rather than
+            // reopening the rejected root during its second phase.
+            LiteralDestinationPass sdk_pass;
+            require(sdk_pass.observe(sdk_path,sdk_root).qualified());
+            require(!sdk_pass.observe(sdk_path,sdk_wrong_root).qualified());
+            require(sdk_pass.finish() && sdk_pass.distinct_count()==2 &&
+                    sdk_pass.rechecked_count()==1);
+            const auto& refused_evidence=sdk_pass.evidence({sdk_path,sdk_wrong_root});
+            require(!refused_evidence.stable() &&
+                    refused_evidence.after.file.canonical_path.empty() &&
+                    refused_evidence.after.file.host_physical_key.empty());
+            require(sdk_pass.evidence({sdk_path,sdk_root}).stable());
             sdk_report_check(L"EXISTING LITERAL FILE; separate review required",true);
             {std::ifstream in(sdk_destination,std::ios::binary);
              require(std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>())==sdk_existing_marker);}
@@ -2395,7 +2407,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 const auto modern_native=to_utf8((target_folder/from_utf8(sdk_punctuation.modern)).native());
                 auto classic_slashes=classic_native;
                 std::replace(classic_slashes.begin(),classic_slashes.end(),'\\','/');
-                CueLiteralDestinationPass stable_pass;
+                LiteralDestinationPass stable_pass;
                 const auto& first=stable_pass.observe(classic_native,destination_root);
                 const auto& duplicate=stable_pass.observe(classic_slashes,destination_root);
                 const auto& modern_missing=stable_pass.observe(modern_native,destination_root);
@@ -2406,7 +2418,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 require(stable_pass.finish() && stable_pass.rechecked_count()==2);
                 // Mutate only the disposable target after both policies'
                 // first pass; a shared second pass must refuse the graph.
-                CueLiteralDestinationPass changed_pass;
+                LiteralDestinationPass changed_pass;
                 require(changed_pass.observe(classic_native,destination_root).qualified());
                 require(changed_pass.observe(modern_native,destination_root).qualified());
                 require(std::filesystem::remove(sdk_classic_target));

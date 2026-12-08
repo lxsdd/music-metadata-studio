@@ -2308,8 +2308,8 @@ for marker in (
 ):
     if marker not in cue_literal_targets:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: native CUE literal target graph missing "+marker)
-cue_shared_pass=workspace_dialog.split("class CueLiteralDestinationPass",1)[1].split("std::string inspect_literal_cue_destination_graph(",1)[0]
-for marker in ("observations_.find(key)", "observations_.emplace(key,observe_literal_destination_readonly(path,root))",
+cue_shared_pass=workspace_dialog.split("class LiteralDestinationPass",1)[1].split("std::wstring native_sdk_target_review(",1)[0]
+for marker in ("observations_.find(key)", "observations_.emplace(key,LiteralDestinationEvidence{",
                "observe_literal_destination_readonly(key.first,key.second)",
                "stable_raw_target_observation(earlier.file,now.file)",
                "stable_raw_destination_parent_chain(earlier.parents,now.parents)",
@@ -2956,6 +2956,12 @@ shared_literal_probe=sdk_targets.split("LiteralDestinationObservation observe_li
 assert shared_literal_probe.count("probe_host_file_readonly(path)")==1
 assert shared_literal_probe.index("probe_raw_destination_parent_chain_readonly(path,root)") < shared_literal_probe.index("if(result.parents.qualified) result.file=probe_host_file_readonly(path)")
 assert "literal_destinations_may_alias(left.after,right.after)" in sdk_targets
+sdk_sample_pass=sdk_targets.split("std::wstring native_sdk_target_review(",1)[1]
+assert "LiteralDestinationPass observations;" in sdk_sample_pass
+assert "(void)observations.observe(key.first,key.second);" in sdk_sample_pass
+assert "(void)observations.finish();" in sdk_sample_pass
+assert "observations.evidence(key)" in sdk_sample_pass
+assert "observe_literal_destination_readonly(" not in sdk_sample_pass
 assert "probe_host_file_readonly(path)" not in cue_literal_targets
 assert "probe_host_file_readonly(path)" not in cue_shared_pass
 print("PASS: native local-only SDK filename comparison remains advisory; SDK and CUE share parent-first target observation")
