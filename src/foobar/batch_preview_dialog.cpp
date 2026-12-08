@@ -7161,6 +7161,21 @@ void refresh_workspace_snapshot(PreviewState& state) {
         }
         refresh_review_summaries(next);
         state.entries.swap(next.entries);
+        // Every decision and receipt belongs to the old capture, even if
+        // the refreshed physical identities and route strings are identical.
+        // Context cancellation above protects callbacks; it intentionally
+        // does not clear an explicitly included online edition on its own.
+        state.online_included_fields.clear();
+        state.online_date_targets.clear();
+        state.online_field_preview.reset();
+        state.online_physical_edition.reset();
+        state.online_field_snapshot.reset();
+        state.online_edition_source=(std::numeric_limits<std::size_t>::max)();
+        state.cue_postimage_discogs=false;
+        state.cue_return.reset();
+        state.next_cue_cursor=0;
+        state.cue_inspections.receipts.clear();
+        state.cue_inspections.observe({});
         // A refreshed source snapshot must never inherit a preview rollback
         // or any stale user decisions from the previous captured batch.
         state.last_preview_undo.reset();
@@ -7198,6 +7213,15 @@ void refresh_workspace_snapshot(PreviewState& state) {
         state.musicbrainz_detail_groups.clear();
         state.musicbrainz_original_title.clear();
         state.musicbrainz_original_artist.clear();
+        state.musicbrainz_page_one_path.clear();
+        state.musicbrainz_page_identity.clear();
+        state.musicbrainz_page_strategy.clear();
+        state.musicbrainz_result_page=0;
+        state.musicbrainz_page_attempt_total=0;
+        state.musicbrainz_more_pages=false;
+        state.musicbrainz_page_cue_mode=false;
+        state.musicbrainz_page_cue_before.clear();
+        state.musicbrainz_page_originals={};
         state.auto_search_text.clear();
         state.search_plan= {};
         state.search_plan_identity.clear();
@@ -7230,28 +7254,29 @@ void refresh_workspace_snapshot(PreviewState& state) {
         state.view_order.clear();
         state.stale=false;
         prefill_musicbrainz_query(state);
-        for (int id : {IDC_METADATA_ACCEPT, IDC_METADATA_REJECT,
-                       IDC_METADATA_RESET, IDC_METADATA_USE_VALUE})
-            EnableWindow(GetDlgItem(state.dialog,id), TRUE);
         SetWindowTextW(state.dialog,L"Music Metadata Studio - Prepare Tracks (Read-only)");
         update_table(state);
         update_master_table(state);
+        // Only publish controls once the source-order table and native
+        // projections are complete. All pages now see the same fresh gate.
+        state.refreshing=false;
+        for (int id : {IDC_METADATA_ACCEPT, IDC_METADATA_REJECT,
+                       IDC_METADATA_RESET, IDC_METADATA_USE_VALUE,
+                       IDC_BATCH_COPY_AUDIT, IDC_BATCH_COPY_ISSUES})
+            EnableWindow(GetDlgItem(state.dialog,id), TRUE);
         if(TabCtrl_GetCurSel(state.tabs)==3)
             show_history_page(state.dialog,state);
         else show_preview_page(state.dialog,state,state.show_metadata,state.show_candidate);
-        SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
+        set_joint_preview_hint(state,
             L"Snapshot refreshed. Previous candidate results and decisions discarded. "
             L"Read-only: nothing was written.");
     } catch (...) {
+        // Cancellation/overlay retirement and a partial model replacement
+        // must never leave the old dispatch gates apparently fresh.
         state.refreshing=false;
+        mark_stale_workspace(state);
         throw;
     }
-    state.refreshing=false;
-    // The rebuilding snapshot was deliberately ineligible during refresh.
-    // Re-publish the read-only File-plan gate after the completed transition.
-    if(TabCtrl_GetCurSel(state.tabs)==2 && !state.show_metadata)
-        publish_file_preview_gate(state,current_unified_preview_decision(
-            state,state.entries.size()).preview_allowed);
 }
 
 // Native context help, using HWND-owned tooltip storage and static immutable

@@ -239,6 +239,14 @@ if refresh_source.index("!= IDYES) return;") > refresh_source.index("invalidate_
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: Refresh cancels before consent")
 if "invalidate_online_request(*state);\n            refresh_workspace_snapshot(*state);" in batch_rules_guard:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: Refresh command cancels before consent")
+for marker in ("state.online_included_fields.clear();", "state.online_date_targets.clear();",
+               "state.online_field_preview.reset();", "state.online_physical_edition.reset();",
+               "state.online_field_snapshot.reset();", "state.cue_return.reset();",
+               "state.next_cue_cursor=0;", "state.cue_inspections.receipts.clear();",
+               "state.cue_inspections.observe({});", "state.musicbrainz_page_identity.clear();"):
+    assert refresh_source.index("!= IDYES) return;") < refresh_source.index(marker) < refresh_source.index("update_table(state);"), "Refresh evidence retirement missing/misordered: "+marker
+assert refresh_source.index("update_master_table(state);") < refresh_source.index("state.refreshing=false;") < refresh_source.index("else show_preview_page(")
+assert "mark_stale_workspace(state);" in refresh_source.split("} catch (...) {",1)[1]
 
 # Search and release completion for BOTH providers must reject context
 # mutations even if the visible query returns to the original text.
