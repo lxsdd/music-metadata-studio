@@ -623,6 +623,11 @@ for token in (
 master_sort_body = batch_table_dialog.split(
     "void update_master_table(PreviewState& state) {",1)[1].split(
     "void update_live_provider_controls(PreviewState& state) {",1)[0]
+assert "const bool current_visible=visible.count(state.selected_track_index)!=0;" in master_sort_body
+assert "master_detail_context_retained(state);" in master_sort_body
+assert "if(!current_visible && !retain_hidden)" in master_sort_body
+assert "detail+master_detail_filter_notice(state)+" in batch_table_dialog
+assert "hint+master_detail_filter_notice(state)+" in batch_table_dialog
 if "labels.push_back(readable_track_name(path))" in master_sort_body:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: O(54k) name rematerialization reintroduced")
 

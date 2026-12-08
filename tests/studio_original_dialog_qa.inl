@@ -618,6 +618,55 @@ void run_studio_original_dialog_qa(HWND dialog) {
         state->track_discovery=djmeta::TrackDiscovery::Changed;
         update_master_table(*state);
         accepted({2});
+        // A visible explicit detail source must survive a sort/rebuild
+        // even when a different track is marked for a batch action.
+        state->track_discovery=djmeta::TrackDiscovery::All;
+        state->selected_track_index=2;
+        project({0,1,2,3,4,5,6,7,8,9,10,11},{10});
+        update_master_table(*state);
+        require(state->selected_track_index==2 &&
+                selected_native_view_ids(state->metadata_track_list,state->track_view_order)==
+                    std::vector<std::size_t>{10});
+        // Simulate included provider evidence on the current source, not a
+        // real OAuth/physical proof. Hiding it must never move that identity
+        // to the remaining marked row or invalidate the captured generation.
+        {
+            const auto saved_included=state->online_included_fields;
+            const auto saved_edition_source=state->online_edition_source;
+            const auto epoch=state->online_context_version.current();
+            state->online_included_fields={0};
+            state->online_edition_source=2;
+            state->track_summaries[2].music_changes=0;
+            state->track_summaries[10].music_changes=1;
+            project(state->track_view_order,{2,10},false);
+            state->track_discovery=djmeta::TrackDiscovery::Changed;
+            update_master_table(*state);
+            require(state->selected_track_index==2 &&
+                std::find(state->track_view_order.begin(),state->track_view_order.end(),
+                    std::size_t{2})==state->track_view_order.end() &&
+                selected_native_view_ids(state->metadata_track_list,state->track_view_order)==
+                    std::vector<std::size_t>{10} &&
+                state->online_included_fields==std::vector<std::size_t>{0} &&
+                state->online_edition_source==2 &&
+                state->online_context_version.matches(epoch) &&
+                !master_detail_filter_notice(*state).empty());
+            state->track_discovery=djmeta::TrackDiscovery::All;
+            update_master_table(*state);
+            require(state->selected_track_index==2 &&
+                selected_native_view_ids(state->metadata_track_list,state->track_view_order)==
+                    std::vector<std::size_t>{10} &&
+                state->online_context_version.matches(epoch) &&
+                master_detail_filter_notice(*state).empty());
+            state->online_included_fields=saved_included;
+            state->online_edition_source=saved_edition_source;
+        }
+        // A normal hidden source with no provider context can use a visible
+        // fallback; the current source is not implicitly marked.
+        state->track_discovery=djmeta::TrackDiscovery::Changed;
+        update_master_table(*state);
+        require(state->selected_track_index==10 &&
+                selected_native_view_ids(state->metadata_track_list,state->track_view_order)==
+                    std::vector<std::size_t>{10});
         // Refresh-like empty mark: rebuilding must never invent selection.
         project(state->track_view_order,{});
         update_master_table(*state);
