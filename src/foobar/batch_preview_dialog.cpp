@@ -3854,7 +3854,8 @@ bool show_precision_page(PreviewState& state) {
 }
 
 void show_preview_page(HWND dialog, PreviewState& state,
-                       bool metadata, bool candidate = false) {
+                       bool metadata, bool candidate = false,
+                       bool preserve_query = false) {
     if(state.cue_target_job && !(metadata && candidate))
         state.cue_target_job->request_stop();
     hide_plan_review(state);
@@ -3897,7 +3898,7 @@ void show_preview_page(HWND dialog, PreviewState& state,
         : metadata
         ? L"2. Review proposals. Ctrl+Shift+arrows resize panes; Accept/Manual affects only preview filenames, never files."
         : L"3. Preview file names and folders from accepted values only. Paths remain unverified; nothing is moved.");
-    if (candidate) prefill_musicbrainz_query(state);
+    if (candidate && !preserve_query) prefill_musicbrainz_query(state);
     ShowWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),
                candidate ? SW_HIDE : SW_SHOW);
     EnableWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),
@@ -10279,6 +10280,9 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         }
         if (header && header->idFrom == IDC_METADATA_TRACK_LIST &&
             (header->code == NM_DBLCLK || header->code == LVN_KEYDOWN)) {
+            if(header->hwndFrom!=state->metadata_track_list ||
+               state->stale || state->refreshing || state->updating_track_selection ||
+               !IsWindowVisible(state->metadata_track_list)) return TRUE;
             // Owner-data ListView reliably emits NM_DBLCLK for mouse and
             // LVN_KEYDOWN for Return; LVN_ITEMACTIVATE varies by host style.
             // Do not also process ITEMACTIVATE: one gesture must issue only
@@ -10310,9 +10314,55 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                     L"opening a track. No online request was made.");
                 return TRUE;
             }
+            // Reopening the exact same source with explicit Includes is
+            // navigation only, not a fresh provider request. Invalidation
+            // would retire its approved-in-preview route without consent.
+            if(next_source==state->selected_track_index &&
+               !state->online_included_fields.empty()) {
+                if(originating_tab!=0) {
+                    TabCtrl_SetCurSel(state->tabs,0);
+                    show_preview_page(dialog,*state,true,true,true);
+                }
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+                    L"Current online field choices and raw preview preserved. "
+                    L"Reset online preview before starting a new lookup.");
+                return TRUE;
+            }
+            const bool switching_included=next_source!=state->selected_track_index &&
+                !state->online_included_fields.empty();
+            const auto target_handle=state->entries[next_source].handle;
+            const auto target_fingerprint=state->entries[next_source].input_fingerprint;
             if(!confirm_online_preview_navigation(dialog,*state,next_source))
                 return TRUE;
-            invalidate_online_request(*state);
+            // Confirmation may pump messages and rebuild the native grid.
+            // Resolve the exact target again; the old click row is not a
+            // durable source identity.
+            const auto current_row=native_verified_physical_source_row(
+                state->metadata_track_list,state->track_view_order,
+                next_source,state->entries.size());
+            if(!current_row || state->stale || state->refreshing ||
+               state->entries[next_source].handle!=target_handle ||
+               state->entries[next_source].input_fingerprint!=target_fingerprint) {
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+                    L"Track activation target changed; select it again. No lookup started.");
+                return TRUE;
+            }
+            // The post-change selection fence had restored the old source's
+            // marks. After explicit consent, replace them with the verified
+            // target before publishing a new detail/Precision CUE scope.
+            if(switching_included) {
+                state->updating_track_selection=true;
+                const auto focused=native_focus_verified_physical_source(
+                    state->metadata_track_list,state->track_view_order,
+                    next_source,state->entries.size());
+                state->updating_track_selection=false;
+                if(!focused) {
+                    mark_stale_workspace(*state);
+                    return TRUE;
+                }
+            } else {
+                invalidate_online_request(*state);
+            }
             state->selected_track_index=next_source;
             TabCtrl_SetCurSel(state->tabs,0);
             show_preview_page(dialog,*state,true,true);
