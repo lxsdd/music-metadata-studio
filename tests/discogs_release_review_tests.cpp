@@ -637,7 +637,7 @@ int main() {
         "qualified disc total conflict is visible and blocks staging");
     // Separate totals and compound numbers must agree; preserve all tag
     // vectors and never let a previously rendered review bypass the gate.
-    const auto separate_case=[&](MetadataDocument doc,bool allowed) {
+    const auto separate_case=[&](djmeta::MetadataDocument doc,bool allowed) {
         const auto original=doc;
         const auto rows=review_discogs_physical_edition(doc,exact,242000);
         require((field(rows,"Album / ALBUM")->state!=FieldReviewState::Blocked)==allowed &&
