@@ -164,6 +164,8 @@ struct Workspace {
     int min_window_width = 0;
     int min_window_height = 0;
     HWND dialog = nullptr;
+    bool retired=false; // Terminal HWND lifetime, even while a dispatch lease survives.
+    bool completing_lookup=false;
     HWND tooltips = nullptr;
     NativeQueryKeyboardState query_keyboard;
     NativeQueryKeyboardState album_keyboard;
@@ -191,7 +193,21 @@ struct Workspace {
     std::wstring retired_review_reason;
     djmeta::PrecisionCueRequestRevision input_revision;
 };
-Workspace* g_pending_workspace = nullptr; // Only main thread, owned until WM_INITDIALOG.
+std::shared_ptr<Workspace> g_pending_workspace; // Main thread, until WM_INITDIALOG.
+std::shared_ptr<Workspace> g_precision_owner; // One owned child; active dispatches pin it.
+
+bool precision_workspace_is_current(HWND dialog,const Workspace* owner) noexcept {
+    return owner && g_precision_owner.get()==owner && !owner->retired &&
+        IsWindow(dialog) && g_precision_workspace==dialog &&
+        GetWindowLongPtrW(dialog,GWLP_USERDATA)==reinterpret_cast<LONG_PTR>(owner);
+}
+bool precision_lookup_owned(const Workspace& state,const LookupJob& job) noexcept {
+    return precision_workspace_is_current(state.dialog,&state) && state.job.get()==&job;
+}
+bool precision_lookup_current(const Workspace& state,const LookupJob& job) noexcept {
+    return precision_lookup_owned(state,job) && state.input_revision.request_is_current();
+}
+
 
 // Anchors use the original dialog-template pixel geometry, so resizing never
 // accumulates rounding drift. No SDK objects or media files are touched.
@@ -590,6 +606,9 @@ struct CueReviewDecision {
 };
 
 CueReviewDecision current_cue_review_decision(Workspace& state) {
+    const auto decision_lease=g_precision_owner;
+    if(decision_lease.get()!=&state || state.retired)
+        return {false,false,false,L"BLOCKED: Precision CUE workspace changed."};
     // Studio blockers take precedence even before a CUE has been reviewed.
     // Paint and dispatch must explain the same current parent decision.
     try {
@@ -684,6 +703,8 @@ CueReviewDecision current_cue_review_decision(Workspace& state) {
 }
 
 void update_reviewed_actions(Workspace& state) {
+    const auto action_lease=g_precision_owner;
+    if(action_lease.get()!=&state || state.retired) return;
     const HWND dialog=state.dialog;
     const auto owner=reinterpret_cast<LONG_PTR>(&state);
     const auto decision = current_cue_review_decision(state);
@@ -733,14 +754,11 @@ bool navigate_precision_disc_report(Workspace& state,std::size_t disc) noexcept 
     }
 }
 
-bool precision_workspace_is_current(HWND dialog,const Workspace* owner) noexcept {
-    return IsWindow(dialog) && g_precision_workspace==dialog &&
-        GetWindowLongPtrW(dialog,GWLP_USERDATA)==reinterpret_cast<LONG_PTR>(owner);
-}
-
 // Optional History publication must never outlive either callback's owner.
 // Keep both callables alive independently of a reentrant child teardown.
 void publish_precision_preview_history(Workspace& state,std::size_t discs,std::size_t tracks) noexcept {
+    const auto history_lease=g_precision_owner;
+    if(history_lease.get()!=&state || state.retired) return;
     const HWND dialog=state.dialog;
     const auto* owner=&state;
     try {
@@ -1116,9 +1134,11 @@ void clear_search_results(Workspace& state) {
 
 // Publish the full source-ordered catalog or none of it. The model/query
 // must not expose candidates that a failing native list omitted from review.
-void publish_catalog_candidates(Workspace& state,LookupJob& job) {
+bool publish_catalog_candidates(Workspace& state,LookupJob& job) {
+    if(!precision_lookup_current(state,job)) return false;
     clear_search_results(state);
     try {
+        if(!precision_lookup_current(state,job)) return false;
         std::vector<std::wstring> labels;
         labels.reserve(job.hits.size());
         for(const auto& hit:job.hits)
@@ -1127,6 +1147,8 @@ void publish_catalog_candidates(Workspace& state,LookupJob& job) {
         for(std::size_t i=0;i<labels.size();++i) {
             const auto added=SendDlgItemMessageW(state.dialog,IDC_PRECISION_ALBUM_RESULTS,
                 CB_ADDSTRING,0,reinterpret_cast<LPARAM>(labels[i].c_str()));
+            // A synchronous control message can cancel/retire the request.
+            if(!precision_lookup_current(state,job)) return false;
             if(added!=static_cast<LRESULT>(i))
                 throw std::runtime_error("Could not populate the complete Apple candidate list; retry");
         }
@@ -1134,9 +1156,12 @@ void publish_catalog_candidates(Workspace& state,LookupJob& job) {
         state.search_hits=std::move(job.hits);
         if(job.kind==PrecisionCueJobKind::DeezerSearch)
             state.deezer_reference=std::move(job.deezer_reference);
+        return true;
     } catch(...) {
-        clear_search_results(state);
-        if(job.kind==PrecisionCueJobKind::DeezerSearch) state.deezer_reference.reset();
+        if(precision_lookup_owned(state,job)) {
+            clear_search_results(state);
+            if(job.kind==PrecisionCueJobKind::DeezerSearch) state.deezer_reference.reset();
+        }
         throw;
     }
 }
@@ -1779,6 +1804,7 @@ void save_all_reviewed_disc_cues(Workspace& state) {
 }
 
 void start_search(Workspace& state) {
+    if(state.retired || state.completing_lookup) return;
     if (state.job && !state.job->ready.load(std::memory_order_acquire))
         return;
     const auto query = to_utf8(url_entry(state.dialog));
@@ -1822,6 +1848,7 @@ void start_search(Workspace& state) {
 }
 
 void start_lookup(Workspace& state) {
+    if(state.retired || state.completing_lookup) return;
     if (state.job && !state.job->ready.load(std::memory_order_acquire))
         return;
     const auto input = to_utf8(url_entry(state.dialog));
@@ -2028,24 +2055,31 @@ void start_lookup(Workspace& state) {
 INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_INITDIALOG) {
         auto* state = reinterpret_cast<Workspace*>(lp);
-        if (!state) return FALSE;
+        const auto init_lease=g_pending_workspace;
+        if (!state || init_lease.get()!=state || g_precision_owner) return FALSE;
         state->dialog = dialog;
-        if (g_pending_workspace == state) g_pending_workspace = nullptr;
+        g_pending_workspace.reset();
+        g_precision_owner=init_lease;
+        g_precision_workspace = dialog;
         SetWindowLongPtrW(dialog, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
         // DS_CONTROL participates in the single registered Studio dialog.
         state->dark.AddDialogWithControls(dialog);
-        g_precision_workspace = dialog;
+        if(state->retired) return FALSE;
         capture_precision_window_layout(*state);
         // Studio owns geometry and persistence; never restore popup bounds here.
         install_precision_tooltips(*state);
+        if(state->retired) return FALSE;
         update_lookup_ui(*state, false);
+        if(state->retired) return FALSE;
         reset_disc_controls(*state);
+        if(state->retired) return FALSE;
         show_text(dialog, L"Paste an Apple Music or Deezer album URL, or enter artist and album terms and Search albums.\r\n"
                           L"Select the exact candidate before Look up selected. All local files are read only.");
         return TRUE;
     }
+    const auto dispatch_lease=g_precision_owner;
     auto* state = reinterpret_cast<Workspace*>(GetWindowLongPtrW(dialog, GWLP_USERDATA));
-    if (!state) return FALSE;
+    if (!state || dispatch_lease.get()!=state || state->retired) return FALSE;
     if (message == WM_DPICHANGED_AFTERPARENT) {
         // The dialog manager scales DS_CONTROL fonts/controls with Studio.
         // Rebase anchors at the new DPI before subsequent parent resizes.
@@ -2061,18 +2095,40 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         return TRUE;
     }
     if (message == WM_TIMER && wp == kPollTimer) {
-        if (state->job && state->job->ready.load(std::memory_order_acquire)) {
-            KillTimer(dialog, kPollTimer);
-            update_lookup_ui(*state, false);
-            try {
-                if (!state->input_revision.request_is_current() ||
-                    to_utf8(url_entry(dialog)) != state->lookup_url) {
-                    reset_disc_controls(*state);
-                    clear_search_results(*state);
-                    show_error(dialog, "Album text or selected release changed during provider request; retry");
-                } else if (!state->job->error.empty()) show_error(dialog, state->job->error);
-                else if (state->job->kind != PrecisionCueJobKind::AppleLookup) {
-                    publish_catalog_candidates(*state,*state->job);
+        const auto job=state->job;
+        if(state->completing_lookup || !job || !job->ready.load(std::memory_order_acquire))
+            return TRUE;
+        // Nested native control notifications may cancel this result or
+        // close the child. Keep both owners alive; consume the job only once.
+        state->completing_lookup=true;
+        struct CompletionScope {
+            Workspace& state;
+            ~CompletionScope() {state.completing_lookup=false;}
+        } completion{*state};
+        KillTimer(dialog,kPollTimer);
+        const auto still_owned=[&] {return precision_lookup_owned(*state,*job);};
+        const auto still_current=[&] {return precision_lookup_current(*state,*job);};
+        const auto discard=[&] {
+            // New starts are suppressed while this completion unwinds.
+            if(state->retired || (state->job && state->job!=job)) return;
+            reset_disc_controls(*state);
+            if(state->retired) return;
+            clear_search_results(*state);
+            if(state->retired) return;
+            state->deezer_reference.reset();
+        };
+        update_lookup_ui(*state,false);
+        if(!still_owned()) return TRUE;
+        try {
+            if (!still_current() || to_utf8(url_entry(dialog)) != state->lookup_url) {
+                discard();
+                if(still_owned()) show_error(dialog,"Album text or selected release changed during provider request; retry");
+            } else if (!job->error.empty()) {
+                show_error(dialog,job->error);
+            } else if (job->kind != PrecisionCueJobKind::AppleLookup) {
+                if(!publish_catalog_candidates(*state,*job) || !still_current()) {
+                    discard();
+                } else {
                     show_text(dialog, state->search_hits.empty()
                         ? L"No Apple albums found. Refine the album search or use an Apple link."
                         : state->deezer_reference
@@ -2082,24 +2138,29 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
                             : L"Choose the exact Apple album candidate in the list, then click "
                               L"Look up selected. The full tracklist must still pass review. "
                               L"Wait 3.1 seconds between Apple requests.");
-                } else {
-                    state->release = std::move(state->job->release);
-                    initialize_disc_controls(*state);
-                    try { show_candidate(*state, *state->release); }
-                    catch (const std::invalid_argument& error) {
-                        if (std::string(error.what()).find("Ambiguous MP3-to-disc assignment")
-                                == std::string::npos) throw;
-                        show_text(dialog,
+                }
+            } else {
+                state->release = std::move(job->release);
+                initialize_disc_controls(*state);
+                if(!still_current()) {discard();} else {
+                    const auto release=*state->release;
+                    try {show_candidate(*state,release);}
+                    catch(const std::invalid_argument& error) {
+                        if(std::string(error.what()).find("Ambiguous MP3-to-disc assignment")==std::string::npos) throw;
+                        if(still_current()) show_text(dialog,
                             L"Multiple MP3-to-disc assignments fit the catalog durations.\r\n"
                             L"Choose each disc and its MP3, click Assign disc, then Preview reviewed mapping.\r\n"
                             L"No files are changed.");
                     }
+                    if(!still_current()) discard();
                 }
-            } catch (const std::exception& error) {
-                show_error(dialog, error.what());
             }
-            state->job.reset();
+        } catch(const std::exception& error) {
+            if(still_owned()) show_error(dialog,error.what());
+        } catch(...) {
+            if(still_owned()) show_error(dialog,"Provider completion could not be displayed; review again.");
         }
+        if(still_owned()) state->job.reset();
         return TRUE;
     }
     if (message == kNativeQueryKeyMessage) {
@@ -2172,7 +2233,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             try { swap_selected_disc_assignment(*state); }
             catch(const std::exception& error) {
                 const auto hint=L"Mapping swap blocked: "+from_utf8(error.what());
-                SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
+                if(!state->retired) SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
             }
             return TRUE;
         }
@@ -2181,7 +2242,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             try { if(redo) redo_disc_mapping(*state); else undo_disc_mapping(*state); }
             catch(const std::exception& error) {
                 const auto hint=std::wstring(redo?L"Mapping redo blocked: ":L"Mapping undo blocked: ")+from_utf8(error.what());
-                SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
+                if(!state->retired) SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
             }
             return TRUE;
         }
@@ -2204,7 +2265,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         }
         if (LOWORD(wp) == IDC_PRECISION_SEARCH && HIWORD(wp) == BN_CLICKED) {
             try { start_search(*state); }
-            catch (const std::exception& error) { show_error(dialog, error.what()); }
+            catch (const std::exception& error) { if(!state->retired) show_error(dialog, error.what()); }
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_EDITION_CONFIRMED && HIWORD(wp) == BN_CLICKED) {
@@ -2213,22 +2274,22 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         }
         if (LOWORD(wp) == IDC_PRECISION_SAVE_CUE && HIWORD(wp) == BN_CLICKED) {
             try { save_reviewed_disc_cue(*state); }
-            catch (const std::exception& error) { show_error(dialog, error.what()); }
+            catch (const std::exception& error) { if(!state->retired) show_error(dialog, error.what()); }
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_SAVE_ALL_CUES && HIWORD(wp) == BN_CLICKED) {
             try { save_all_reviewed_disc_cues(*state); }
-            catch (const std::exception& error) { show_error(dialog, error.what()); }
+            catch (const std::exception& error) { if(!state->retired) show_error(dialog, error.what()); }
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_COPY_CUE && HIWORD(wp) == BN_CLICKED) {
             try { copy_reviewed_disc_cue(*state); }
-            catch (const std::exception& error) { show_error(dialog, error.what()); }
+            catch (const std::exception& error) { if(!state->retired) show_error(dialog, error.what()); }
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_LOOKUP && HIWORD(wp) == BN_CLICKED) {
             try { start_lookup(*state); }
-            catch (const std::exception& error) { show_error(dialog, error.what()); }
+            catch (const std::exception& error) { if(!state->retired) show_error(dialog, error.what()); }
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_DISC_PICKER && HIWORD(wp) == CBN_SELCHANGE) {
@@ -2250,7 +2311,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             try { inspect_disc_assignment_choices(*state); }
             catch(const std::exception& error) {
                 const auto hint=L"Mapping choices blocked: "+from_utf8(error.what());
-                SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
+                if(!state->retired) SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
             }
             return TRUE;
         }
@@ -2258,7 +2319,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             try { clear_selected_disc_assignment(*state); }
             catch (const std::exception& error) {
                 const auto hint=L"Assignment unchanged: "+from_utf8(error.what());
-                SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
+                if(!state->retired) SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
             }
             return TRUE;
         }
@@ -2275,7 +2336,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             try {
                 if (!state->release) throw std::invalid_argument("No album loaded");
                 show_candidate(*state, *state->release, &state->reviewed_mapping);
-            } catch (const std::exception& error) { show_error(dialog, error.what()); }
+            } catch (const std::exception& error) { if(!state->retired) show_error(dialog, error.what()); }
             return TRUE;
         }
         if (LOWORD(wp) == IDCANCEL && HIWORD(wp) == BN_CLICKED) {
@@ -2298,6 +2359,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         return TRUE;
     }
     if (message == WM_NCDESTROY) {
+        state->retired=true;
         KillTimer(dialog, kPollTimer);
         state->input_revision.cancel_request();
         if (state->job) state->job->worker.request_stop();
@@ -2305,7 +2367,8 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         if (state->tooltips && IsWindow(state->tooltips)) DestroyWindow(state->tooltips);
         if (g_precision_workspace == dialog) g_precision_workspace = nullptr;
         SetWindowLongPtrW(dialog, GWLP_USERDATA, 0);
-        delete state; // worker is independent, never owns the HWND.
+        if(g_precision_owner==dispatch_lease) g_precision_owner.reset();
+        // Active dispatch leases release state only after nested teardown unwinds.
         return TRUE;
     }
     return FALSE;
@@ -2316,16 +2379,19 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
 HWND create_precision_dialog(HWND studio, std::unique_ptr<Workspace> state) {
     if (!studio || !IsWindow(studio))
         throw std::invalid_argument("Precision CUE requires an open Studio workspace");
-    Workspace* const raw = state.release();
-    g_pending_workspace = raw;
+    if(g_pending_workspace || g_precision_owner)
+        throw std::runtime_error("Precision CUE workspace creation already active");
+    const std::shared_ptr<Workspace> owner(std::move(state));
+    Workspace* const raw=owner.get();
+    g_pending_workspace=owner;
     const HWND window = CreateDialogParamW(
         core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_PRECISION_CUE_PREVIEW),
         studio, precision_dialog_proc, reinterpret_cast<LPARAM>(raw));
-    if (!window) {
-        if (g_pending_workspace) {
-            delete g_pending_workspace;
-            g_pending_workspace = nullptr;
-        }
+    if(g_pending_workspace==owner) g_pending_workspace.reset();
+    if (!window || !precision_workspace_is_current(window,raw)) {
+        if(window && IsWindow(window) && GetParent(window)==studio &&
+           GetWindowLongPtrW(window,GWLP_USERDATA)==reinterpret_cast<LONG_PTR>(raw))
+            DestroyWindow(window);
         throw std::runtime_error("Failed to create Precision CUE native preview");
     }
     const HWND query=GetDlgItem(window,IDC_PRECISION_APPLE_LINK);
@@ -2355,9 +2421,12 @@ void open_precision_workspace(HWND studio, metadb_handle_list_cref handles, Stud
         // authorization to reuse the previous MP3, album or reviewed CUE.
         // Cancel only the UI's interest in an in-flight lookup; the job pool
         // still owns and safely joins its worker independently of the HWND.
+        const auto active_lease=g_precision_owner;
+        const HWND active_dialog=g_precision_workspace;
         auto* active = reinterpret_cast<Workspace*>(
-            GetWindowLongPtrW(g_precision_workspace, GWLP_USERDATA));
-        if (active) {
+            GetWindowLongPtrW(active_dialog, GWLP_USERDATA));
+        if (!active || active_lease.get()!=active || active->retired || active->completing_lookup) return;
+        {
             KillTimer(g_precision_workspace, kPollTimer);
             active->input_revision.cancel_request();
             if (active->job) active->job->worker.request_stop();
@@ -2371,17 +2440,21 @@ void open_precision_workspace(HWND studio, metadb_handle_list_cref handles, Stud
             active->files.clear(); // A rejected new selection cannot reuse old files.
             update_lookup_ui(*active, false);
             try {
-                active->files = capture_files(handles); // physical read-only revalidation
-                show_text(g_precision_workspace,
+                auto captured=capture_files(handles); // physical read-only revalidation
+                if(!precision_workspace_is_current(active_dialog,active)) return;
+                active->files=std::move(captured);
+                show_text(active_dialog,
                     L"Selection refreshed from the marked Studio tracks.\r\n"
                     L"Previous edition, disc assignments and CUE approval were cleared.\r\n"
                     L"Look up the exact album again; no media or CUE was changed.");
             } catch (const std::exception& error) {
-                show_error(g_precision_workspace, error.what());
+                if(precision_workspace_is_current(active_dialog,active)) show_error(active_dialog,error.what());
             }
         }
-        ShowWindow(g_precision_workspace, SW_SHOW);
-        SetFocus(GetDlgItem(g_precision_workspace, IDC_PRECISION_APPLE_LINK));
+        if(!precision_workspace_is_current(active_dialog,active)) return;
+        ShowWindow(active_dialog, SW_SHOW);
+        if(precision_workspace_is_current(active_dialog,active))
+            SetFocus(GetDlgItem(active_dialog, IDC_PRECISION_APPLE_LINK));
         return;
     }
     try {
@@ -2502,8 +2575,9 @@ HWND studio_precision_cue_view(HWND studio) {
 std::wstring studio_precision_cue_audit_summary(HWND studio) {
     const HWND pane=studio_precision_cue_view(studio);
     if(!pane) return L"Precision CUE: no active preview.";
+    const auto audit_lease=g_precision_owner;
     auto* state=reinterpret_cast<Workspace*>(GetWindowLongPtrW(pane,GWLP_USERDATA));
-    if(!state) return L"Precision CUE: review evidence unavailable.";
+    if(!state || audit_lease.get()!=state || state->retired) return L"Precision CUE: review evidence unavailable.";
     if(state->job) return L"Precision CUE: lookup pending; no current postimage.";
     try {
         const auto decision=current_cue_review_decision(*state);
@@ -2521,8 +2595,9 @@ std::wstring studio_precision_cue_audit_summary(HWND studio) {
 // is not a snapshot store and can never recreate an edition or an approval.
 HWND studio_precision_cue_history_view(HWND studio,std::size_t sequence) noexcept {
     const HWND pane=studio_precision_cue_view(studio);
+    const auto navigation_lease=g_precision_owner;
     auto* state=pane?reinterpret_cast<Workspace*>(GetWindowLongPtrW(pane,GWLP_USERDATA)):nullptr;
-    if(!state || sequence==0 || sequence!=state->history_preview_sequence ||
+    if(!state || navigation_lease.get()!=state || state->retired || sequence==0 || sequence!=state->history_preview_sequence ||
        !state->reviewed_preview_ready) return nullptr;
     const auto* owner=state;
     try {

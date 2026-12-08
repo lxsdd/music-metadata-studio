@@ -16,6 +16,24 @@ LRESULT CALLBACK precision_catalog_qa_insertion_proc(HWND window,UINT message,
     return DefSubclassProc(window,message,wp,lp);
 }
 
+struct PrecisionCompletionQaReentry {
+    HWND dialog=nullptr;
+    int mode=0;
+    unsigned calls=0;
+};
+LRESULT CALLBACK precision_completion_qa_reentry(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& probe=*reinterpret_cast<PrecisionCompletionQaReentry*>(data);
+    const auto result=DefSubclassProc(window,message,wp,lp);
+    if(message==CB_ADDSTRING && ++probe.calls==1) {
+        if(probe.mode==0) SendMessageW(probe.dialog,WM_TIMER,kPollTimer,0);
+        else if(probe.mode==1) SendMessageW(probe.dialog,WM_COMMAND,
+            MAKEWPARAM(IDC_PRECISION_CANCEL_LOOKUP,BN_CLICKED),0);
+        else DestroyWindow(probe.dialog);
+    }
+    return result;
+}
+
 // Observe real commands and forward every message to the production HWND.
 struct PrecisionKeyboardQaCommands { unsigned searches=0, lookups=0, cancels=0; };
 LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
@@ -1860,4 +1878,43 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             throw;
         }
     }
+    // Actual catalog COMBOBOX insertion reenters the timer, cancels the
+    // owned request or destroys the child.
+    for(const int mode:{0,1,2}) {
+        auto model=std::make_unique<Workspace>();
+        auto* current=model.get();
+        const HWND panel=create_precision_dialog(studio,std::move(model));
+        const std::weak_ptr<Workspace> observed=g_precision_owner;
+        const HWND albums=GetDlgItem(panel,IDC_PRECISION_ALBUM_RESULTS);
+        PrecisionCompletionQaReentry probe{panel,mode,0};
+        try {
+            SetDlgItemTextW(panel,IDC_PRECISION_APPLE_LINK,L"Synthetic completion");
+            current->lookup_url="Synthetic completion";
+            current->input_revision.begin_request();
+            current->job=std::make_shared<LookupJob>();
+            current->job->kind=PrecisionCueJobKind::AppleSearch;
+            current->job->hits={{"123","First","Artist",2},{"456","Second","Artist",3}};
+            current->job->ready.store(true,std::memory_order_release);
+            require(SetWindowSubclass(albums,precision_completion_qa_reentry,76,
+                reinterpret_cast<DWORD_PTR>(&probe))!=FALSE);
+            SendMessageW(panel,WM_TIMER,kPollTimer,0);
+            if(mode==2) {
+                require(probe.calls==1 && observed.expired() && !IsWindow(panel) &&
+                    !g_precision_owner && !g_precision_workspace);
+            } else {
+                require(!current->job && !current->completing_lookup && IsWindow(panel));
+                require(current->search_hits.size()==(mode==0?2u:0u) &&
+                    SendMessageW(albums,CB_GETCOUNT,0,0)==(mode==0?2:0));
+                require(probe.calls==(mode==0?2u:1u));
+                RemoveWindowSubclass(albums,precision_completion_qa_reentry,76);
+                DestroyWindow(panel);
+                require(observed.expired() && !g_precision_owner && !g_precision_workspace);
+            }
+            require(IsWindow(studio) && IsWindowEnabled(studio));
+        } catch(...) {
+            if(IsWindow(panel)) DestroyWindow(panel);
+            throw;
+        }
+    }
+
 }
