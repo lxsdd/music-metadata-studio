@@ -166,6 +166,8 @@ struct Workspace {
     HWND dialog = nullptr;
     bool retired=false; // Terminal HWND lifetime, even while a dispatch lease survives.
     bool completing_lookup=false;
+    bool rendering_candidate=false;
+    std::size_t review_revision=0; // Every review invalidation retires an in-flight render.
     HWND tooltips = nullptr;
     NativeQueryKeyboardState query_keyboard;
     NativeQueryKeyboardState album_keyboard;
@@ -522,6 +524,7 @@ std::vector<std::int64_t> provider_disc_totals(
 }
 
 void invalidate_cue_copy(Workspace& state) {
+    ++state.review_revision;
     state.history_preview_sequence=0;
     state.disc_report_text.clear();
     state.disc_report_positions.clear();
@@ -777,9 +780,20 @@ void publish_precision_preview_history(Workspace& state,std::size_t discs,std::s
     }
 }
 
-void show_candidate(Workspace& state, const djmeta::PrecisionCueRelease& release,
-                    const std::vector<std::size_t>* reviewed = nullptr) {
+void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
+                    std::optional<std::vector<std::size_t>> reviewed = std::nullopt) {
+    if(state.rendering_candidate || !precision_workspace_is_current(state.dialog,&state)) return;
+    state.rendering_candidate=true;
+    struct RenderScope {
+        Workspace& state;
+        ~RenderScope() { state.rendering_candidate=false; }
+    } render{state};
+    const auto revision=state.review_revision+1;
+    const auto current=[&] {
+        return precision_workspace_is_current(state.dialog,&state) && state.review_revision==revision;
+    };
     invalidate_cue_copy(state);
+    if(!current()) return;
     const auto count = release.tracks.empty() ? 0u : release.tracks.back().disc_number;
     if (count == 0 || count != state.files.size()) {
         throw std::invalid_argument(
@@ -1106,7 +1120,9 @@ void show_candidate(Workspace& state, const djmeta::PrecisionCueRelease& release
                        std::to_wstring(offset_us) + L" us\r\n";
         }
     }
+    if(!current()) return;
     show_text(state.dialog, details);
+    if(!current()) return;
     state.disc_report_text=std::move(details);
     state.disc_report_positions=std::move(disc_positions);
     if (reviewed) {
@@ -1118,7 +1134,7 @@ void show_candidate(Workspace& state, const djmeta::PrecisionCueRelease& release
         const auto* owner=&state;
         const auto tracks=release.tracks.size();
         update_reviewed_actions(state);
-        if(!precision_workspace_is_current(dialog,owner)) return;
+        if(!precision_workspace_is_current(dialog,owner) || !current()) return;
         // A History row records this explicit read-only preview, never
         // navigation, confirmation, clipboard contents or a write approval.
         publish_precision_preview_history(state,plans.size(),tracks);
@@ -2143,8 +2159,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
                 state->release = std::move(job->release);
                 initialize_disc_controls(*state);
                 if(!still_current()) {discard();} else {
-                    const auto release=*state->release;
-                    try {show_candidate(*state,release);}
+                    try {show_candidate(*state,*state->release);}
                     catch(const std::invalid_argument& error) {
                         if(std::string(error.what()).find("Ambiguous MP3-to-disc assignment")==std::string::npos) throw;
                         if(still_current()) show_text(dialog,
@@ -2335,7 +2350,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         if (LOWORD(wp) == IDC_PRECISION_PREVIEW_ASSIGNED && HIWORD(wp) == BN_CLICKED) {
             try {
                 if (!state->release) throw std::invalid_argument("No album loaded");
-                show_candidate(*state, *state->release, &state->reviewed_mapping);
+                show_candidate(*state, *state->release, state->reviewed_mapping);
             } catch (const std::exception& error) { if(!state->retired) show_error(dialog, error.what()); }
             return TRUE;
         }

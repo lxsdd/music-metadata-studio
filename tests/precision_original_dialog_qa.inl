@@ -34,6 +34,20 @@ LRESULT CALLBACK precision_completion_qa_reentry(HWND window,UINT message,
     return result;
 }
 
+struct PrecisionRenderQaReentry { HWND dialog=nullptr; unsigned calls=0; bool retarget=false; };
+LRESULT CALLBACK precision_render_qa_reentry(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& probe=*reinterpret_cast<PrecisionRenderQaReentry*>(data);
+    const auto result=DefSubclassProc(window,message,wp,lp);
+    if(message==WM_SETTEXT && ++probe.calls==1) {
+        if(probe.retarget)
+            SendMessageW(probe.dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ALBUM_RESULTS,CBN_SELCHANGE),0);
+        else
+            SendMessageW(probe.dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_PREVIEW_ASSIGNED,BN_CLICKED),0);
+    }
+    return result;
+}
+
 // Observe real commands and forward every message to the production HWND.
 struct PrecisionKeyboardQaCommands { unsigned searches=0, lookups=0, cancels=0; };
 LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
@@ -976,6 +990,39 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 require(preview_notices==before+(recorded?1:0));
             };
             preview();
+            {
+                // Native EDIT notifications can reenter Preview or retire the
+                // reviewed album during publication of the outer report.
+                const auto saved_release=state->release;
+                const auto saved_mapping=state->reviewed_mapping;
+                const auto saved_undo=state->mapping_undo;
+                const auto saved_redo=state->mapping_redo;
+                for(const bool retarget:{false,true}) {
+                    const auto before=preview_notices;
+                    PrecisionRenderQaReentry probe{dialog,0,retarget};
+                    require(SetWindowSubclass(report,precision_render_qa_reentry,77,
+                        reinterpret_cast<DWORD_PTR>(&probe))!=FALSE);
+                    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_PREVIEW_ASSIGNED,BN_CLICKED),0);
+                    RemoveWindowSubclass(report,precision_render_qa_reentry,77);
+                    require(probe.calls==1 && !state->rendering_candidate);
+                    if(!retarget) {
+                        require(state->reviewed_preview_ready && preview_notices==before+1 &&
+                            state->reviewed_mapping==saved_mapping && state->disc_report_positions.size()==2);
+                    } else {
+                        require(!state->release && !state->reviewed_preview_ready &&
+                            state->reviewed_cues.empty() && state->reviewed_exports.empty() &&
+                            state->disc_report_positions.empty() && state->history_preview_sequence==0 &&
+                            preview_notices==before && !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                    }
+                }
+                state->release=saved_release;
+                initialize_disc_controls(*state);
+                state->reviewed_mapping=saved_mapping;
+                state->mapping_undo=saved_undo;
+                state->mapping_redo=saved_redo;
+                choose_disc(1);
+                preview(); // New deliberate preview recovers normally.
+            }
             const auto original_cues=state->reviewed_cues;
             require(original_cues.size()==2 && original_cues[0].find("\r\n")==std::string::npos);
             const auto read_report=[&] {
