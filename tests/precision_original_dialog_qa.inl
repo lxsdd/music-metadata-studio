@@ -1713,9 +1713,9 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
     // Reentrant parent review may synchronously destroy the real child and
     // its Workspace. Each read-only consumer must own the callable until it
     // returns and refuse the retired frame before touching any more state.
-    for(const int consumer:{0,1,2,3,4,5,6,7,8}) {
+    for(const int consumer:{0,1,2,3,4,5,6,7,8,9}) {
       for(const bool throw_callback:{false,true}) {
-        if(consumer<4 && throw_callback) continue;
+        if((consumer<4 || consumer==9) && throw_callback) continue;
         auto retiring=std::make_unique<Workspace>();
         auto* retiring_state=retiring.get();
         const HWND retiring_dialog=create_precision_dialog(studio,std::move(retiring));
@@ -1748,6 +1748,10 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 consumer==7?1:0,0);
         }
         const auto initial_mapping=retiring_state->reviewed_mapping;
+        if(consumer==9) {
+            retiring_state->reviewed_preview_ready=true;
+            retiring_state->history_preview_sequence=17;
+        }
         bool called=false,callback_survived=false;
         auto lifetime=std::make_shared<int>(42);
         const std::weak_ptr<int> observed=lifetime;
@@ -1775,6 +1779,8 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 SendMessageW(retiring_dialog,WM_COMMAND,
                     MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
                 require(precision_qa_clipboard_text(studio)==L"Synthetic retired CUE marker");
+            } else if(consumer==9) {
+                require(studio_precision_cue_history_view(studio,17)==nullptr);
             } else {
                 const int command=consumer==4?IDC_PRECISION_MP3_PICKER:
                     consumer==5?kPrecisionMappingUndoCommand:
@@ -1807,5 +1813,51 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             throw;
         }
       }
+    }
+    // Measure callback counts and closure lifetime on the actual History
+    // publisher used by Preview; no provider request or filesystem fixture.
+    for(const int mode:{0,1,2,3,4,5}) {
+        auto model=std::make_unique<Workspace>();
+        auto* current=model.get();
+        const HWND panel=create_precision_dialog(studio,std::move(model));
+        unsigned checks=0,notices=0;
+        bool closure_survived=false;
+        auto token=std::make_shared<int>(17);
+        const std::weak_ptr<int> observed=token;
+        current->studio_review_check=[&,token,panel]() -> std::wstring {
+            ++checks;
+            if(mode==1) return L"BLOCKED: Synthetic parent";
+            if(mode==2) throw 42;
+            if(mode==4) {
+                DestroyWindow(panel);
+                closure_survived=!observed.expired();
+            }
+            return {};
+        };
+        current->studio_preview_notice=[&,token,panel](std::size_t discs,std::size_t tracks) {
+            require(discs==2 && tracks==3); ++notices;
+            if(mode==3) throw 42;
+            if(mode==5) {
+                DestroyWindow(panel);
+                closure_survived=!observed.expired();
+            }
+            return std::size_t{17};
+        };
+        token.reset();
+        try {
+            publish_precision_preview_history(*current,2,3);
+            require(checks==1 && notices==((mode==1 || mode==2 || mode==4)?0u:1u));
+            if(mode==4 || mode==5) {
+                require(!IsWindow(panel) && closure_survived && observed.expired());
+            } else {
+                require(IsWindow(panel) && current->history_preview_sequence==(mode==0?17u:0u));
+                DestroyWindow(panel);
+                require(observed.expired());
+            }
+            require(g_precision_workspace==nullptr && IsWindowEnabled(studio));
+        } catch(...) {
+            if(IsWindow(panel)) DestroyWindow(panel);
+            throw;
+        }
     }
 }

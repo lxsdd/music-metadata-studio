@@ -3339,8 +3339,10 @@ std::size_t record_preview_history(PreviewState& state,PreviewHistoryKind kind,
 StudioCuePreviewNotice make_precision_history_recorder(HWND dialog,
     std::vector<std::size_t> sources,StudioCueReviewCheck check_review) {
     const auto* owner=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
-    return [dialog,owner,sources=std::move(sources),check_review=std::move(check_review)]
+    const auto generation=g_workspace_generation;
+    return [dialog,owner,generation,sources=std::move(sources),check_review=std::move(check_review)]
            (std::size_t discs,std::size_t tracks) -> std::size_t {
+        if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation) return 0;
         auto* live=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
         if(!live || live!=owner || live->stale || live->refreshing ||
            sources.empty() || sources.size()>8 || discs!=sources.size() ||
@@ -3351,6 +3353,11 @@ StudioCuePreviewNotice make_precision_history_recorder(HWND dialog,
                 return 0;
         try { if(!check_review().empty()) return 0; }
         catch (...) { return 0; }
+        // The parent check can pump Studio callbacks or retire the owner.
+        // Recheck captured identity before dereferencing the earlier pointer.
+        if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation ||
+           GetWindowLongPtrW(dialog,GWLP_USERDATA)!=reinterpret_cast<LONG_PTR>(owner)) return 0;
+        if(live->stale || live->refreshing) return 0;
         return record_preview_history(*live,PreviewHistoryKind::PrecisionCuePreview,
             discs,tracks,0,sources.size()==1?sources.front():static_cast<std::size_t>(-1));
     };

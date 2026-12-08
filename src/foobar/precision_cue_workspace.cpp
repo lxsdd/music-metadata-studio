@@ -733,6 +733,32 @@ bool navigate_precision_disc_report(Workspace& state,std::size_t disc) noexcept 
     }
 }
 
+bool precision_workspace_is_current(HWND dialog,const Workspace* owner) noexcept {
+    return IsWindow(dialog) && g_precision_workspace==dialog &&
+        GetWindowLongPtrW(dialog,GWLP_USERDATA)==reinterpret_cast<LONG_PTR>(owner);
+}
+
+// Optional History publication must never outlive either callback's owner.
+// Keep both callables alive independently of a reentrant child teardown.
+void publish_precision_preview_history(Workspace& state,std::size_t discs,std::size_t tracks) noexcept {
+    const HWND dialog=state.dialog;
+    const auto* owner=&state;
+    try {
+        const auto check=state.studio_review_check;
+        if(!check) return;
+        const auto blocker=check();
+        if(!precision_workspace_is_current(dialog,owner) || !blocker.empty()) return;
+        const auto notice=state.studio_preview_notice;
+        if(!notice) return;
+        const auto sequence=notice(discs,tracks);
+        if(precision_workspace_is_current(dialog,owner))
+            state.history_preview_sequence=sequence;
+    } catch(...) {
+        // History is diagnostic only; unavailable evidence creates no event
+        // binding and cannot escape the native command boundary.
+    }
+}
+
 void show_candidate(Workspace& state, const djmeta::PrecisionCueRelease& release,
                     const std::vector<std::size_t>* reviewed = nullptr) {
     invalidate_cue_copy(state);
@@ -1070,14 +1096,14 @@ void show_candidate(Workspace& state, const djmeta::PrecisionCueRelease& release
         state.reviewed_exports = std::move(reviewed_exports);
         bind_precision_release_review(state,release);
         state.reviewed_preview_ready = true;
+        const HWND dialog=state.dialog;
+        const auto* owner=&state;
+        const auto tracks=release.tracks.size();
         update_reviewed_actions(state);
+        if(!precision_workspace_is_current(dialog,owner)) return;
         // A History row records this explicit read-only preview, never
         // navigation, confirmation, clipboard contents or a write approval.
-        bool parent_current=false;
-        try { parent_current=state.studio_review_check && state.studio_review_check().empty(); }
-        catch (...) {} // Unavailable parent evidence cannot create a success event.
-        if(parent_current && state.studio_preview_notice)
-            state.history_preview_sequence=state.studio_preview_notice(plans.size(),release.tracks.size());
+        publish_precision_preview_history(state,plans.size(),tracks);
     }
 }
 
@@ -2498,9 +2524,9 @@ HWND studio_precision_cue_history_view(HWND studio,std::size_t sequence) noexcep
     auto* state=pane?reinterpret_cast<Workspace*>(GetWindowLongPtrW(pane,GWLP_USERDATA)):nullptr;
     if(!state || sequence==0 || sequence!=state->history_preview_sequence ||
        !state->reviewed_preview_ready) return nullptr;
+    const auto* owner=state;
     try {
-        if(!state->studio_review_check || !state->studio_review_check().empty())
-            throw std::invalid_argument("Studio review changed");
+        recheck_disc_mapping_parent(*state);
         if(!precision_release_review_current(*state)) {
             update_reviewed_actions(*state); return nullptr;
         }
@@ -2528,8 +2554,9 @@ HWND studio_precision_cue_history_view(HWND studio,std::size_t sequence) noexcep
         if(disc<0 || !navigate_precision_disc_report(*state,static_cast<std::size_t>(disc)))
             throw std::invalid_argument("Report display changed");
         update_reviewed_actions(*state);
-        return pane;
+        return precision_workspace_is_current(pane,owner)?pane:nullptr;
     } catch(...) {
+        if(!precision_workspace_is_current(pane,owner)) return nullptr;
         invalidate_cue_copy(*state);
         try { update_reviewed_actions(*state); } catch(...) {}
         return nullptr;

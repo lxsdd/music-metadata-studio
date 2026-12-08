@@ -2904,7 +2904,12 @@ assert batch_rules_guard.index("close_studio_precision_cue_generator(dialog)", c
 assert "make_precision_history_recorder(dialog,source_ids,check_review)" in batch_rules_guard
 assert "open_studio_precision_cue_generator(dialog,selected,std::move(check_review)," in batch_rules_guard
 assert "std::move(preview_notice)" in batch_rules_guard
-assert "state.studio_preview_notice(plans.size(),release.tracks.size())" in precision
+assert "publish_precision_preview_history(state,plans.size(),tracks)" in precision
+history_publication=precision.split("void publish_precision_preview_history(",1)[1].split("void show_candidate(",1)[0]
+for marker in ("const auto check=state.studio_review_check", "const auto notice=state.studio_preview_notice",
+               "precision_workspace_is_current(dialog,owner)", "const auto sequence=notice(discs,tracks)",
+               "state.history_preview_sequence=sequence", "catch(...)"):
+    assert marker in history_publication, "Missing native History lifetime boundary: "+marker
 print("PASS: Studio stale/confirmed-refresh/close retire the owned CUE preview")
 
 # SDK filename variants are local, bounded and never promoted to a FilePlan.
