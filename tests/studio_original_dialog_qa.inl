@@ -546,6 +546,20 @@ void run_studio_original_dialog_qa(HWND dialog) {
         state->stale=true; rejected(); state->stale=false;
         state->show_candidate=false; rejected(); state->show_candidate=true;
         project({2,10},{2,10}); accepted({2,10});
+        // A nested command must never interpret the already-running source
+        // validator's no-op return as a successful fresh physical check.
+        const auto in_flight_marks=selected_native_view_ids(state->metadata_track_list,state->track_view_order);
+        state->checking_snapshot=true;
+        const auto checking_gate=publish_marked_precision_cue_gate(*state);
+        require(!checking_gate.preview_allowed &&
+            checking_gate.reason==kSourceValidationPending &&
+            !IsWindowEnabled(GetDlgItem(dialog,IDC_METADATA_GENERATE_CUE)));
+        SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_GENERATE_CUE,BN_CLICKED),0);
+        require(!state->precision_page_visible &&
+            read_control(dialog,IDC_BATCH_HINT)==checking_gate.reason &&
+            selected_native_view_ids(state->metadata_track_list,state->track_view_order)==in_flight_marks);
+        state->checking_snapshot=false;
+        project({2,10},{2,10}); accepted({2,10});
         // A physically admissible marked scope is not enough when the
         // original joint route audit rejects the current table. Exercise
         // the actual native notification and disabled command dispatch.
@@ -834,6 +848,37 @@ void run_studio_original_dialog_qa(HWND dialog) {
         update_workflow_audit_hint(*state);
         file_scope_buttons(false,false,false);
         state->refreshing=false;
+        update_workflow_audit_hint(*state);
+        file_scope_buttons(true,true,true);
+        // Keep a valid cached display decision, then simulate a source
+        // check already in progress on the original UI thread. Selection
+        // repaint and fresh dispatch must both refuse without a modal.
+        const auto checking_marks=selected_native_view_ids(state->list,state->view_order);
+        const auto checking_history=state->preview_history.events().size();
+        const auto checking_undo=state->last_preview_undo.has_value();
+        const auto checking_route=state->entries[0].input.raw_relative_path;
+        const auto checking_decisions=state->review_decisions;
+        const auto checking_cursor=state->next_issue_cursor;
+        state->checking_snapshot=true;
+        update_file_preview_scope_controls(*state);
+        file_scope_buttons(false,false,false);
+        const auto checking_decision=current_unified_preview_decision(*state,state->entries.size());
+        require(!checking_decision.preview_allowed && checking_decision.reason==kSourceValidationPending);
+        for(const int command:{IDC_BATCH_APPLY_SELECTED,IDC_BATCH_APPLY_VISIBLE,
+                IDC_BATCH_APPLY_ALL,IDC_BATCH_UNDO,IDC_BATCH_NEXT_ISSUE,IDC_BATCH_NEXT_CUE}) {
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,BN_CLICKED),0);
+            require(read_control(dialog,IDC_BATCH_HINT)==checking_decision.reason &&
+                TabCtrl_GetCurSel(state->tabs)==2 && !state->stale &&
+                state->preview_history.events().size()==checking_history &&
+                state->last_preview_undo.has_value()==checking_undo &&
+                state->entries[0].input.raw_relative_path==checking_route &&
+                state->review_decisions==checking_decisions &&
+                state->next_issue_cursor==checking_cursor &&
+                selected_native_view_ids(state->list,state->view_order)==checking_marks);
+        }
+        update_workflow_audit_hint(*state);
+        assert_display(checking_decision);
+        state->checking_snapshot=false;
         update_workflow_audit_hint(*state);
         file_scope_buttons(true,true,true);
         state->layout.sort_descending=previous_sort;

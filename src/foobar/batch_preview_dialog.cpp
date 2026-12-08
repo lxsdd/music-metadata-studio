@@ -818,12 +818,18 @@ std::vector<std::size_t> marked_precision_cue_sources(
     return result;
 }
 
+// The validation routine deliberately ignores a nested request while an
+// SDK source probe is active. Its callers must not interpret that early
+// return as a successful fresh check.
+constexpr wchar_t kSourceValidationPending[]=L"BLOCKED: Source validation still running; retry.";
+
 NativeUnifiedPreviewDecision current_unified_preview_decision(
     const PreviewState& state,std::size_t selected_count);
 
 // Display admission uses the same fresh, in-memory joint plan/rules audit
 // as dispatch, after the bounded visible mark check. No physical I/O probe.
 NativeUnifiedPreviewDecision marked_precision_cue_decision(const PreviewState& state) {
+    if(state.checking_snapshot) return {false,kSourceValidationPending};
     try {
         const auto sources=marked_precision_cue_sources(state);
         return current_unified_preview_decision(state,sources.size());
@@ -881,6 +887,7 @@ std::vector<djmeta::CueRelatedCarrier> related_cues_for_selected_file(
 void update_file_preview_scope_controls(PreviewState& state) {
     if(!state.dialog || !state.tabs || !state.list) return;
     const bool all=state.file_preview_gate_ready && !state.show_metadata &&
+        !state.checking_snapshot &&
         native_route_preview_snapshot_ready(state.stale,state.refreshing,
             TabCtrl_GetCurSel(state.tabs)) &&
         !state.entries.empty() && state.entries.size()<=100000;
@@ -1135,6 +1142,7 @@ djmeta::WorkflowFileActionAudit current_file_action_audit(
 
 NativeUnifiedPreviewDecision current_unified_preview_decision(
     const PreviewState& state,std::size_t selected_count) {
+    if(state.checking_snapshot) return {false,kSourceValidationPending};
     return native_checked_joint_preview_decision(
         !state.stale && !state.refreshing,selected_count,
         [&] { verify_rules_snapshot(state.captured_rules); },
@@ -11698,6 +11706,9 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
 
     if (message != WM_COMMAND) return FALSE;
     const int id = LOWORD(wp);
+    const auto native_command = native_preview_command(message, wp);
+    const auto check_scope=native_workspace_command_check_scope(
+        native_command,message,wp);
     // These three actions all navigate first and invoke Inspect CUE second.
     // While the single SDK worker slot is occupied, the nested Inspect
     // would only cancel/reject. Refuse BEFORE changing the source, tab,
@@ -11705,6 +11716,15 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     const bool cue_inspection_navigation=id==41301u ||
         (HIWORD(wp)==BN_CLICKED &&
          (id==IDC_BATCH_NEXT_CUE || id==IDC_BATCH_BACK_TO_CUE));
+    // Reject a reentrant command before it cancels a worker, retires a
+    // receipt, starts consent, or uses the nested no-op source validator.
+    // The existing per-command scope remains the sole validation policy.
+    if(state->checking_snapshot &&
+       (check_scope!=NativeWorkspaceCheckScope::None || cue_inspection_navigation ||
+        (id==IDC_METADATA_GENERATE_CUE && HIWORD(wp)==BN_CLICKED))) {
+        SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
+        return TRUE;
+    }
     if(cue_inspection_navigation && g_cue_target_job) {
         if(state->cue_target_job==g_cue_target_job)
             state->cue_target_job->request_stop();
@@ -11733,7 +11753,6 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         if(id!=IDC_BATCH_COPY_AUDIT && id!=IDC_BATCH_COPY_ISSUES)
             hide_plan_review(*state);
     }
-    const auto native_command = native_preview_command(message, wp);
     try {
         if(native_dispatch_online_query_edit(message,wp,
                state->online_raw_route_valid,
@@ -12140,8 +12159,6 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,cue_preview_notice.c_str());
             return TRUE;
         }
-        const auto check_scope=native_workspace_command_check_scope(
-            native_command,message,wp);
         if (check_scope!=NativeWorkspaceCheckScope::None) {
             // Provider lookup, release load and CUE inspection check the
             // selected source. Batch approval and Apply check every source.
