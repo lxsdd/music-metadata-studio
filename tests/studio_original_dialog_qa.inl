@@ -33,6 +33,36 @@ void run_studio_original_dialog_qa(HWND dialog) {
             " at line "+std::to_string(where.line()));
     };
     require(state && !state->entries.empty() && !state->stale);
+    // Original foobar translation unit: the same edition review, staging
+    // and grouped presentation used by the live Discogs completion path.
+    // Detached synthetic metadata, not an authenticated provider response.
+    {
+        using namespace djmeta::online;
+        const auto edition=discogs::parse_release(R"JSON({
+            "id":4243,"title":"Synthetic edition","artists":[{"name":"Artist"}],
+            "tracklist":[{"position":"1","title":"Track One (Extended Mix)","duration":"4:02"},
+                         {"position":"2","title":"Track Two","duration":"4:02"}]
+        })JSON",4243);
+        djmeta::MetadataDocument doc;
+        doc.fields={{"TITLE",{"Track One (Extended Mix)"}},{"ARTIST",{"Artist"}},
+                    {"TRACKNUMBER",{"1/2"}},{"CUSTOM",{"Keep","Both"}}};
+        const auto before=doc;
+        const auto verified=review_discogs_physical_edition(doc,edition,242000);
+        const auto good=group_musicbrainz_release_rows(verified);
+        require(!physical_discogs_stageable_evidence(edition,doc,242000,verified).empty() &&
+            !good.summary.empty() && native_candidate_status_label(good.summary.front())=="Review" &&
+            doc==before);
+        for(const auto* raw:{"2/2","1/3","1junk"}) {
+            doc.fields[2].values={raw};
+            const auto preserved=doc;
+            const auto refused=review_discogs_physical_edition(doc,edition,242000);
+            const auto grouped=group_musicbrainz_release_rows(refused);
+            require(!grouped.summary.empty() &&
+                native_candidate_status_label(grouped.summary.front())=="Unmatched" &&
+                physical_discogs_stageable_evidence(edition,doc,242000,verified).empty() &&
+                doc==preserved);
+        }
+    }
     const auto modal_review=[&](std::wstring_view title,int answer,const std::function<void()>& mutation,
                                 const std::function<void()>& invoke) {
         require(!qa_bulk_review_dialog_action);

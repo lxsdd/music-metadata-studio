@@ -71,6 +71,8 @@ inline DiscogsPhysicalBatchReview review_discogs_physical_batch(
             block("DURATION_UNQUALIFIED");
         if(discogs_edition_identifier_conflict(source.originals,edition))
             block("EDITION_IDENTIFIER_CONFLICT");
+        if(discogs_physical_position_invalid(source.originals))
+            block("POSITION_EVIDENCE_INVALID");
         auto identity=discogs_physical_identity(source.originals,source.duration_ms);
         if(!identity) block("TRACK_IDENTITY_UNQUALIFIED");
         else {
@@ -84,7 +86,14 @@ inline DiscogsPhysicalBatchReview review_discogs_physical_batch(
     std::map<std::size_t,std::size_t> verified;
     std::set<std::size_t> occurrences;
     if(aligned.tracks.size()==sources.size())
-        for(const auto& match:aligned.tracks)
+        for(std::size_t i=0;i<aligned.tracks.size();++i) {
+            const auto& match=aligned.tracks[i];
+            if(match.edition_track_index<edition.tracks.size() &&
+               discogs_position_totals_conflict(sources[i].originals,edition,
+                                               match.edition_track_index)) {
+                source_problems.try_emplace(match.source_index,"POSITION_TOTAL_CONFLICT");
+                continue;
+            }
             if(match.decision==MatchDecision::Suggested &&
                match.conflicts.empty() &&
                match.edition_track_index<edition.tracks.size() &&
@@ -92,6 +101,7 @@ inline DiscogsPhysicalBatchReview review_discogs_physical_batch(
                    edition,match.edition_track_index) &&
                occurrences.insert(match.edition_track_index).second)
                 verified.emplace(match.source_index,match.edition_track_index);
+        }
     DiscogsPhysicalBatchReview out;
     out.matched=verified.size();
     out.complete=qualified && out.matched==sources.size() &&
