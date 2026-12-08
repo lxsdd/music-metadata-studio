@@ -1872,6 +1872,32 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     sdk_refused.file.host_physical_key.empty() &&
                     sdk_refused.file.source_guard.empty() &&
                     !literal_destinations_may_alias(sdk_existing,sdk_refused));
+            // Lexically unrelated roots must be rejected before *any*
+            // native directory observation. Existing good chains preserve
+            // the prior leaf-parent-first witness order.
+            require(sdk_refused.parents.rejection=="RAW_SELECTED_ROOT_NOT_ANCESTOR_OF_TARGET" &&
+                    sdk_refused.parents.ancestors.empty());
+            require(!sdk_existing.parents.ancestors.empty() &&
+                    CompareStringOrdinal(sdk_existing.parents.ancestors.front().native_path.c_str(),-1,
+                        sdk_album.c_str(),-1,TRUE)==CSTR_EQUAL);
+            // Real regular file occupying an intermediate parent: stop at
+            // that ancestor, never inspect the nested descendant.
+            const auto below_file=to_utf8((sdk_destination/L"nested"/L"test.wav").native());
+            const auto blocked_parent=observe_literal_destination_readonly(below_file,sdk_root);
+            require(!blocked_parent.qualified() &&
+                    blocked_parent.parents.rejection=="RAW_PARENT_NOT_DIRECTORY_OR_REPARSE" &&
+                    blocked_parent.file.canonical_path.empty() &&
+                    std::none_of(blocked_parent.parents.ancestors.begin(),
+                        blocked_parent.parents.ancestors.end(),[](const auto& a){return !a.existing;}));
+            // Missing selected root stops descent even if its proposed
+            // nested folders would individually have been missing.
+            const auto below_missing=to_utf8((copy_directory/L"Absent SDK root"/L"nested"/L"test.wav").native());
+            const auto sdk_missing_root_observation=observe_literal_destination_readonly(below_missing,sdk_wrong_root);
+            require(!sdk_missing_root_observation.qualified() &&
+                    sdk_missing_root_observation.parents.rejection=="RAW_SELECTED_DESTINATION_ROOT_MISSING" &&
+                    sdk_missing_root_observation.file.canonical_path.empty() &&
+                    std::none_of(sdk_missing_root_observation.parents.ancestors.begin(),
+                        sdk_missing_root_observation.parents.ancestors.end(),[](const auto& a){return !a.existing;}));
             // The common production pass must retain the refusal rather than
             // reopening the rejected root during its second phase.
             LiteralDestinationPass sdk_pass;
@@ -2469,6 +2495,50 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     modern_missing.qualified() && modern_missing.file.state==HostFileState::Missing &&
                     stable_pass.distinct_count()==2 && stable_pass.rechecked_count()==0);
                 require(stable_pass.finish() && stable_pass.rechecked_count()==2);
+                // The exact production target context is a value snapshot,
+                // independent of subsequent edits to the live carrier.
+                const auto detached_graph=capture_cue_destination_graph_context(
+                    cue_model,cue_model.entries[1]);
+                require(detached_graph.batch_size==cue_model.entries.size() &&
+                    detached_graph.root==destination_root &&
+                    detached_graph.source_keys.count(cue_model.entries[0].observed_physical_key)==1);
+                const auto prior_graph_name=cue_model.entries[1].input.raw_relative_path;
+                cue_model.entries[1].input.raw_relative_path="Other.cue";
+                require(detached_graph.raw_name==prior_graph_name &&
+                    detached_graph!=capture_cue_destination_graph_context(cue_model,cue_model.entries[1]));
+                cue_model.entries[1].input.raw_relative_path=prior_graph_name;
+                require(detached_graph==capture_cue_destination_graph_context(cue_model,cue_model.entries[1]));
+                // Cancellation must refuse first I/O and prevent publication
+                // of a previously observed but unfinished graph.
+                std::stop_source pre_cancelled_graph;
+                LiteralDestinationPass pre_cancelled_pass(pre_cancelled_graph.get_token());
+                require(pre_cancelled_graph.request_stop());
+                bool pre_cancel_refused=false;
+                try { (void)pre_cancelled_pass.observe(classic_native,destination_root); }
+                catch(const std::runtime_error&) { pre_cancel_refused=true; }
+                require(pre_cancel_refused && pre_cancelled_pass.distinct_count()==0);
+                std::stop_source between_pass_cancel;
+                LiteralDestinationPass cancelled_pass(between_pass_cancel.get_token());
+                require(cancelled_pass.observe(classic_native,destination_root).qualified());
+                require(between_pass_cancel.request_stop());
+                bool finish_cancel_refused=false,evidence_cancel_refused=false;
+                try { (void)cancelled_pass.finish(); }
+                catch(const std::runtime_error&) { finish_cancel_refused=true; }
+                try { (void)cancelled_pass.evidence({classic_native,destination_root}); }
+                catch(const std::runtime_error&) { evidence_cancel_refused=true; }
+                require(finish_cancel_refused && evidence_cancel_refused &&
+                    cancelled_pass.rechecked_count()==0);
+                // Even a finished pass cannot be consumed after cancellation.
+                std::stop_source publication_cancel;
+                LiteralDestinationPass publication_pass(publication_cancel.get_token());
+                require(publication_pass.observe(classic_native,destination_root).qualified() &&
+                    publication_pass.finish());
+                require(publication_cancel.request_stop());
+                bool publication_refused=false;
+                try { (void)publication_pass.evidence({classic_native,destination_root}); }
+                catch(const std::runtime_error&) { publication_refused=true; }
+                require(publication_refused && publication_pass.rechecked_count()==1);
+                require(std::filesystem::last_write_time(sdk_classic_target)==sdk_classic_time);
                 // Mutate only the disposable target after both policies'
                 // first pass; a shared second pass must refuse the graph.
                 LiteralDestinationPass changed_pass;

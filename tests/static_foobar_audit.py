@@ -303,7 +303,7 @@ if "djmeta::qualify_physical_selection(evidence)" not in batch_rules_guard:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: missing physical-identity collision gate")
 for token in (
     "inspect_selected_raw_targets(dialog, *state)",
-    "probe_host_file_readonly(raw_candidate)",
+    "observe_literal_destination_readonly(",
     "reset_raw_target_observation(entry)",
     "input.raw_target_host_canonical = result.observed.canonical_path",
     "RAW_TARGET_SHARED_HOST_CANONICAL",
@@ -311,7 +311,7 @@ for token in (
     "raw_relative_path_lexically_safe(entry.input.raw_relative_path)",
     "raw_destination_root_lexically_safe(entry.input.destination_root)",
     "Physical source changed during raw destination inspection. Reopen Prepare Tracks.",
-    "stable_raw_target_observation(result.observed, current)",
+    "stable_raw_target_observation(result.observed,current)",
     "Raw destination changed during filesystem inspection. Refresh preview.",
 ):
     if token not in batch_rules_guard:
@@ -1573,15 +1573,18 @@ cue_inventory = batch_rules_guard.split(
     "void append_external_cue_file_reference_evidence(", 1)[1].split(
     "void inspect_selected_raw_targets(", 1)[0]
 if not (
-    "for (const auto& [candidate_path, earlier] : probes)" in cue_inventory
+    "for(const auto& [candidate_path,earlier]:parent_probes)" in cue_inventory
     and "probe_host_file_readonly(candidate_path)" in cue_inventory
-    and "stable_raw_target_observation(earlier, latest)" in cue_inventory
+    and "stable_raw_target_observation(observed->second,file_latest)" in cue_inventory
+    and cue_inventory.index("stable_raw_destination_parent_chain(earlier,latest)") <
+        cue_inventory.index("const auto file_latest=probe_host_file_readonly(candidate_path)")
+    and cue_inventory.count("recheck_file_dependencies();")==2
     and "External CUE FILE dependency changed during read-only inspection." in cue_inventory
     and "observed.host_physical_key == original.host_physical_key" in cue_inventory
     and "NOT QUALIFIED: FILE resolves to the CUE carrier itself" in cue_inventory
     and cue_inventory.index("observed.host_physical_key == original.host_physical_key") <
         cue_inventory.index("observed_ids.insert(observed.host_physical_key)")
-    and cue_inventory.index("stable_raw_target_observation(earlier, latest)") <
+    and cue_inventory.index("stable_raw_target_observation(observed->second,file_latest)") <
         cue_inventory.index("const auto current = probe_host_file_readonly(entry.input.source_path);")
 ):
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: CUE FILE dependencies lack atomic read-only recheck")
@@ -2313,9 +2316,18 @@ for marker in ("observations_.find(key)", "observations_.emplace(key,LiteralDest
                "observe_literal_destination_readonly(key.first,key.second)",
                "stable_raw_target_observation(earlier.file,now.file)",
                "stable_raw_destination_parent_chain(earlier.parents,now.parents)",
-               "if(finished_) throw", "if(!earlier.qualified()) continue"):
+               "if(finished_ || finishing_) throw", "if(!earlier.qualified()) continue"):
     assert marker in cue_shared_pass, "Missing shared CUE observation pass: "+marker
 assert cue_inspect_source.index("preview_sdk_cue_policy_graphs(") < cue_inspect_source.index("target_observations.finish()") < cue_inspect_source.index("state.cue_inspections.record(")
+assert "std::stop_token cancel_" in cue_shared_pass and "cancel_.stop_requested()" in cue_shared_pass
+assert cue_shared_pass.index("check_cancelled();") < cue_shared_pass.index("observe_literal_destination_readonly(path,root)")
+assert cue_shared_pass.index("finishing_=true;") < cue_shared_pass.index("observe_literal_destination_readonly(key.first,key.second)") < cue_shared_pass.index("finished_=true;")
+assert cue_shared_pass.count("check_cancelled();")>=6
+assert "const auto graph=capture_cue_destination_graph_context(state,entry);" in cue_inspect_source
+for marker in ("const CueDestinationGraphContext& graph", "graph.batch_size", "graph.source_keys", "graph.root", "observations.check_cancelled()"):
+    assert marker in cue_literal_targets, "Missing detached graph input or cancellation: "+marker
+for forbidden in ("PreviewState", "PreviewEntry", "state.entries", "carrier.input", "get_subsong_index()", "GetWindowLongPtrW("):
+    assert forbidden not in cue_literal_targets, "Live native state escaped to graph inspection: "+forbidden
 assert 'target_code="CUE_RAW_TARGET_CHANGED_DURING_INSPECTION"' in cue_inspect_source
 assert 'policy.target_code="CUE_RAW_TARGET_CHANGED_DURING_INSPECTION"' in cue_inspect_source
 sdk_cue_graph=workspace_dialog.split("std::array<SdkCuePolicyReview,2> preview_sdk_cue_policy_graphs(",1)[1].split("void append_external_cue_file_reference_evidence(",1)[0]
@@ -2441,6 +2453,11 @@ for marker in (
 ):
     if marker not in native_probe:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: native raw parent chain source evidence missing "+marker)
+parent_scan=native_probe.split("HostDestinationParentChain probe_raw_destination_parent_chain_readonly(",1)[1]
+assert parent_scan.index("if(!found_selected_root)") < parent_scan.index("GetFileAttributesW(")
+assert parent_scan.index("for(auto it=chain.rbegin();it!=chain.rend();++it)") < parent_scan.index("GetFileAttributesW(")
+assert "RAW_PARENT_ANCESTOR_CHANGED_DURING_OBSERVATION" in parent_scan
+assert "std::reverse(out.ancestors.begin(),out.ancestors.end())" in parent_scan
 for marker in (
     "stable_raw_destination_parent_chain(",
     "before.ancestors.size()!=after.ancestors.size()",
@@ -2464,6 +2481,12 @@ for marker in (
     if marker not in raw_inspect_native:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: raw target ancestry native UI gate missing "+marker)
 
+
+# RAW inspection uses the same initial parent-first probe as SDK and CUE;
+# second-pass leaf I/O is possible only after the parent witness matches.
+assert "auto observed=observe_literal_destination_readonly(" in raw_inspect_native
+assert "probe_host_file_readonly(raw_candidate)" not in raw_inspect_native
+assert raw_inspect_native.index("stable_raw_destination_parent_chain(result.parents,current_parents)") < raw_inspect_native.index("if(result.parents.qualified)") < raw_inspect_native.index("probe_host_file_readonly(result.raw_candidate)")
 
 # The raw destination path cannot be qualified from any existing ancestor:
 # the exact user-selected FileOps destination ROOT must be present, physically
