@@ -62,6 +62,17 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 physical_discogs_stageable_evidence(edition,doc,242000,verified).empty() &&
                 doc==preserved);
         }
+        doc.fields[2].values={"1"};
+        doc.fields.push_back({"TOTALTRACKS",{"2"}});
+        auto separate=review_discogs_physical_edition(doc,edition,242000);
+        require(!physical_discogs_stageable_evidence(edition,doc,242000,separate).empty() &&
+            native_candidate_status_label(group_musicbrainz_release_rows(separate).summary.front())=="Review");
+        doc.fields.push_back({"TRACKTOTAL",{"3"}});
+        const auto preserved=doc;
+        auto inconsistent=review_discogs_physical_edition(doc,edition,242000);
+        require(native_candidate_status_label(group_musicbrainz_release_rows(inconsistent).summary.front())=="Unmatched" &&
+            physical_discogs_stageable_evidence(edition,doc,242000,separate).empty() &&
+            doc==preserved);
     }
     const auto modal_review=[&](std::wstring_view title,int answer,const std::function<void()>& mutation,
                                 const std::function<void()>& invoke) {

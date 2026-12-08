@@ -635,6 +635,61 @@ int main() {
         "discogs_live_match_position_total_conflict" &&
         !independently_verified_discogs_track(multi_disc,numbered,242000),
         "qualified disc total conflict is visible and blocks staging");
+    // Separate totals and compound numbers must agree; preserve all tag
+    // vectors and never let a previously rendered review bypass the gate.
+    const auto separate_case=[&](MetadataDocument doc,bool allowed) {
+        const auto original=doc;
+        const auto rows=review_discogs_physical_edition(doc,exact,242000);
+        require((field(rows,"Album / ALBUM")->state!=FieldReviewState::Blocked)==allowed &&
+            independently_verified_discogs_track(doc,exact,242000).has_value()==allowed &&
+            (!physical_discogs_stageable_evidence(exact,doc,242000,verified).empty())==allowed &&
+            review_discogs_physical_batch({{7,doc,242000,true},
+                {3,album_case_second,242000,true}},exact).complete==allowed &&
+            doc==original,"separate totals gate review, staging and original batch IDs");
+    };
+    for(const auto* name:{"TOTALTRACKS","TRACKTOTAL","totaltracks"}) {
+        auto doc=physical;
+        doc.fields.push_back({name,{" 02 "}});
+        separate_case(doc,true);
+        doc.fields.back().values={"3"};
+        separate_case(doc,false);
+        doc.fields.back().values={"2/2"};
+        separate_case(doc,false);
+        doc.fields.back().values={"2","2"};
+        separate_case(doc,false);
+        doc.fields.back().values={};
+        separate_case(doc,false);
+    }
+    auto total_only=absent_position;
+    total_only.fields.push_back({"TOTALTRACKS",{"2"}});
+    require(discogs_physical_position(total_only,"TRACKNUMBER").number==-1,
+        "total alone never supplies a track position");
+    separate_case(total_only,true);
+    total_only.fields.back().values={"3"};
+    separate_case(total_only,false);
+    auto aliases=physical;
+    aliases.fields[2].values={"1/2"};
+    aliases.fields.push_back({"TOTALTRACKS",{"2"}});
+    aliases.fields.push_back({"TRACKTOTAL",{"02"}});
+    separate_case(aliases,true);
+    aliases.fields.back().values={"1"};
+    separate_case(aliases,false);
+    aliases.fields.pop_back();
+    aliases.fields.push_back({"totaltracks",{"2"}});
+    separate_case(aliases,false);
+    auto separate_disc=multi_disc;
+    separate_disc.fields.back().values={"1"};
+    separate_disc.fields.push_back({"TOTALDISCS",{"2"}});
+    separate_disc.fields.push_back({"DISCTOTAL",{"02"}});
+    require(independently_verified_discogs_track(separate_disc,numbered,242000).has_value(),
+        "separate matching disc totals retain exact physical identity");
+    separate_disc.fields.back().values={"3"};
+    require(!independently_verified_discogs_track(separate_disc,numbered,242000),
+        "contradictory total aliases cannot become a match");
+    separate_disc.fields.pop_back();
+    separate_disc.fields.back().values={"3"};
+    require(!independently_verified_discogs_track(separate_disc,numbered,242000),
+        "separate disc total must agree with explicitly qualified release disc count");
     auto opaque=exact;
     opaque.tracks[0].source_track_id="A1";
     opaque.tracks[0].track_number=-1;

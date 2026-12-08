@@ -9,6 +9,9 @@
 #include <charconv>
 #include <cstdint>
 #include <optional>
+#include <map>
+#include <set>
+#include <string_view>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -37,41 +40,63 @@ struct DiscogsPhysicalPosition {
     int number=-1;
     int total=-1;
 };
+inline int physical_positive_position_number(std::string_view text) {
+    constexpr std::string_view whitespace=" \t\r\n\f\v";
+    const auto first=text.find_first_not_of(whitespace);
+    if(first==std::string_view::npos || text.size()>64) return -1;
+    text=text.substr(first,text.find_last_not_of(whitespace)-first+1);
+    if(!std::all_of(text.begin(),text.end(),
+            [](char c){return c>='0' && c<='9';})) return -1;
+    int n=0;
+    const auto [last,error]=std::from_chars(text.data(),text.data()+text.size(),n);
+    return error==std::errc{} && last==text.data()+text.size() &&
+        n>0 && n<=256 ? n : -1;
+}
+// The physical tag model may store the number and total separately
+// (foobar TOTALTRACKS/TOTALDISCS or TRACKTOTAL/DISCTOTAL aliases).
+// Reconcile only explicit positive counts; never infer a position from a total.
 inline DiscogsPhysicalPosition discogs_physical_position(
     const MetadataDocument& original,std::string_view wanted) {
     using Status=DiscogsPhysicalPosition::Status;
     const auto invalid=DiscogsPhysicalPosition{Status::Invalid,-1,-1};
+    const std::string_view total_name=wanted=="TRACKNUMBER"?"TOTALTRACKS":
+        wanted=="DISCNUMBER"?"TOTALDISCS":"";
+    const std::string_view total_alias=wanted=="TRACKNUMBER"?"TRACKTOTAL":
+        wanted=="DISCNUMBER"?"DISCTOTAL":"";
     const std::string* value=nullptr;
+    const std::string* separate_total=nullptr;
+    const std::string* alias_total=nullptr;
     for(const auto& tag:original.fields) {
-        if(ascii_upper_field(tag.name)!=wanted) continue;
-        if(value || tag.values.size()!=1) return invalid;
-        value=&tag.values.front();
+        const auto key=ascii_upper_field(tag.name);
+        auto** slot=key==wanted?&value:
+            !total_name.empty() && key==total_name?&separate_total:
+            !total_alias.empty() && key==total_alias?&alias_total:nullptr;
+        if(!slot) continue;
+        if(*slot || tag.values.size()!=1) return invalid;
+        *slot=&tag.values.front();
     }
-    if(!value) return {};
-    if(value->size()>64) return invalid;
-    const auto trim=[](std::string_view text) {
-        constexpr std::string_view whitespace=" \t\r\n\f\v";
-        const auto first=text.find_first_not_of(whitespace);
-        if(first==std::string_view::npos) return std::string_view{};
-        return text.substr(first,text.find_last_not_of(whitespace)-first+1);
-    };
-    const auto positive=[&](std::string_view text) {
-        text=trim(text);
-        if(text.empty() || !std::all_of(text.begin(),text.end(),
-                [](char c){return c>='0' && c<='9';})) return -1;
-        int n=0;
-        const auto [last,error]=std::from_chars(text.data(),text.data()+text.size(),n);
-        return error==std::errc{} && last==text.data()+text.size() &&
-            n>0 && n<=256 ? n : -1;
-    };
-    const std::string_view raw=*value;
-    const auto slash=raw.find('/');
-    const int number=positive(raw.substr(0,slash));
-    if(number<1) return invalid;
-    if(slash==std::string_view::npos) return {Status::Valid,number,-1};
-    const int total=positive(raw.substr(slash+1));
-    if(total<number) return invalid;
-    return {Status::Valid,number,total};
+    DiscogsPhysicalPosition result;
+    if(value) {
+        if(value->size()>64) return invalid;
+        const std::string_view raw=*value;
+        const auto slash=raw.find('/');
+        result.number=physical_positive_position_number(raw.substr(0,slash));
+        if(result.number<1) return invalid;
+        if(slash!=std::string_view::npos) {
+            result.total=physical_positive_position_number(raw.substr(slash+1));
+            if(result.total<result.number) return invalid;
+        }
+        result.status=Status::Valid;
+    }
+    for(const auto* raw:{separate_total,alias_total}) {
+        if(!raw) continue;
+        const int total=physical_positive_position_number(*raw);
+        if(total<1 || (result.total>0 && result.total!=total) ||
+           (result.number>0 && total<result.number)) return invalid;
+        result.total=total;
+        result.status=Status::Valid;
+    }
+    return result;
 }
 inline bool discogs_physical_position_invalid(const MetadataDocument& original) {
     using Status=DiscogsPhysicalPosition::Status;
@@ -304,7 +329,7 @@ inline std::vector<FieldReviewRow> review_discogs_physical_edition(
                 "Local barcode/catalog number contradicts this exact edition"};
         } else if(discogs_physical_position_invalid(originals)) {
             diagnosis.reason="discogs_live_match_local_position_invalid";
-            diagnosis.candidate.values={"Local TRACKNUMBER or DISCNUMBER is present but invalid or ambiguous"};
+            diagnosis.candidate.values={"Local track/disc position or declared total is invalid or ambiguous"};
         } else if(position_total_conflict && chosen_association &&
                   chosen_association->edition_track_index==i) {
             diagnosis.reason="discogs_live_match_position_total_conflict";
