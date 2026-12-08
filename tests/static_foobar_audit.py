@@ -1958,7 +1958,8 @@ route_action=workspace_dialog.split(
 for name, body in (("review",review_action),("FileOps routing",route_action)):
     if name == "review":
         required = ("std::map<std::size_t,PreviewEntry>", "try_emplace(",
-                    "for (const auto& entry : state.entries) verify_snapshot(entry);",
+                    "verify_snapshot(state.entries[source]);",
+                    "require_review_current();",
                     "verify_rules_snapshot(state.captured_rules);")
     else:
         # Scoped routing builds only changed sparse rows and performs a full
@@ -1994,7 +1995,8 @@ if undo_start not in batch_table_dialog or undo_end not in batch_table_dialog:
 undo_action=batch_table_dialog.split(undo_start,1)[1].split(undo_end,1)[0]
 for marker in (
     'if(!state.last_preview_undo || state.show_candidate)',
-    'for(const auto& entry:state.entries) verify_snapshot(entry);',
+    'verify_snapshot(state.entries[source]);',
+    'require_undo_current();',
     'verify_rules_snapshot(state.captured_rules);',
     'before.input_fingerprint!=state.entries[index].input_fingerprint',
     'state.last_preview_undo.reset();',
