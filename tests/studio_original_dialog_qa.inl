@@ -3237,7 +3237,11 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         // check must not consume the real inspected graph.
                         const auto cue_row_it=std::find_if(state->candidate_view_order.begin(),
                             state->candidate_view_order.end(),[&](std::size_t id) {
-                                return state->candidate_rows.at(id).candidate.source_id=="cue-file:1" &&
+                                // Inventory FILE IDs are not navigation identities.
+                                // Select the actual producer's stable link for FILE 1
+                                // and physical source 0, not a display ordinal.
+                                return state->candidate_rows.at(id).candidate.source_id==
+                                    djmeta::cue_file_navigation_id(0,0) &&
                                     state->candidate_rows.at(id).reason=="cue_raw_routing_impact_not_final_approval";
                             });
                         require(cue_row_it!=state->candidate_view_order.end());
