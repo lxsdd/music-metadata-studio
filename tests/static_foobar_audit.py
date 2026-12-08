@@ -2356,6 +2356,12 @@ for marker in ("live->online_close_requested", "live->precision_page_visible", "
     assert marker in cue_target_consume, "CUE completion view/hint ownership missing: "+marker
 cue_command_cancel=workspace_dialog.split("// A newer explicit action supersedes a pending CUE inspection.",1)[1].split("// Programmatic edit notifications",1)[0]
 assert "id!=IDC_BATCH_REFRESH" in cue_command_cancel, "Declined Refresh must not cancel a CUE job"
+cue_publish=workspace_dialog.split("void publish_cue_inventory(",1)[1].split("constexpr wchar_t kCueTargetCheckingHint",1)[0]
+assert "refresh_published_cue_location_projection(state)" in cue_publish, "CUE receipt must refresh native file queue"
+cue_projection=workspace_dialog.split("void refresh_published_cue_location_projection(",1)[1].split("const char* issue_status_text(",1)[0]
+assert "refresh_file_location_projection(state,current_batch_route_inputs(state))" in cue_projection
+for forbidden in ("describe_batch_preview(", "cue_inspections.observe(", "verify_snapshot("):
+    assert forbidden not in cue_projection, "Receipt-only projection must not repeat full plan/probe: "+forbidden
 assert "threaded_process::g_run_modeless(callback," in cue_inspect_source
 assert "fb2k::inMainThread([dialog,generation,version,job,aborted]" in cue_inspect_source
 assert "state.cue_inspections.epoch!=work.plan_epoch" in cue_inspect_source

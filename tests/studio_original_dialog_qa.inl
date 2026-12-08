@@ -2557,6 +2557,168 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 inspect_literal("CUE_RAW_REFERENCE_BYTES_CHANGED","Audio\\Reviewed mix.wav");
                 require(cue_model.cue_inspections.counts({1}).literal_targets_missing==1);
                 require(!std::filesystem::exists(destination_fixture/L"Album"));
+                // Exercise the real Inspect button -> production modeless
+                // SDK worker -> main-thread callback -> both native grids.
+                // Reuse the already verified disposable physical graph,
+                // never the user's files. Restore the original live model.
+                {
+                    require(!g_cue_target_job && !state->cue_target_job &&
+                        !state->stale && !state->refreshing &&
+                        !state->discogs_request && !state->musicbrainz_request &&
+                        !state->beatport_public_request && state->online_included_fields.empty());
+                    PreviewState fixture;
+                    fixture.entries=cue_model.entries;
+                    fixture.entries[1].input_fingerprint=djmeta::fingerprint(
+                        metadata_from_file_info(cue_fixture_handle->get_info_ref()->info()));
+                    fixture.table=djmeta::describe_batch_preview(current_batch_route_inputs(fixture));
+                    fixture.cue_inspections.observe(current_cue_plan_rows(
+                        fixture,current_batch_route_inputs(fixture)));
+                    fixture.location_queue=djmeta::BatchLocationQueue::CueAttention;
+                    fixture.view_order={1};
+                    fixture.track_view_order={0,1};
+                    fixture.selected_track_index=1;
+                    fixture.track_summaries.resize(2);
+                    for(std::size_t i=0;i<fixture.entries.size();++i) {
+                        fixture.track_summaries[i].source_index=i;
+                        fixture.source_labels.push_back(fixture.entries[i].input.source_path);
+                        fixture.cached_track_sort_labels.push_back(readable_track_name(fixture.source_labels.back()));
+                        fixture.cached_track_names.push_back(from_utf8(fixture.cached_track_sort_labels.back()));
+                    }
+                    const auto prior_tab=TabCtrl_GetCurSel(state->tabs);
+                    const bool prior_metadata=state->show_metadata,prior_candidate=state->show_candidate;
+                    const bool prior_updating=state->updating_track_selection;
+                    const auto prior_track_selected=selected_native_view_ids(
+                        state->metadata_track_list,state->track_view_order);
+                    const auto prior_file_selected=selected_native_view_ids(state->list,state->view_order);
+                    const auto prior_query=read_control(dialog,IDC_METADATA_MB_QUERY);
+                    const auto swap_fixture=[&] {
+                        using std::swap;
+                        swap(state->entries,fixture.entries);
+                        swap(state->table,fixture.table);
+                        swap(state->cue_inspections,fixture.cue_inspections);
+                        swap(state->location_queue,fixture.location_queue);
+                        swap(state->view_order,fixture.view_order);
+                        swap(state->track_view_order,fixture.track_view_order);
+                        swap(state->selected_track_index,fixture.selected_track_index);
+                        swap(state->track_summaries,fixture.track_summaries);
+                        swap(state->source_labels,fixture.source_labels);
+                        swap(state->cached_track_sort_labels,fixture.cached_track_sort_labels);
+                        swap(state->cached_track_names,fixture.cached_track_names);
+                        swap(state->candidate_rows,fixture.candidate_rows);
+                        swap(state->candidate_view_order,fixture.candidate_view_order);
+                        swap(state->candidate_source_index,fixture.candidate_source_index);
+                        swap(state->cue_inspection_mode,fixture.cue_inspection_mode);
+                        swap(state->cue_candidate_comparison_mode,fixture.cue_candidate_comparison_mode);
+                        swap(state->musicbrainz_live_view,fixture.musicbrainz_live_view);
+                        swap(state->musicbrainz_release_loaded,fixture.musicbrainz_release_loaded);
+                        swap(state->musicbrainz_results,fixture.musicbrainz_results);
+                        swap(state->musicbrainz_detail_groups,fixture.musicbrainz_detail_groups);
+                        swap(state->discogs_live_view,fixture.discogs_live_view);
+                        swap(state->discogs_results,fixture.discogs_results);
+                        swap(state->discogs_master_id,fixture.discogs_master_id);
+                        swap(state->discogs_master_page,fixture.discogs_master_page);
+                        swap(state->discogs_master_pages,fixture.discogs_master_pages);
+                        swap(state->discogs_direct_edition,fixture.discogs_direct_edition);
+                        swap(state->discogs_search_was_cue,fixture.discogs_search_was_cue);
+                        swap(state->auto_search_text,fixture.auto_search_text);
+                        swap(state->auto_search_track,fixture.auto_search_track);
+                    };
+                    const auto drain_cue=[&] {
+                        const auto deadline=GetTickCount64()+10000;
+                        while(g_cue_target_job && GetTickCount64()<deadline) {
+                            MSG msg{};
+                            if(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+                                if(msg.message==WM_QUIT) {
+                                    PostQuitMessage(static_cast<int>(msg.wParam)); break;
+                                }
+                                TranslateMessage(&msg); DispatchMessageW(&msg);
+                            } else Sleep(1);
+                        }
+                        return !g_cue_target_job && !state->cue_target_job;
+                    };
+                    const auto restore_fixture=[&] {
+                        if(state->cue_target_job) state->cue_target_job->request_stop();
+                        state->online_context_version.invalidate();
+                        swap_fixture();
+                        state->updating_track_selection=true;
+                        ListView_SetItemCountEx(state->metadata_track_list,
+                            static_cast<int>(state->track_view_order.size()),LVSICF_NOSCROLL);
+                        restore_native_view_selection(state->metadata_track_list,state->track_view_order,
+                            prior_track_selected,state->selected_track_index);
+                        native_set_location_ownerdata_count(state->list,state->view_order.size());
+                        restore_native_view_selection(state->list,state->view_order,
+                            prior_file_selected,state->selected_track_index);
+                        state->updating_track_selection=prior_updating;
+                        TabCtrl_SetCurSel(state->tabs,prior_tab);
+                        show_preview_page(dialog,*state,prior_metadata,prior_candidate);
+                        SetDlgItemTextW(dialog,IDC_METADATA_MB_QUERY,prior_query.c_str());
+                    };
+                    swap_fixture();
+                    try {
+                        state->updating_track_selection=true;
+                        ListView_SetItemCountEx(state->metadata_track_list,2,LVSICF_NOSCROLL);
+                        restore_native_view_selection(state->metadata_track_list,state->track_view_order,{1},1);
+                        state->updating_track_selection=false;
+                        TabCtrl_SetCurSel(state->tabs,0);
+                        show_preview_page(dialog,*state,true,true);
+                        refresh_published_cue_location_projection(*state);
+                        require(state->view_order==std::vector<std::size_t>{1} &&
+                            ListView_GetItemCount(state->list)==1 &&
+                            state->cue_inspections.stage(1)==djmeta::CueQueueStage::Missing);
+                        const auto pending_receipt=state->cue_inspections.export_tsv({1});
+                        const auto inspect=[&] {
+                            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_INSPECT_CUE,BN_CLICKED),
+                                reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE)));
+                        };
+                        // Real launched worker, explicit Cancel before
+                        // publication; no receipt or candidate may change.
+                        inspect();
+                        require(g_cue_target_job && state->cue_target_job==g_cue_target_job &&
+                            read_control(dialog,IDC_METADATA_INSPECT_CUE)==L"Cancel CUE");
+                        inspect();
+                        require(drain_cue() && state->candidate_rows.empty() &&
+                            state->cue_inspections.export_tsv({1})==pending_receipt &&
+                            state->view_order==std::vector<std::size_t>{1});
+                        // A newer query context invalidates the real worker
+                        // even when a result has already reached its callback.
+                        inspect();
+                        require(g_cue_target_job && state->cue_target_job==g_cue_target_job);
+                        SetDlgItemTextW(dialog,IDC_METADATA_MB_QUERY,L"Newer synthetic query");
+                        require(drain_cue() && state->candidate_rows.empty() &&
+                            state->cue_inspections.export_tsv({1})==pending_receipt &&
+                            state->view_order==std::vector<std::size_t>{1});
+                        // Successful original production callback publishes
+                        // rows and removes the inspected carrier from the
+                        // still-active attention queue, without a new plan.
+                        const auto original_epoch=state->cue_inspections.epoch;
+                        inspect();
+                        require(g_cue_target_job && state->cue_target_job==g_cue_target_job);
+                        require(drain_cue() && state->cue_inspection_mode &&
+                            state->candidate_source_index==1 &&
+                            state->cue_inspections.epoch==original_epoch &&
+                            state->cue_inspections.stage(1)==djmeta::CueQueueStage::RawOnly &&
+                            state->view_order.empty() && ListView_GetItemCount(state->list)==0 &&
+                            ListView_GetItemCount(state->metadata_list)==static_cast<int>(state->candidate_view_order.size()));
+                        require(std::any_of(state->candidate_rows.begin(),state->candidate_rows.end(),[](const auto& row) {
+                            return row.candidate.source_id=="cue-file:1" &&
+                                row.state==djmeta::online::FieldReviewState::Blocked;
+                        }));
+                        state->location_queue=djmeta::BatchLocationQueue::CueRawOnly;
+                        refresh_published_cue_location_projection(*state);
+                        require(state->view_order==std::vector<std::size_t>{1} &&
+                            ListView_GetItemCount(state->list)==1 &&
+                            state->cue_inspections.epoch==original_epoch);
+                        require(read_cue_raw_on_demand(cue_fixture_handle,cue_fixture_url).raw_text==cue_fixture_bytes &&
+                            std::filesystem::last_write_time(cue_fixture_path)==cue_fixture_time &&
+                            !std::filesystem::exists(destination_fixture/L"Album"));
+                    } catch(...) {
+                        if(state->cue_target_job) state->cue_target_job->request_stop();
+                        (void)drain_cue();
+                        restore_fixture();
+                        throw;
+                    }
+                    restore_fixture();
+                }
                 // Existing unrelated target must be reported, never
                 // overwritten. Creating/removing this fixture is QA only.
                 const auto target_folder=destination_fixture/L"Album"/L"Audio";

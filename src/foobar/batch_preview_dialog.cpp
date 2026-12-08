@@ -965,12 +965,18 @@ std::vector<djmeta::CueQueuePlanRow> current_cue_plan_rows(
     return rows;
 }
 
-void update_table(PreviewState& state) {
-    hide_plan_review(state);
-    // Invalidate the display cache before owner-data notifications remap rows.
-    state.file_preview_gate_ready=false;
-    state.file_preview_visible_scope_valid=false;
-    update_file_preview_scope_controls(state);
+bool is_cue_location_queue(djmeta::BatchLocationQueue filter) {
+    return filter==djmeta::BatchLocationQueue::CueAll ||
+           filter==djmeta::BatchLocationQueue::CueAttention ||
+           filter==djmeta::BatchLocationQueue::CueRawOnly ||
+           filter==djmeta::BatchLocationQueue::CueOriginalKept;
+}
+
+// The full route update and a fresh CUE receipt share exactly one native
+// view projection. Receipt publication does not recalculate the raw table
+// or observe a new plan epoch: only the visible subset has changed.
+void refresh_file_location_projection(PreviewState& state,
+    const std::vector<djmeta::BatchPreviewInputRow>& inputs) {
     // Preserve underlying identities, NOT virtual screen positions, when
     // a sort or user override causes displayed rows to change order.
     std::set<std::size_t> selected_entries;
@@ -983,18 +989,9 @@ void update_table(PreviewState& state) {
         }
     }
 
-    const auto inputs=current_batch_route_inputs(state);
-    state.table = djmeta::describe_batch_preview(inputs);
-    const auto previous_cue_epoch=state.cue_inspections.epoch;
-    state.cue_inspections.observe(current_cue_plan_rows(state,inputs));
-    if(state.cue_target_job && state.cue_inspections.epoch!=previous_cue_epoch)
-        state.cue_target_job->request_stop();
     const auto sorted=djmeta::sort_batch_table_view(
         inputs, state.table, state.layout.sort_column, state.layout.sort_descending);
-    if(state.location_queue==djmeta::BatchLocationQueue::CueAll ||
-       state.location_queue==djmeta::BatchLocationQueue::CueAttention ||
-       state.location_queue==djmeta::BatchLocationQueue::CueRawOnly ||
-       state.location_queue==djmeta::BatchLocationQueue::CueOriginalKept) {
+    if(is_cue_location_queue(state.location_queue)) {
         state.view_order=djmeta::filter_cue_queue_view(
             state.cue_inspections,captured_cue_carriers(state),
             sorted,state.location_queue);
@@ -1030,7 +1027,30 @@ void update_table(PreviewState& state) {
         }
         InvalidateRect(state.list, nullptr, FALSE);
     }
+}
+
+void update_table(PreviewState& state) {
+    hide_plan_review(state);
+    // Invalidate the display cache before owner-data notifications remap rows.
+    state.file_preview_gate_ready=false;
+    state.file_preview_visible_scope_valid=false;
+    update_file_preview_scope_controls(state);
+    const auto inputs=current_batch_route_inputs(state);
+    state.table = djmeta::describe_batch_preview(inputs);
+    const auto previous_cue_epoch=state.cue_inspections.epoch;
+    state.cue_inspections.observe(current_cue_plan_rows(state,inputs));
+    if(state.cue_target_job && state.cue_inspections.epoch!=previous_cue_epoch)
+        state.cue_target_job->request_stop();
+    refresh_file_location_projection(state,inputs);
     update_workflow_audit_hint(state);
+}
+
+void refresh_published_cue_location_projection(PreviewState& state) {
+    if(!is_cue_location_queue(state.location_queue)) return;
+    state.file_preview_gate_ready=false;
+    state.file_preview_visible_scope_valid=false;
+    update_file_preview_scope_controls(state);
+    refresh_file_location_projection(state,current_batch_route_inputs(state));
 }
 
 const char* issue_status_text(std::string_view issue) {
@@ -6419,6 +6439,12 @@ void publish_cue_inventory(PreviewState& state,std::vector<djmeta::online::Field
     state.discogs_search_was_cue = false;
     state.musicbrainz_results.clear();
     state.musicbrainz_detail_groups.clear();
+    // finish_external_cue_target_work recorded the new receipt. A hidden
+    // File locations CUE filter still has an owner-data row projection;
+    // refresh it before another navigation can consume old row identities.
+    if(state.selected_track_index<state.entries.size() &&
+       is_external_cue_locator(state.entries[state.selected_track_index].input.source_path))
+        refresh_published_cue_location_projection(state);
     update_metadata_table(state);
 }
 
