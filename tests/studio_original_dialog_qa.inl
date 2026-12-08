@@ -2307,6 +2307,20 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 require(!state->entries[0].file_action_explicitly_staged &&
                         !state->entries[1].file_action_explicitly_staged && state->entries[0].staged==route_new_staged);
             }
+            // A same-filter native rebuild supersedes the older modal even
+            // when the picker, scope and exact route preimages compare equal.
+            const auto before_route_rebuild=state->preview_history.events().size();
+            route_race_blocked=false;
+            try {route_modal(IDYES,[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_LOCATION_FILTER,CBN_SELCHANGE),
+                    reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_BATCH_LOCATION_FILTER)));
+            });} catch(const std::runtime_error& error) {
+                route_race_blocked=std::string_view(error.what())=="File routing changed during route confirmation. Retry.";
+            }
+            require(route_race_blocked && !state->entries[0].file_action_explicitly_staged &&
+                    !state->entries[1].file_action_explicitly_staged &&
+                    state->entries[0].staged==route_new_staged &&
+                    state->preview_history.events().size()==before_route_rebuild);
             // An unrelated online generation cannot block a local-only route.
             route_modal(IDYES,[&] {state->online_context_version.invalidate();});
             require(state->entries[0].staged==route_new_staged &&
