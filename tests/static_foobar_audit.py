@@ -2351,6 +2351,11 @@ for marker in ("g_workspace_generation!=generation", "live->cue_target_job!=job-
                "finish_external_cue_target_work(*live,job->work,*job->result)"):
     assert marker in cue_target_consume, "CUE publication fence missing: "+marker
 assert cue_target_consume.index("external_cue_target_work_current(*live,job->work)") < cue_target_consume.index("publish_cue_inventory(*live,std::move(fields))")
+for marker in ("live->online_close_requested", "live->precision_page_visible", "live->plan_review_visible",
+               "current_hint==kCueTargetCheckingHint", "current_hint==kCueTargetCancellingHint"):
+    assert marker in cue_target_consume, "CUE completion view/hint ownership missing: "+marker
+cue_command_cancel=workspace_dialog.split("// A newer explicit action supersedes a pending CUE inspection.",1)[1].split("// Programmatic edit notifications",1)[0]
+assert "id!=IDC_BATCH_REFRESH" in cue_command_cancel, "Declined Refresh must not cancel a CUE job"
 assert "threaded_process::g_run_modeless(callback," in cue_inspect_source
 assert "fb2k::inMainThread([dialog,generation,version,job,aborted]" in cue_inspect_source
 assert "state.cue_inspections.epoch!=work.plan_epoch" in cue_inspect_source

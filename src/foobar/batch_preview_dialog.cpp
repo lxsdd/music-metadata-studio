@@ -6422,6 +6422,11 @@ void publish_cue_inventory(PreviewState& state,std::vector<djmeta::online::Field
     update_metadata_table(state);
 }
 
+constexpr wchar_t kCueTargetCheckingHint[]=
+    L"Checking CUE targets in background; previous evidence is not refreshed yet.";
+constexpr wchar_t kCueTargetCancellingHint[]=L"Cancelling CUE target inspection...";
+constexpr wchar_t kCueTargetCancelledHint[]=L"CUE target inspection cancelled; no evidence published.";
+
 struct ExternalCueTargetJob {
     ExternalCueTargetWork work;
     std::shared_ptr<std::stop_source> cancel=std::make_shared<std::stop_source>();
@@ -6442,11 +6447,20 @@ void consume_external_cue_target_job(HWND dialog,std::uint64_t generation,
     live->cue_target_job.reset();
     SetDlgItemTextW(dialog,IDC_METADATA_INSPECT_CUE,L"Inspect CUE");
     if(live->stale || live->refreshing || !live->show_candidate ||
+       live->online_close_requested || live->precision_page_visible ||
+       live->plan_review_visible ||
        !live->online_context_version.matches(context_version) ||
        !live->online_included_fields.empty())
         return;
     if(host_aborted || job->cancel->stop_requested()) {
-        SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"CUE target inspection cancelled; no evidence published.");
+        // A superseding action may have installed a newer status while
+        // leaving the provider context unchanged. Retire only our own hint;
+        // never replace a newer Review/navigation/error notice.
+        wchar_t hint[256]{};
+        GetDlgItemTextW(dialog,IDC_BATCH_HINT,hint,static_cast<int>(std::size(hint)));
+        const std::wstring_view current_hint(hint);
+        if(current_hint==kCueTargetCheckingHint || current_hint==kCueTargetCancellingHint)
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,kCueTargetCancelledHint);
         return;
     }
     try {
@@ -6519,7 +6533,7 @@ void begin_external_cue_target_job(HWND dialog,PreviewState& state,ExternalCueTa
         });
     g_cue_target_job=state.cue_target_job=job->cancel;
     SetDlgItemTextW(dialog,IDC_METADATA_INSPECT_CUE,L"Cancel CUE");
-    SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Checking CUE targets in background; previous evidence is not refreshed yet.");
+    SetDlgItemTextW(dialog,IDC_BATCH_HINT,kCueTargetCheckingHint);
     try {
         (void)threaded_process::g_run_modeless(callback,
             threaded_process::flag_show_abort|threaded_process::flag_show_delayed,
@@ -11332,10 +11346,11 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         return TRUE;
     }
     // A newer explicit action supersedes a pending CUE inspection. Copies
-    // and Help are read-only and do not replace the candidate view.
+    // and Help are read-only; Refresh invalidates only after affirmative
+    // confirmation in refresh_workspace_snapshot, never on a declined prompt.
     if(state->cue_target_job && HIWORD(wp)==BN_CLICKED &&
        id!=IDC_METADATA_INSPECT_CUE && id!=IDC_BATCH_COPY_AUDIT &&
-       id!=IDC_BATCH_COPY_ISSUES && id!=IDC_BATCH_HELP)
+       id!=IDC_BATCH_COPY_ISSUES && id!=IDC_BATCH_HELP && id!=IDC_BATCH_REFRESH)
         state->cue_target_job->request_stop();
     // Programmatic edit notifications from the read-only receipt are inert.
     if(id==IDC_BATCH_PLAN_REVIEW) return TRUE;
@@ -12124,7 +12139,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         if (id == IDC_METADATA_INSPECT_CUE && HIWORD(wp) == BN_CLICKED) {
             if(state->cue_target_job) {
                 state->cue_target_job->request_stop();
-                SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Cancelling CUE target inspection...");
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,kCueTargetCancellingHint);
                 return TRUE;
             }
             if(g_cue_target_job)

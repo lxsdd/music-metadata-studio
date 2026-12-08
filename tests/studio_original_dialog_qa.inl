@@ -68,9 +68,27 @@ void run_studio_original_dialog_qa(HWND dialog) {
         const auto fingerprint=state->entries[0].input_fingerprint;
         const auto refresh_version=state->online_context_version.current();
         state->cue_value_preview.emplace();
-        modal_review(L"Refresh preview only",IDNO,[] {},[&] {refresh_workspace_snapshot(*state);});
-        require(state->online_context_version.matches(refresh_version) && state->cue_value_preview && !state->refreshing);
-        modal_review(L"Refresh preview only",IDYES,[] {},[&] {refresh_workspace_snapshot(*state);});
+        // Exercise the real WM_COMMAND, not only the refresh helper: the
+        // generic command cancellation must not preempt the No decision.
+        require(!g_cue_target_job && !state->cue_target_job);
+        auto refreshing_job=std::make_shared<ExternalCueTargetJob>();
+        g_cue_target_job=state->cue_target_job=refreshing_job->cancel;
+        const auto dispatch_refresh=[&] {
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_REFRESH,BN_CLICKED),0);
+        };
+        modal_review(L"Refresh preview only",IDNO,[&] {
+            require(!refreshing_job->cancel->stop_requested());
+        },dispatch_refresh);
+        require(state->online_context_version.matches(refresh_version) && state->cue_value_preview &&
+                !state->refreshing && !refreshing_job->cancel->stop_requested());
+        modal_review(L"Refresh preview only",IDYES,[&] {
+            require(!refreshing_job->cancel->stop_requested());
+        },dispatch_refresh);
+        require(refreshing_job->cancel->stop_requested());
+        const auto refreshed_hint=read_control(dialog,IDC_BATCH_HINT);
+        consume_external_cue_target_job(dialog,state->workspace_generation,refresh_version,refreshing_job,false);
+        require(!g_cue_target_job && !state->cue_target_job &&
+                read_control(dialog,IDC_BATCH_HINT)==refreshed_hint);
         require(!state->online_context_version.matches(refresh_version) && !state->cue_value_preview &&
                 !state->refreshing && !state->stale && !state->last_preview_undo &&
                 state->entries.size()==sources && state->entries[0].handle==first &&
@@ -108,6 +126,63 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,prior_hint.c_str());
             require(preserved);
         }
+    }
+    // Native cancellation completion must release the occupied slot exactly
+    // once, and must never overwrite a later view's hint. The SDK worker's
+    // real completion and physical target observations are tested below.
+    {
+        const auto saved_hint=read_control(dialog,IDC_BATCH_HINT);
+        const auto saved_caption=read_control(dialog,IDC_METADATA_INSPECT_CUE);
+        const bool saved_candidate=state->show_candidate;
+        const bool saved_closing=state->online_close_requested;
+        const bool saved_precision=state->precision_page_visible;
+        const bool saved_plan=state->plan_review_visible;
+        state->show_candidate=true;
+        const auto candidate_count=state->candidate_rows.size();
+        const auto queue_before=state->cue_inspections.export_tsv(captured_cue_carriers(*state));
+        for(const int scenario:{0,1,2,3,4,5}) {
+            require(!g_cue_target_job && !state->cue_target_job);
+            state->online_close_requested=scenario==3;
+            state->precision_page_visible=scenario==4;
+            state->plan_review_visible=scenario==5;
+            auto cancelled_job=std::make_shared<ExternalCueTargetJob>();
+            g_cue_target_job=state->cue_target_job=cancelled_job->cancel;
+            const auto context=state->online_context_version.current();
+            SetDlgItemTextW(dialog,IDC_METADATA_INSPECT_CUE,L"Cancel CUE");
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,kCueTargetCheckingHint);
+            if(scenario==0) {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_INSPECT_CUE,BN_CLICKED),0);
+                require(cancelled_job->cancel->stop_requested() &&
+                    read_control(dialog,IDC_BATCH_HINT)==kCueTargetCancellingHint);
+            } else if(scenario!=2) {
+                cancelled_job->cancel->request_stop();
+            }
+            if(scenario==1)
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Newer native review notice");
+            const auto hint_before=read_control(dialog,IDC_BATCH_HINT);
+            consume_external_cue_target_job(dialog,state->workspace_generation,context,cancelled_job,scenario==2);
+            const auto expected_hint=(scenario==0 || scenario==2)
+                ? std::wstring(kCueTargetCancelledHint):hint_before;
+            require(!g_cue_target_job && !state->cue_target_job &&
+                read_control(dialog,IDC_METADATA_INSPECT_CUE)==L"Inspect CUE" &&
+                read_control(dialog,IDC_BATCH_HINT)==expected_hint &&
+                state->candidate_rows.size()==candidate_count &&
+                state->cue_inspections.export_tsv(captured_cue_carriers(*state))==queue_before);
+            // A duplicate callback cannot release a newly occupied slot.
+            auto newer_job=std::make_shared<std::stop_source>();
+            g_cue_target_job=state->cue_target_job=newer_job;
+            consume_external_cue_target_job(dialog,state->workspace_generation,context,cancelled_job,false);
+            require(g_cue_target_job==newer_job && state->cue_target_job==newer_job &&
+                !newer_job->stop_requested() && read_control(dialog,IDC_BATCH_HINT)==expected_hint);
+            g_cue_target_job.reset();
+            state->cue_target_job.reset();
+        }
+        state->show_candidate=saved_candidate;
+        state->online_close_requested=saved_closing;
+        state->precision_page_visible=saved_precision;
+        state->plan_review_visible=saved_plan;
+        SetDlgItemTextW(dialog,IDC_METADATA_INSPECT_CUE,saved_caption.c_str());
+        SetDlgItemTextW(dialog,IDC_BATCH_HINT,saved_hint.c_str());
     }
     // The real parent History observer must not record a successful CUE
     // preview after its own reentrant review retires the captured context.
