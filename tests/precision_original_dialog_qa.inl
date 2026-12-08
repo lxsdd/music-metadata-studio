@@ -679,6 +679,28 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                     IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
             select_tab(2); // Audit is read while the CUE child is hidden.
             audit_status(ready_audit);
+            {
+                // The actual CUE callback reenters the parent File locations
+                // command. Even a same-filter rebuild retires the old audit.
+                const auto original_check=state->studio_review_check;
+                bool rebuilt=false, blocked=false;
+                state->studio_review_check=[&]() -> std::wstring {
+                    if(!rebuilt) {
+                        rebuilt=true;
+                        SendMessageW(studio,WM_COMMAND,MAKEWPARAM(IDC_BATCH_LOCATION_FILTER,CBN_SELCHANGE),
+                            reinterpret_cast<LPARAM>(GetDlgItem(studio,IDC_BATCH_LOCATION_FILTER)));
+                    }
+                    return original_check();
+                };
+                try { (void)audit_qa(); }
+                catch(const std::invalid_argument& error) {
+                    blocked=std::string_view(error.what())=="Workflow audit changed during validation; retry.";
+                }
+                state->studio_review_check=original_check;
+                require(rebuilt && blocked && state->reviewed_preview_ready &&
+                    state->history_preview_sequence==first_history_sequence && state->reviewed_cues==history_cues);
+                audit_status(ready_audit); // Fresh audit succeeds without a new CUE preview.
+            }
             require(!IsWindowVisible(dialog) && state->reviewed_cues==history_cues);
             file_plan_current=false;
             audit_status(blocked_audit);
