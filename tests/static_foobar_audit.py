@@ -2933,7 +2933,7 @@ for forbidden in ("probe_host_file_readonly(", "probe_raw_destination_parent_cha
 assert "const auto sdk_names=native_sdk_filename_review(state);" in batch_rules_guard
 assert "report+sdk_names+sdk_targets" in batch_rules_guard
 sdk_targets=batch_rules_guard.split("struct SdkTargetSampleRow",1)[1].split("void show_workflow_audit(",1)[0]
-for marker in ("sample.rows.size()>=8", "probe_raw_destination_parent_chain_readonly(",
+for marker in ("if(rows.size()>=8) break;", "probe_raw_destination_parent_chain_readonly(",
                "probe_host_file_readonly(", "stable_raw_destination_parent_chain(",
                "stable_raw_target_observation(", "BLOCKED: SOURCE ALIAS",
                "BLOCKED: sampled target collision", "NOT FINAL FILEOPS"):
@@ -2942,6 +2942,15 @@ for forbidden in ("filesystem_target_checked", "cue_dependencies_checked", "targ
                   "CreateDirectory", "MoveFile", "CopyFile", "DeleteFile"):
     assert forbidden not in sdk_targets, "SDK target sample must not authorize or mutate: "+forbidden
 assert "capture_sdk_target_sample(state)!=sdk_sample" in batch_rules_guard
+sdk_capture=sdk_targets.split("SdkTargetSample capture_sdk_target_sample(",1)[1].split("std::string sdk_literal_target_path(",1)[0]
+assert "sample.rows.push_back" in sdk_capture and "sample.rows.size()>=8" not in sdk_capture
+sdk_batch_lexical=sdk_targets.split("inspect_sdk_batch_lexical_collisions(",1)[1].split("// Shared by the SDK variant sample",1)[0]
+for marker in ("for(const auto& row:sample.rows)", "sdk_literal_target_path(row,variants,names[p])",
+               "groups[p][key]", "summary.collision_rows+=group.count", "summary.examples.size()<8"):
+    assert marker in sdk_batch_lexical, "Missing full SDK lexical collision audit: "+marker
+for forbidden in ("probe_host_file_readonly(", "probe_raw_destination_parent_chain_readonly(", "filesystem_target_checked", "cue_dependencies_checked"):
+    assert forbidden not in sdk_batch_lexical, "SDK lexical audit must not observe or authorize: "+forbidden
+assert "return sdk_batch_lexical_collision_review(sample)+text;" in sdk_targets
 shared_literal_probe=sdk_targets.split("LiteralDestinationObservation observe_literal_destination_readonly(",1)[1].split("bool literal_destinations_may_alias(",1)[0]
 assert shared_literal_probe.count("probe_host_file_readonly(path)")==1
 assert shared_literal_probe.index("probe_raw_destination_parent_chain_readonly(path,root)") < shared_literal_probe.index("if(result.parents.qualified) result.file=probe_host_file_readonly(path)")

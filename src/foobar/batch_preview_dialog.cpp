@@ -1468,7 +1468,8 @@ SdkTargetSample capture_sdk_target_sample(const PreviewState& state) {
         if(!row.file_action_explicitly_staged || row.file_action==djmeta::FileAction::None)
             continue;
         ++sample.active;
-        if(sample.rows.size()>=8) continue;
+        // Capture every staged row for the lexical batch collision audit.
+        // Only the first eight will undergo host filesystem observation.
         const auto& input=inputs[i];
         sample.rows.push_back({i,input.destination_root,input.raw_relative_path,
             input.source_path,row.observed_physical_key,row.observed_source_guard,
@@ -1492,6 +1493,76 @@ std::string sdk_literal_target_path(const SdkTargetSampleRow& row,
     if(full.size()>2048) return {};
     std::replace(full.begin(),full.end(),'/','\\');
     return full;
+}
+
+// Compare hypothetical SDK paths across the entire captured staged batch.
+// No filesystem or CUE evidence is inferred from this lexical grouping.
+struct SdkLexicalPathLess {
+    bool operator()(const std::wstring& left,const std::wstring& right) const {
+        const auto order=CompareStringOrdinal(left.c_str(),-1,right.c_str(),-1,TRUE);
+        if(order==0) throw std::runtime_error("SDK lexical path comparison failed.");
+        return order==CSTR_LESS_THAN;
+    }
+};
+struct SdkLexicalPolicySummary {
+    std::size_t candidates=0,collision_rows=0,collision_groups=0;
+    std::vector<std::pair<std::size_t,std::size_t>> examples;
+};
+std::array<SdkLexicalPolicySummary,2> inspect_sdk_batch_lexical_collisions(
+    const SdkTargetSample& sample) {
+    struct Group {
+        std::size_t first=0,second=0,count=0;
+    };
+    std::array<std::map<std::wstring,Group,SdkLexicalPathLess>,2> groups;
+    std::array<SdkLexicalPolicySummary,2> result;
+    for(const auto& row:sample.rows) {
+        const auto variants=sdk_filename_variants(row.raw);
+        const std::array<std::string,2> names{variants.classic,variants.modern};
+        for(std::size_t p=0;p<names.size();++p) {
+            const auto candidate=sdk_literal_target_path(row,variants,names[p]);
+            if(candidate.empty()) continue;
+            const auto key=std::filesystem::path(from_utf8(candidate)).lexically_normal().native();
+            auto& group=groups[p][key];
+            if(group.count==0) group.first=row.index;
+            if(group.count==1) group.second=row.index;
+            ++group.count;
+            ++result[p].candidates;
+        }
+    }
+    for(std::size_t p=0;p<groups.size();++p) {
+        auto& summary=result[p];
+        for(const auto& [key,group]:groups[p]) {
+            if(group.count<2) continue;
+            ++summary.collision_groups;
+            summary.collision_rows+=group.count;
+            if(summary.examples.size()<8)
+                summary.examples.emplace_back(group.first,group.second);
+        }
+    }
+    return result;
+}
+std::wstring sdk_batch_lexical_collision_review(const SdkTargetSample& sample) {
+    const auto summaries=inspect_sdk_batch_lexical_collisions(sample);
+    std::wstring text=L"\n\nSDK full staged-batch lexical collision review - ADVISORY ONLY\n"
+        L"Case-insensitive literal path groups under each separate SDK policy; "
+        L"not final FileOps, filesystem alias detection, permission or execution evidence.";
+    for(std::size_t p=0;p<summaries.size();++p) {
+        const auto& summary=summaries[p];
+        text+=p==0?L"\nSDK classic lexical: ":L"\nSDK modern lexical: ";
+        text+=std::to_wstring(summary.candidates)+L"/"+std::to_wstring(sample.active)+
+            L" lexical candidates; "+std::to_wstring(sample.active-summary.candidates)+
+            L" unqualified; "+std::to_wstring(summary.collision_rows)+
+            L" collision rows in "+std::to_wstring(summary.collision_groups)+L" groups.";
+        if(summary.collision_groups)
+            text+=L" BLOCKED: hypothetical SDK lexical collision.";
+        for(const auto& [first,second]:summary.examples)
+            text+=L"\n  Source rows #"+std::to_wstring(first+1)+L" and #"+
+                std::to_wstring(second+1);
+        if(summary.collision_groups>summary.examples.size())
+            text+=L"\n  Additional collision groups not displayed: "+
+                std::to_wstring(summary.collision_groups-summary.examples.size());
+    }
+    return text;
 }
 
 // Shared by the SDK variant sample and the complete literal CUE graph.
@@ -1550,6 +1621,7 @@ std::wstring native_sdk_target_review(const SdkTargetSample& sample) {
     std::vector<RowTargets> rows;
     std::map<Key,SdkLiteralTargetEvidence> evidence;
     for(const auto& row:sample.rows) {
+        if(rows.size()>=8) break;
         RowTargets result;
         result.index=row.index;
         const auto variants=sdk_filename_variants(row.raw);
@@ -1629,7 +1701,7 @@ std::wstring native_sdk_target_review(const SdkTargetSample& sample) {
                 }
         }
     }
-    return text;
+    return sdk_batch_lexical_collision_review(sample)+text;
 }
 
 void show_workflow_audit(HWND dialog,PreviewState& state) {

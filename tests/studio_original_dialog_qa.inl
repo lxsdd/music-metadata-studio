@@ -1791,6 +1791,39 @@ void run_studio_original_dialog_qa(HWND dialog) {
             // filename comparison must not make them executable.
             stage_sdk_route(L"Album/Reviewed.wav","Album/Reviewed.wav");
             require(state->table.raw_collision_items==2);
+            // Full-batch lexical collision detection uses the real pinned SDK
+            // policies, including staged rows beyond the eight host samples.
+            auto lexical_batch=capture_sdk_target_sample(*state);
+            require(lexical_batch.rows.size()==2);
+            const auto lexical_seed=lexical_batch.rows.front();
+            lexical_batch.rows.clear();
+            for(std::size_t i=0;i<11;++i) {
+                auto row=lexical_seed;
+                row.index=i;
+                row.raw="Album/Distinct "+std::to_string(i)+".wav";
+                if(i==0) row.raw="Album/Artist: Mix.wav";
+                if(i==8) row.raw="album\\artist- mix.WAV";
+                if(i==9) {
+                    row.raw="Album/Artist- Mix.wav";
+                    row.root=to_utf8((copy_directory/L"Other SDK root").native());
+                }
+                if(i==10) row.raw="../Unsafe.wav";
+                lexical_batch.rows.push_back(std::move(row));
+            }
+            lexical_batch.active=lexical_batch.rows.size();
+            const auto lexical=inspect_sdk_batch_lexical_collisions(lexical_batch);
+            require(lexical[0].candidates==10 && lexical[1].candidates==10);
+            require(lexical[0].collision_rows==2 && lexical[0].collision_groups==1 &&
+                    lexical[0].examples.size()==1 &&
+                    lexical[0].examples.front().first==0 &&
+                    lexical[0].examples.front().second==8);
+            require(lexical[1].collision_rows==0 && lexical[1].collision_groups==0);
+            const auto lexical_text=sdk_batch_lexical_collision_review(lexical_batch);
+            require(lexical_text.find(L"10/11 lexical candidates; 1 unqualified; 2 collision rows in 1 groups.")
+                        !=std::wstring::npos &&
+                    lexical_text.find(L"Source rows #1 and #9")!=std::wstring::npos);
+            // A non-collision under one policy must not mask a collision under
+            // the other; distinct roots and unsafe paths remain separate.
             const auto sdk_album=copy_directory/L"Album";
             const auto sdk_destination=sdk_album/L"Reviewed.wav";
             const auto sdk_report_check=[&](std::wstring_view marker,bool collision) {
@@ -1800,6 +1833,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 require(state->plan_review_visible);
                 const auto observed=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
                 require(observed.find(L"SDK literal destination observations - NOT FINAL FILEOPS")!=std::wstring::npos &&
+                        observed.find(L"SDK full staged-batch lexical collision review - ADVISORY ONLY")!=std::wstring::npos &&
+                        observed.find(L"2/2 lexical candidates; 0 unqualified; 2 collision rows in 1 groups.")!=std::wstring::npos &&
                         observed.find(marker)!=std::wstring::npos &&
                         (observed.find(L"BLOCKED: sampled target collision")!=std::wstring::npos)==collision);
                 sdk_audit_command();
