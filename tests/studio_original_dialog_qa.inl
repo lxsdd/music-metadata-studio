@@ -1819,12 +1819,32 @@ void run_studio_original_dialog_qa(HWND dialog) {
              out.write(sdk_existing_marker.data(),static_cast<std::streamsize>(sdk_existing_marker.size()));
              require(out.good());}
             const auto sdk_target_time=std::filesystem::last_write_time(sdk_destination);
+            // Both native consumers now share this actual parent-first probe
+            // and conservative alias predicate. Distinct existing targets
+            // are not aliases, while an existing file outside the selected
+            // root must not produce any file-observation evidence at all.
+            const auto sdk_root=to_utf8(copy_directory.native());
+            const auto sdk_path=to_utf8(sdk_destination.native());
+            const auto sdk_source=observe_literal_destination_readonly(copy_raw_path,sdk_root);
+            const auto sdk_existing=observe_literal_destination_readonly(sdk_path,sdk_root);
+            require(sdk_source.qualified() && sdk_existing.qualified() &&
+                    !literal_destinations_may_alias(sdk_source,sdk_existing));
+            const auto sdk_wrong_root=to_utf8((copy_directory/L"Absent SDK root").native());
+            const auto sdk_refused=observe_literal_destination_readonly(sdk_path,sdk_wrong_root);
+            require(!sdk_refused.qualified() && !sdk_refused.parents.qualified &&
+                    sdk_refused.file.state==HostFileState::Unqualified &&
+                    sdk_refused.file.canonical_path.empty() &&
+                    sdk_refused.file.host_physical_key.empty() &&
+                    sdk_refused.file.source_guard.empty() &&
+                    !literal_destinations_may_alias(sdk_existing,sdk_refused));
             sdk_report_check(L"EXISTING LITERAL FILE; separate review required",true);
             {std::ifstream in(sdk_destination,std::ios::binary);
              require(std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>())==sdk_existing_marker);}
             require(std::filesystem::last_write_time(sdk_destination)==sdk_target_time);
             require(std::filesystem::remove(sdk_destination));
             std::filesystem::create_hard_link(copy_path,sdk_destination);
+            const auto sdk_alias=observe_literal_destination_readonly(sdk_path,sdk_root);
+            require(sdk_alias.qualified() && literal_destinations_may_alias(sdk_source,sdk_alias));
             sdk_report_check(L"BLOCKED: SOURCE ALIAS",true);
             require(std::filesystem::remove(sdk_destination));
             require(std::filesystem::remove(sdk_album));
@@ -2253,8 +2273,26 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     require(target!=fields.end() && target->state==djmeta::online::FieldReviewState::Blocked &&
                         target->candidate.values.size()==1 &&
                         target->candidate.values.front().starts_with(expected_target));
+                    if(!expected_reference.empty()) {
+                        for(const auto* policy:{"classic","modern"}) {
+                            const auto prefix=std::string("cue-sdk-")+policy;
+                            const auto sdk_summary=std::find_if(fields.begin(),fields.end(),[&](const auto& row) {
+                                return row.candidate.source_id==prefix+"-summary";
+                            });
+                            const auto sdk_reference=std::find_if(fields.begin(),fields.end(),[&](const auto& row) {
+                                return row.candidate.source_id==prefix+"-reference:1";
+                            });
+                            require(sdk_summary!=fields.end() && sdk_reference!=fields.end() &&
+                                sdk_summary->state==djmeta::online::FieldReviewState::Blocked &&
+                                sdk_reference->state==djmeta::online::FieldReviewState::Blocked &&
+                                sdk_summary->candidate.values.front().find(expected_target)!=std::string::npos &&
+                                sdk_summary->candidate.values.front().find("reused identical current graph")!=std::string::npos &&
+                                sdk_reference->candidate.values==std::vector<std::string>{std::string(expected_reference)});
+                        }
+                    }
                     const auto ledger=cue_model.cue_inspections.export_tsv({1});
-                    require(ledger.find(expected_target)!=std::string::npos);
+                    require(ledger.find(expected_target)!=std::string::npos &&
+                        ledger.find("cue-sdk-")==std::string::npos);
                     // The actual native cell producer and complete queue
                     // filter must agree with the inspected destination graph.
                     cue_model.location_queue=djmeta::BatchLocationQueue::CueAll;
@@ -2316,6 +2354,41 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 require(std::filesystem::remove(target_file));
                 inspect_literal("CUE_RAW_REFERENCE_BYTES_CHANGED","Audio\\Reviewed mix.wav");
                 require(cue_model.cue_inspections.counts({1}).literal_targets_missing==1);
+                // Both policies now really derive the complete relative
+                // FILE graph from the same raw route and original CUE.
+                // Classic's literal destination exists, modern's does not.
+                cue_model.entries[0].input.raw_relative_path="Album/Audio/Artist: Mix?.wav";
+                const auto sdk_classic_target=target_folder/L"Artist- Mix.wav";
+                {std::ofstream out(sdk_classic_target,std::ios::binary);
+                 out.write(target_marker.data(),static_cast<std::streamsize>(target_marker.size()));
+                 require(out.good());}
+                const auto sdk_classic_time=std::filesystem::last_write_time(sdk_classic_target);
+                cue_model.table=djmeta::describe_batch_preview(current_batch_route_inputs(cue_model));
+                std::vector<djmeta::online::FieldReviewRow> sdk_fields;
+                append_external_cue_file_reference_evidence(cue_model,
+                    cue_model.entries[1],inv,sdk_fields,raw.raw_text);
+                const auto sdk_field=[&](std::string_view id) -> const djmeta::online::FieldReviewRow& {
+                    const auto it=std::find_if(sdk_fields.begin(),sdk_fields.end(),[&](const auto& row) {
+                        return row.candidate.source_id==id;
+                    });
+                    require(it!=sdk_fields.end() && it->state==djmeta::online::FieldReviewState::Blocked &&
+                            it->candidate.values.size()==1);
+                    return *it;
+                };
+                const auto sdk_punctuation=sdk_filename_variants("Artist: Mix?.wav");
+                require(sdk_punctuation.valid_input && sdk_punctuation.classic=="Artist- Mix.wav" &&
+                        sdk_punctuation.classic!=sdk_punctuation.modern);
+                require(sdk_field("cue-sdk-classic-reference:1").candidate.values.front()=="Audio\\Artist- Mix.wav");
+                require(sdk_field("cue-sdk-modern-reference:1").candidate.values.front()=="Audio\\"+sdk_punctuation.modern);
+                require(sdk_field("cue-sdk-classic-summary").candidate.values.front().find("CUE_RAW_TARGET_EXISTS")!=std::string::npos &&
+                        sdk_field("cue-sdk-modern-summary").candidate.values.front().find("CUE_RAW_TARGET_ALL_MISSING_STABLE")!=std::string::npos);
+                require(cue_model.cue_inspections.stage(1)==djmeta::CueQueueStage::Blocked &&
+                        cue_model.cue_inspections.export_tsv({1}).find("Artist- Mix")==std::string::npos);
+                {std::ifstream in(sdk_classic_target,std::ios::binary);
+                 require(std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>())==target_marker);}
+                require(std::filesystem::last_write_time(sdk_classic_target)==sdk_classic_time);
+                require(std::filesystem::remove(sdk_classic_target));
+                cue_model.entries[0].input.raw_relative_path="Album/Audio/Reviewed mix.wav";
                 // An absent selected root cannot be treated as a merely
                 // absent child target, nor may the inspector create it.
                 const auto missing_root=destination_fixture/L"Absent root";
