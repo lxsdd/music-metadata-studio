@@ -199,6 +199,16 @@ struct PendingBeatportPageContext {
     djmeta::MetadataDocument originals;
     std::int64_t duration_ms=-1;
 };
+// One finished SDK callback may be retained by the UI owner while its
+// synchronous source check runs. The worker/global slot is not duplicated.
+struct ExternalCueTargetJob;
+struct DeferredCueTargetCompletion {
+    std::shared_ptr<ExternalCueTargetJob> job;
+    std::uint64_t generation;
+    std::uint64_t context_version;
+    bool host_aborted;
+};
+constexpr UINT kDeferredCueTargetDoneMessage=WM_APP+0x352;
 struct PreviewState {
     HWND dialog = nullptr;
     HWND help_tooltips = nullptr; // Native tooltip HWND lives/dies with dialog.
@@ -233,6 +243,9 @@ struct PreviewState {
         std::make_shared<std::atomic_bool>(false);
 #endif
     bool checking_snapshot = false;
+    bool provider_completion_deferred=false;
+    bool cue_completion_posted=false;
+    std::optional<DeferredCueTargetCompletion> deferred_cue_completion;
     bool refreshing = false;
     // Display-only cache of the last full File-plan gate. Selection notifications
     // must not rerun the whole-batch audit; dispatch always recomputes it.
@@ -6612,10 +6625,29 @@ void consume_external_cue_target_job(HWND dialog,std::uint64_t generation,
     // Only the SDK main-thread callback can consume result/clear the global
     // slot. The worker never posts a raw pointer or touches native controls.
     if(g_cue_target_job!=job->cancel) return;
-    g_cue_target_job.reset();
-    if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation) return;
+    if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation) {
+        g_cue_target_job.reset();
+        return;
+    }
     auto* live=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
-    if(!live || live->workspace_generation!=generation || live->cue_target_job!=job->cancel) return;
+    if(!live || live->workspace_generation!=generation || live->cue_target_job!=job->cancel) {
+        g_cue_target_job.reset();
+        return;
+    }
+    if(live->checking_snapshot) {
+        // Preserve the finished job and its exact original context. The
+        // source validator may still own references into the current plan.
+        // Duplicate callbacks must not replace the first captured result.
+        if(!live->deferred_cue_completion)
+            live->deferred_cue_completion.emplace(
+                DeferredCueTargetCompletion{job,generation,context_version,host_aborted});
+        return;
+    }
+    // A duplicate direct callback must not bypass the retained original
+    // completion (including its original abort bit). The posted wake owns
+    // that handoff and removes the retained record before invoking us.
+    if(live->deferred_cue_completion) return;
+    g_cue_target_job.reset();
     live->cue_target_job.reset();
     SetDlgItemTextW(dialog,IDC_METADATA_INSPECT_CUE,L"Inspect CUE");
     if(live->stale || live->refreshing || !live->show_candidate ||
@@ -7189,8 +7221,25 @@ void verify_online_source_snapshot(PreviewState& state, const PreviewEntry& entr
     }
 }
 
+// Wake only after the outer source check unwinds. Retain the completed
+// job if the message queue refuses a post; another activation/check can
+// retry. No polling, second transport, or synchronous result publication.
+void repost_deferred_workspace_completions(PreviewState& state) noexcept {
+    if(state.checking_snapshot) return;
+    if(state.provider_completion_deferred &&
+       PostMessageW(state.dialog,kReadOnlyNetworkDoneMessage,0,0))
+        state.provider_completion_deferred=false;
+    if(state.deferred_cue_completion && !state.cue_completion_posted)
+        state.cue_completion_posted=
+            PostMessageW(state.dialog,kDeferredCueTargetDoneMessage,0,0)!=FALSE;
+}
+
 void revalidate_workspace(PreviewState& state, bool full_source_check = false) {
-    if (state.stale || state.checking_snapshot || state.refreshing) return;
+    if (state.checking_snapshot) return;
+    if (state.stale || state.refreshing) {
+        repost_deferred_workspace_completions(state);
+        return;
+    }
     state.checking_snapshot = true;
     bool fresh = true;
     try {
@@ -7226,6 +7275,7 @@ void revalidate_workspace(PreviewState& state, bool full_source_check = false) {
     }
     state.checking_snapshot = false;
     if (!fresh) mark_stale_workspace(state);
+    repost_deferred_workspace_completions(state);
 }
 
 bool same_physical_selection_entry(
@@ -10148,6 +10198,12 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     if (message == WM_NCDESTROY) {
         // The SDK owns the CUE worker lifetime; it contains no live HWND/state.
         if(state->cue_target_job) state->cue_target_job->request_stop();
+        // A retained callback has already finished; unlike a still-running
+        // SDK worker it will not arrive again to release the occupied slot.
+        if(state->deferred_cue_completion &&
+           g_cue_target_job==state->deferred_cue_completion->job->cancel)
+            g_cue_target_job.reset();
+        state->deferred_cue_completion.reset();
         // Network workers are joined before their native workspace is destroyed.
         // WinHTTP timeouts bound the shutdown join; workers never detach.
         // Forced host teardown can bypass Close; stop before joining.
@@ -10182,7 +10238,23 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         SetFocus(state->metadata_track_list);
         return TRUE;
     }
+    if (message == kDeferredCueTargetDoneMessage) {
+        state->cue_completion_posted=false;
+        if(state->checking_snapshot || !state->deferred_cue_completion) return TRUE;
+        auto completion=std::move(*state->deferred_cue_completion);
+        state->deferred_cue_completion.reset();
+        consume_external_cue_target_job(dialog,completion.generation,
+            completion.context_version,completion.job,completion.host_aborted);
+        return TRUE;
+    }
     if (message == kReadOnlyNetworkDoneMessage) {
+        if(state->checking_snapshot) {
+            // Coalesce any number of duplicate notifications. The original
+            // job/context remain owned by this workspace until real dispatch.
+            state->provider_completion_deferred=true;
+            return TRUE;
+        }
+        state->provider_completion_deferred=false;
         // One active official provider worker at a time. A completion may
         // destroy the HWND when Close was requested: never touch state after.
         if(state->discogs_request &&

@@ -443,6 +443,17 @@ assert reentrant_scope.index("if(state->checking_snapshot &&") < reentrant_scope
 assert reentrant_scope.index("SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);") < reentrant_scope.index("revalidate_workspace(*state,")
 assert batch_table_dialog.count("if(state.checking_snapshot) return {false,kSourceValidationPending};")==2
 assert "!state.checking_snapshot &&\n        native_route_preview_snapshot_ready" in batch_table_dialog
+# Completion messages are coalesced during source verification; the
+# original context checks and SDK worker ownership remain authoritative.
+completion_guard = batch_table_dialog.split("if (message == kReadOnlyNetworkDoneMessage)",1)[1]
+assert completion_guard.index("if(state->checking_snapshot)") < completion_guard.index("consume_discogs_network(dialog,*state)")
+assert "state->provider_completion_deferred=true;" in completion_guard
+assert "PostMessageW(state.dialog,kReadOnlyNetworkDoneMessage,0,0)" in batch_table_dialog
+assert "PostMessageW(state.dialog,kDeferredCueTargetDoneMessage,0,0)" in batch_table_dialog
+assert "if(state->checking_snapshot || !state->deferred_cue_completion) return TRUE;" in batch_table_dialog
+assert "if(!live->deferred_cue_completion)" in batch_table_dialog
+assert "if(live->deferred_cue_completion) return;" in batch_table_dialog
+assert "g_cue_target_job==state->deferred_cue_completion->job->cancel" in batch_table_dialog
 native_scope_header = (foobar / "native_preview_controls.h").read_text(encoding="utf-8")
 for token in ("NativeWorkspaceCheckScope::FullBatch",
               "NativeWorkspaceCheckScope::SelectedSource",
