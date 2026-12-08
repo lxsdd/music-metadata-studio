@@ -449,6 +449,9 @@ notify_guard = batch_table_dialog.split("if (message == WM_NOTIFY) {",1)[1]
 for token in ("TCN_SELCHANGING", "state->validation_tab", "header->code==NM_DBLCLK",
               "header->code==LVN_COLUMNCLICK", "kSourceValidationPending"):
     assert token in notify_guard.split("header->code == TCN_SELCHANGE",1)[0], token
+tab_veto = notify_guard.split("header->code == TCN_SELCHANGE",1)[0]
+assert tab_veto.index("SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);") < tab_veto.index("SetWindowLongPtrW(dialog,DWLP_MSGRESULT,TRUE);")
+assert "SetWindowLongPtrW(dialog,DWLP_MSGRESULT,TRUE);\n                return TRUE;" in tab_veto
 close_guard = batch_table_dialog.split("if (message == WM_CLOSE) {",1)[1]
 assert close_guard.index("if(state->checking_snapshot)") < close_guard.index("close_studio_precision_cue_generator(dialog)")
 assert "i, selected_source, source_count," in batch_table_dialog

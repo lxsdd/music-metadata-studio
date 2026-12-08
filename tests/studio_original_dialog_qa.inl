@@ -901,8 +901,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
         // already changed, and owned child Back message must preserve the
         // live File locations page and its current online generation.
         NMHDR tab_check{state->tabs,IDC_BATCH_TABS,TCN_SELCHANGING};
-        SendMessageW(dialog,WM_NOTIFY,IDC_BATCH_TABS,reinterpret_cast<LPARAM>(&tab_check));
-        require(GetWindowLongPtrW(dialog,DWLP_MSGRESULT)==TRUE);
+        require(SendMessageW(dialog,WM_NOTIFY,IDC_BATCH_TABS,
+            reinterpret_cast<LPARAM>(&tab_check))==TRUE);
         TabCtrl_SetCurSel(state->tabs,4);
         tab_check.code=TCN_SELCHANGE;
         SendMessageW(dialog,WM_NOTIFY,IDC_BATCH_TABS,reinterpret_cast<LPARAM>(&tab_check));

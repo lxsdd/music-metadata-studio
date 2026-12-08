@@ -10383,11 +10383,13 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         if(header && state->checking_snapshot) {
             if(header->idFrom==IDC_BATCH_TABS && header->hwndFrom==state->tabs &&
                (header->code==TCN_SELCHANGING || header->code==TCN_SELCHANGE)) {
-                if(header->code==TCN_SELCHANGING)
-                    SetWindowLongPtrW(dialog,DWLP_MSGRESULT,TRUE);
-                else if(state->validation_tab>=0)
+                if(header->code==TCN_SELCHANGE && state->validation_tab>=0)
                     TabCtrl_SetCurSel(state->tabs,state->validation_tab);
                 SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
+                // Any nested message from updating the hint may reset the
+                // dialog result. Publish the veto immediately before return.
+                if(header->code==TCN_SELCHANGING)
+                    SetWindowLongPtrW(dialog,DWLP_MSGRESULT,TRUE);
                 return TRUE;
             }
             const bool source_grid=header->hwndFrom==state->metadata_track_list ||
