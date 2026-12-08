@@ -3115,6 +3115,12 @@ for marker in ("const auto check=state.studio_review_check", "const auto notice=
                "precision_workspace_is_current(dialog,owner)", "const auto sequence=notice(discs,tracks)",
                "state.history_preview_sequence=sequence", "catch(...)"):
     assert marker in history_publication, "Missing native History lifetime boundary: "+marker
+assert "const auto dispatch_lease=g_precision_owner;" in precision
+assert "if(g_precision_owner==dispatch_lease) g_precision_owner.reset();" in precision
+assert "state->retired=true;" in precision
+precision_timer=precision.split("if (message == WM_TIMER && wp == kPollTimer) {",1)[1].split("if (message == kNativeQueryKeyMessage)",1)[0]
+for marker in ("const auto job=state->job;", "state->completing_lookup", "precision_lookup_owned(*state,*job)", "if(still_owned()) state->job.reset();"):
+    assert marker in precision_timer, "Precision completion ownership missing: "+marker
 print("PASS: Studio stale/confirmed-refresh/close retire the owned CUE preview")
 
 # SDK filename variants are local, bounded and never promoted to a FilePlan.

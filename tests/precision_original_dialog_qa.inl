@@ -16,6 +16,38 @@ LRESULT CALLBACK precision_catalog_qa_insertion_proc(HWND window,UINT message,
     return DefSubclassProc(window,message,wp,lp);
 }
 
+struct PrecisionCompletionQaReentry {
+    HWND dialog=nullptr;
+    int mode=0;
+    unsigned calls=0;
+};
+LRESULT CALLBACK precision_completion_qa_reentry(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& probe=*reinterpret_cast<PrecisionCompletionQaReentry*>(data);
+    const auto result=DefSubclassProc(window,message,wp,lp);
+    if(message==CB_ADDSTRING && ++probe.calls==1) {
+        if(probe.mode==0) SendMessageW(probe.dialog,WM_TIMER,kPollTimer,0);
+        else if(probe.mode==1) SendMessageW(probe.dialog,WM_COMMAND,
+            MAKEWPARAM(IDC_PRECISION_CANCEL_LOOKUP,BN_CLICKED),0);
+        else DestroyWindow(probe.dialog);
+    }
+    return result;
+}
+
+struct PrecisionRenderQaReentry { HWND dialog=nullptr; unsigned calls=0; bool retarget=false; };
+LRESULT CALLBACK precision_render_qa_reentry(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& probe=*reinterpret_cast<PrecisionRenderQaReentry*>(data);
+    const auto result=DefSubclassProc(window,message,wp,lp);
+    if(message==WM_SETTEXT && ++probe.calls==1) {
+        if(probe.retarget)
+            SendMessageW(probe.dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ALBUM_RESULTS,CBN_SELCHANGE),0);
+        else
+            SendMessageW(probe.dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_PREVIEW_ASSIGNED,BN_CLICKED),0);
+    }
+    return result;
+}
+
 // Observe real commands and forward every message to the production HWND.
 struct PrecisionKeyboardQaCommands { unsigned searches=0, lookups=0, cancels=0; };
 LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
@@ -958,6 +990,39 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 require(preview_notices==before+(recorded?1:0));
             };
             preview();
+            {
+                // Native EDIT notifications can reenter Preview or retire the
+                // reviewed album during publication of the outer report.
+                const auto saved_release=state->release;
+                const auto saved_mapping=state->reviewed_mapping;
+                const auto saved_undo=state->mapping_undo;
+                const auto saved_redo=state->mapping_redo;
+                for(const bool retarget:{false,true}) {
+                    const auto before=preview_notices;
+                    PrecisionRenderQaReentry probe{dialog,0,retarget};
+                    require(SetWindowSubclass(report,precision_render_qa_reentry,77,
+                        reinterpret_cast<DWORD_PTR>(&probe))!=FALSE);
+                    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_PREVIEW_ASSIGNED,BN_CLICKED),0);
+                    RemoveWindowSubclass(report,precision_render_qa_reentry,77);
+                    require(probe.calls==1 && !state->rendering_candidate);
+                    if(!retarget) {
+                        require(state->reviewed_preview_ready && preview_notices==before+1 &&
+                            state->reviewed_mapping==saved_mapping && state->disc_report_positions.size()==2);
+                    } else {
+                        require(!state->release && !state->reviewed_preview_ready &&
+                            state->reviewed_cues.empty() && state->reviewed_exports.empty() &&
+                            state->disc_report_positions.empty() && state->history_preview_sequence==0 &&
+                            preview_notices==before && !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                    }
+                }
+                state->release=saved_release;
+                initialize_disc_controls(*state);
+                state->reviewed_mapping=saved_mapping;
+                state->mapping_undo=saved_undo;
+                state->mapping_redo=saved_redo;
+                choose_disc(1);
+                preview(); // New deliberate preview recovers normally.
+            }
             const auto original_cues=state->reviewed_cues;
             require(original_cues.size()==2 && original_cues[0].find("\r\n")==std::string::npos);
             const auto read_report=[&] {
@@ -1860,4 +1925,43 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             throw;
         }
     }
+    // Actual catalog COMBOBOX insertion reenters the timer, cancels the
+    // owned request or destroys the child.
+    for(const int mode:{0,1,2}) {
+        auto model=std::make_unique<Workspace>();
+        auto* current=model.get();
+        const HWND panel=create_precision_dialog(studio,std::move(model));
+        const std::weak_ptr<Workspace> observed=g_precision_owner;
+        const HWND albums=GetDlgItem(panel,IDC_PRECISION_ALBUM_RESULTS);
+        PrecisionCompletionQaReentry probe{panel,mode,0};
+        try {
+            SetDlgItemTextW(panel,IDC_PRECISION_APPLE_LINK,L"Synthetic completion");
+            current->lookup_url="Synthetic completion";
+            current->input_revision.begin_request();
+            current->job=std::make_shared<LookupJob>();
+            current->job->kind=PrecisionCueJobKind::AppleSearch;
+            current->job->hits={{"123","First","Artist",2},{"456","Second","Artist",3}};
+            current->job->ready.store(true,std::memory_order_release);
+            require(SetWindowSubclass(albums,precision_completion_qa_reentry,76,
+                reinterpret_cast<DWORD_PTR>(&probe))!=FALSE);
+            SendMessageW(panel,WM_TIMER,kPollTimer,0);
+            if(mode==2) {
+                require(probe.calls==1 && observed.expired() && !IsWindow(panel) &&
+                    !g_precision_owner && !g_precision_workspace);
+            } else {
+                require(!current->job && !current->completing_lookup && IsWindow(panel));
+                require(current->search_hits.size()==(mode==0?2u:0u) &&
+                    SendMessageW(albums,CB_GETCOUNT,0,0)==(mode==0?2:0));
+                require(probe.calls==(mode==0?2u:1u));
+                RemoveWindowSubclass(albums,precision_completion_qa_reentry,76);
+                DestroyWindow(panel);
+                require(observed.expired() && !g_precision_owner && !g_precision_workspace);
+            }
+            require(IsWindow(studio) && IsWindowEnabled(studio));
+        } catch(...) {
+            if(IsWindow(panel)) DestroyWindow(panel);
+            throw;
+        }
+    }
+
 }
