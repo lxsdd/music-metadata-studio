@@ -749,13 +749,24 @@ void update_reviewed_actions(Workspace& state) {
 // are captured while rendering, never found by parsing provider-controlled text.
 // A replaced/truncated report cannot reuse an old native character position.
 bool navigate_precision_disc_report(Workspace& state,std::size_t disc) noexcept {
+    const auto navigation_lease=g_precision_owner;
+    if(navigation_lease.get()!=&state || state.retired) return false;
+    const HWND dialog=state.dialog;
+    const auto revision=state.review_revision;
+    const auto action=state.action_revision;
+    const auto current=[&] {
+        return precision_workspace_is_current(dialog,&state) &&
+            state.review_revision==revision && state.action_revision==action;
+    };
     if(state.disc_report_text.empty() || disc>=state.disc_report_positions.size())
         return false;
     try {
         const auto position=state.disc_report_positions[disc];
         const HWND report=GetDlgItem(state.dialog,IDC_PRECISION_PREVIEW_TEXT);
         const auto count=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCOUNT,0,0);
+        if(!current()) return false;
         const int length=GetWindowTextLengthW(report);
+        if(!current()) return false;
         if(!report || count<0 || static_cast<std::size_t>(count)!=state.disc_report_positions.size() ||
            length<0 || length==(std::numeric_limits<int>::max)() ||
            static_cast<std::size_t>(length)!=state.disc_report_text.size() ||
@@ -764,18 +775,20 @@ bool navigate_precision_disc_report(Workspace& state,std::size_t disc) noexcept 
             invalidate_cue_copy(state);
             return false;
         }
-        std::wstring current(static_cast<std::size_t>(length)+1,L'\0');
-        const int read=GetWindowTextW(report,current.data(),length+1);
-        current.resize(static_cast<std::size_t>((std::max)(0,read)));
-        if(read!=length || current!=state.disc_report_text) {
+        std::wstring actual(static_cast<std::size_t>(length)+1,L'\0');
+        const int read=GetWindowTextW(report,actual.data(),length+1);
+        if(!current()) return false;
+        actual.resize(static_cast<std::size_t>((std::max)(0,read)));
+        if(read!=length || actual!=state.disc_report_text) {
             invalidate_cue_copy(state);
             return false;
         }
         SendMessageW(report,EM_SETSEL,static_cast<WPARAM>(position),static_cast<LPARAM>(position));
+        if(!current()) return false;
         SendMessageW(report,EM_SCROLLCARET,0,0); // Keep focus on the disc selector.
-        return true;
+        return current();
     } catch(...) {
-        invalidate_cue_copy(state);
+        if(current()) invalidate_cue_copy(state);
         return false;
     }
 }
@@ -2336,9 +2349,15 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_DISC_PICKER && HIWORD(wp) == CBN_SELCHANGE) {
-            ++state->action_revision;
+            const auto action=++state->action_revision;
+            const auto revision=state->review_revision;
+            const auto current=[&] {
+                return precision_workspace_is_current(dialog,state) &&
+                    state->review_revision==revision && state->action_revision==action;
+            };
             const auto disc = SendDlgItemMessageW(dialog, IDC_PRECISION_DISC_PICKER,
                                                    CB_GETCURSEL, 0, 0);
+            if(!current()) return TRUE;
             const auto selected = disc >= 0 &&
                 static_cast<std::size_t>(disc) < state->reviewed_mapping.size()
                 ? state->reviewed_mapping[static_cast<std::size_t>(disc)]
@@ -2346,9 +2365,12 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             SendDlgItemMessageW(dialog, IDC_PRECISION_MP3_PICKER, CB_SETCURSEL,
                 selected < state->files.size() ? static_cast<WPARAM>(selected)
                                                : static_cast<WPARAM>(-1), 0);
+            if(!current()) return TRUE;
             if(disc>=0) navigate_precision_disc_report(*state,static_cast<std::size_t>(disc));
+            if(!precision_workspace_is_current(dialog,state) || state->action_revision!=action) return TRUE;
             update_disc_assignment_actions(*state);
-            update_reviewed_actions(*state);
+            if(precision_workspace_is_current(dialog,state) && state->action_revision==action)
+                update_reviewed_actions(*state);
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_MP3_PICKER && HIWORD(wp) == CBN_SELCHANGE) {
@@ -2644,8 +2666,16 @@ HWND studio_precision_cue_history_view(HWND studio,std::size_t sequence) noexcep
     if(!state || navigation_lease.get()!=state || state->retired || sequence==0 || sequence!=state->history_preview_sequence ||
        !state->reviewed_preview_ready) return nullptr;
     const auto* owner=state;
+    const auto revision=state->review_revision;
+    const auto action=state->action_revision;
+    const auto current=[&] {
+        return precision_workspace_is_current(pane,owner) &&
+            state->review_revision==revision && state->action_revision==action &&
+            state->history_preview_sequence==sequence && state->reviewed_preview_ready;
+    };
     try {
         recheck_disc_mapping_parent(*state);
+        if(!current()) return nullptr;
         if(!precision_release_review_current(*state)) {
             update_reviewed_actions(*state); return nullptr;
         }
@@ -2670,12 +2700,14 @@ HWND studio_precision_cue_history_view(HWND studio,std::size_t sequence) noexcep
                 throw std::invalid_argument("Reviewed target changed");
         }
         const auto disc=SendDlgItemMessageW(pane,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+        if(!current()) return nullptr;
         if(disc<0 || !navigate_precision_disc_report(*state,static_cast<std::size_t>(disc)))
             throw std::invalid_argument("Report display changed");
+        if(!current()) return nullptr;
         update_reviewed_actions(*state);
-        return precision_workspace_is_current(pane,owner)?pane:nullptr;
+        return current()?pane:nullptr;
     } catch(...) {
-        if(!precision_workspace_is_current(pane,owner)) return nullptr;
+        if(!current()) return nullptr;
         invalidate_cue_copy(*state);
         try { update_reviewed_actions(*state); } catch(...) {}
         return nullptr;

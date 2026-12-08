@@ -61,6 +61,18 @@ LRESULT CALLBACK precision_action_qa_reentry(HWND window,UINT message,
     return result;
 }
 
+struct PrecisionNavigationQaReentry { HWND dialog=nullptr; UINT trigger=0; bool fired=false; };
+LRESULT CALLBACK precision_navigation_qa_reentry(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& probe=*reinterpret_cast<PrecisionNavigationQaReentry*>(data);
+    const auto result=DefSubclassProc(window,message,wp,lp);
+    if(message==probe.trigger && !probe.fired) {
+        probe.fired=true;
+        SendMessageW(probe.dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_PREVIEW_ASSIGNED,BN_CLICKED),0);
+    }
+    return result;
+}
+
 // Observe real commands and forward every message to the production HWND.
 struct PrecisionKeyboardQaCommands { unsigned searches=0, lookups=0, cancels=0; };
 LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
@@ -799,12 +811,27 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             require(!state->reviewed_preview_ready && state->history_preview_sequence==0 &&
                     IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
             file_plan_current=true;
-            const auto second_history_sequence=preview_history_report();
+            auto second_history_sequence=preview_history_report();
             require(second_history_sequence>first_history_sequence);
             history_qa(first_history_sequence,false); // older event never substitutes a newer report
             require(state->reviewed_preview_ready && state->history_preview_sequence==second_history_sequence &&
                     IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
             history_qa(second_history_sequence,true);
+            // A new preview inside the original control call supersedes
+            // the old History navigation without destroying the new report.
+            for(const UINT trigger:{static_cast<UINT>(CB_GETCOUNT),static_cast<UINT>(EM_SETSEL)}) {
+                const HWND target=GetDlgItem(dialog,trigger==CB_GETCOUNT?IDC_PRECISION_DISC_PICKER:IDC_PRECISION_PREVIEW_TEXT);
+                PrecisionNavigationQaReentry probe{dialog,trigger,false};
+                require(SetWindowSubclass(target,precision_navigation_qa_reentry,79,
+                    reinterpret_cast<DWORD_PTR>(&probe))!=FALSE);
+                const auto old_sequence=second_history_sequence;
+                const auto result=studio_precision_cue_history_view(studio,old_sequence);
+                RemoveWindowSubclass(target,precision_navigation_qa_reentry,79);
+                require(probe.fired && !result && state->reviewed_preview_ready &&
+                    state->history_preview_sequence>old_sequence && !state->disc_report_text.empty());
+                second_history_sequence=state->history_preview_sequence;
+                require(studio_precision_cue_history_view(studio,second_history_sequence)==dialog);
+            }
             const auto cue_target=directory/"Synthetic-history.cue";
             { std::ofstream out(cue_target,std::ios::binary); out<<"synthetic existing target"; require(out.good()); }
             CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
