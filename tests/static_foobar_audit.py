@@ -2354,6 +2354,12 @@ assert cue_target_consume.index("external_cue_target_work_current(*live,job->wor
 assert "threaded_process::g_run_modeless(callback," in cue_inspect_source
 assert "fb2k::inMainThread([dialog,generation,version,job,aborted]" in cue_inspect_source
 assert "state.cue_inspections.epoch!=work.plan_epoch" in cue_inspect_source
+# Navigation must refuse before any selection/cursor change or nested Inspect.
+cue_nav_gate=workspace_dialog.split("const bool cue_inspection_navigation=",1)[1].split("// A newer explicit action",1)[0]
+for marker in ("id==41301u", "id==IDC_BATCH_NEXT_CUE", "id==IDC_BATCH_BACK_TO_CUE",
+               "if(cue_inspection_navigation && g_cue_target_job)",
+               "state->cue_target_job==g_cue_target_job", "request_stop()", "return TRUE;"):
+    assert marker in cue_nav_gate, "CUE navigation worker-slot gate missing: "+marker
 sdk_cue_graph=workspace_dialog.split("std::array<SdkCuePolicyReview,2> preview_sdk_cue_policy_graphs(",1)[1].split("// All worker inputs are values.",1)[0]
 for marker in ("matched.unselected_files!=0", "!explicitly_staged[id]", "tracks[id].raw_batch_collision",
                "sdk_filename_variants(raw)", "current.names==raw_names",

@@ -76,6 +76,39 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 state->entries.size()==sources && state->entries[0].handle==first &&
                 state->entries[0].input_fingerprint==fingerprint);
     }
+    // Deliver the actual three native navigation commands with an occupied
+    // worker slot. No navigation may be consumed until Inspect can run.
+    // Synthetic job identity only; the real SDK worker is exercised below.
+    for(const bool same_workspace:{true,false}) {
+        for(const int command:{41301,IDC_BATCH_NEXT_CUE,IDC_BATCH_BACK_TO_CUE}) {
+            require(!g_cue_target_job && !state->cue_target_job);
+            const auto prior_source=state->selected_track_index;
+            const auto prior_cursor=state->next_cue_cursor;
+            const auto prior_page=TabCtrl_GetCurSel(state->tabs);
+            const auto prior_context=state->online_context_version.current();
+            const auto prior_return=state->cue_return.has_value();
+            const auto prior_candidates=state->candidate_rows.size();
+            const auto prior_hint=read_control(dialog,IDC_BATCH_HINT);
+            const auto occupied=std::make_shared<std::stop_source>();
+            g_cue_target_job=occupied;
+            if(same_workspace) state->cue_target_job=occupied;
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,BN_CLICKED),0);
+            const bool preserved=g_cue_target_job==occupied &&
+                (same_workspace?state->cue_target_job==occupied:!state->cue_target_job) &&
+                occupied->stop_requested()==same_workspace &&
+                state->selected_track_index==prior_source &&
+                state->next_cue_cursor==prior_cursor &&
+                TabCtrl_GetCurSel(state->tabs)==prior_page &&
+                state->online_context_version.matches(prior_context) &&
+                state->cue_return.has_value()==prior_return &&
+                state->candidate_rows.size()==prior_candidates &&
+                read_control(dialog,IDC_BATCH_HINT).find(L"Retry this navigation")!=std::wstring::npos;
+            state->cue_target_job.reset();
+            g_cue_target_job.reset();
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,prior_hint.c_str());
+            require(preserved);
+        }
+    }
     // The real parent History observer must not record a successful CUE
     // preview after its own reentrant review retires the captured context.
     for(const int mutation:{0,1,2,3}) {

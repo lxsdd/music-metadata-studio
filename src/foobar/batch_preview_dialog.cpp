@@ -11317,6 +11317,20 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
 
     if (message != WM_COMMAND) return FALSE;
     const int id = LOWORD(wp);
+    // These three actions all navigate first and invoke Inspect CUE second.
+    // While the single SDK worker slot is occupied, the nested Inspect
+    // would only cancel/reject. Refuse BEFORE changing the source, tab,
+    // queue cursor or discard confirmation; the user can retry after drain.
+    const bool cue_inspection_navigation=id==41301u ||
+        (HIWORD(wp)==BN_CLICKED &&
+         (id==IDC_BATCH_NEXT_CUE || id==IDC_BATCH_BACK_TO_CUE));
+    if(cue_inspection_navigation && g_cue_target_job) {
+        if(state->cue_target_job==g_cue_target_job)
+            state->cue_target_job->request_stop();
+        SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+            L"Previous CUE target inspection is finishing. Retry this navigation after it ends.");
+        return TRUE;
+    }
     // A newer explicit action supersedes a pending CUE inspection. Copies
     // and Help are read-only and do not replace the candidate view.
     if(state->cue_target_job && HIWORD(wp)==BN_CLICKED &&
