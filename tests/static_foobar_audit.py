@@ -455,6 +455,17 @@ assert "SetWindowLongPtrW(dialog,DWLP_MSGRESULT,TRUE);\n                return T
 close_guard = batch_table_dialog.split("if (message == WM_CLOSE) {",1)[1]
 assert close_guard.index("if(state->checking_snapshot)") < close_guard.index("close_studio_precision_cue_generator(dialog)")
 assert "i, selected_source, source_count," in batch_table_dialog
+# Native retirement releases the HWND's owner but not a nested dispatch lease.
+assert "const auto owner=g_workspace_owner;" in batch_table_dialog
+assert "if (!state || owner.get()!=state || state->retired) return FALSE;" in batch_table_dialog
+retirement = batch_table_dialog.split("if (message == WM_NCDESTROY) {",1)[1].split("if (message == kPrecisionCueBackToStudio)",1)[0]
+assert retirement.index("state->retired=true;") < retirement.index("request_stop()")
+assert "g_workspace_owner.reset();" in retirement and "delete state;" not in retirement
+assert "if(state.retired) return;\n    if (!fresh) mark_stale_workspace(state);" in batch_table_dialog
+assert "if(state.retired || state.checking_snapshot) return;" in batch_table_dialog
+assert "retired_owner.expired()" in batch_table_dialog
+assert batch_table_dialog.count("if(state.retired) return;") >= 12
+assert batch_table_dialog.count("if(state->retired) return TRUE;") >= 9
 # Completion messages are coalesced during source verification; the
 # original context checks and SDK worker ownership remain authoritative.
 completion_guard = batch_table_dialog.split("if (message == kReadOnlyNetworkDoneMessage)",1)[1]
