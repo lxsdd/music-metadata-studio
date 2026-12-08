@@ -2283,6 +2283,9 @@ for marker in (
     "state.cue_inspections.record(state.selected_track_index,impact,sidecar,literal.code,target_code)",
     "inspect_literal_cue_destination_graph(",
     "cue_literal_target_not_final_approval",
+    "preview_sdk_cue_policy_graphs(",
+    "append_sdk_cue_policy_review(sdk_policies,rows)",
+    "literal.rewrite.eligible || sdk_policies[0].eligible || sdk_policies[1].eligible",
 ):
     if marker not in cue_inspect_source:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: native literal CUE reference preview missing "+marker)
@@ -2292,19 +2295,38 @@ cue_literal_targets=workspace_dialog.split(
     "std::string inspect_literal_cue_destination_graph(",1)[1].split(
     "void append_external_cue_file_reference_evidence(",1)[0]
 for marker in (
-    "observe_literal_destination_readonly(path,root)",
-    "literal_destinations_may_alias(item,direct[j])",
+    "observations.observe(path,root)",
+    "literal_destinations_may_alias(item,*direct[j])",
     "direct.push_back(observe(sidecar.raw_candidate))",
     "linked.push_back(observe(sibling.source_candidate))",
     "stable_raw_target_observation(item.file,reference.file)",
     "stable_raw_destination_parent_chain(item.parents,reference.parents)",
-    "std::all_of(direct.begin(),direct.end(),stable)",
-    "std::all_of(linked.begin(),linked.end(),stable)",
+    "std::all_of(direct.begin(),direct.end(),qualified)",
+    "std::all_of(linked.begin(),linked.end(),qualified)",
     "CUE_RAW_TARGET_SOURCE_ALIAS",
     "CUE_RAW_TARGET_ALL_MISSING_STABLE",
 ):
     if marker not in cue_literal_targets:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: native CUE literal target graph missing "+marker)
+cue_shared_pass=workspace_dialog.split("class CueLiteralDestinationPass",1)[1].split("std::string inspect_literal_cue_destination_graph(",1)[0]
+for marker in ("observations_.find(key)", "observations_.emplace(key,observe_literal_destination_readonly(path,root))",
+               "observe_literal_destination_readonly(key.first,key.second)",
+               "stable_raw_target_observation(earlier.file,now.file)",
+               "stable_raw_destination_parent_chain(earlier.parents,now.parents)",
+               "if(finished_) throw", "if(!earlier.qualified()) continue"):
+    assert marker in cue_shared_pass, "Missing shared CUE observation pass: "+marker
+assert cue_inspect_source.index("preview_sdk_cue_policy_graphs(") < cue_inspect_source.index("target_observations.finish()") < cue_inspect_source.index("state.cue_inspections.record(")
+assert 'target_code="CUE_RAW_TARGET_CHANGED_DURING_INSPECTION"' in cue_inspect_source
+assert 'policy.target_code="CUE_RAW_TARGET_CHANGED_DURING_INSPECTION"' in cue_inspect_source
+sdk_cue_graph=workspace_dialog.split("std::array<SdkCuePolicyReview,2> preview_sdk_cue_policy_graphs(",1)[1].split("void append_external_cue_file_reference_evidence(",1)[0]
+for marker in ("matched.unselected_files!=0", "!explicitly_staged[id]", "tracks[id].raw_batch_collision",
+               "sdk_filename_variants(raw)", "current.names==raw_names",
+               "current.names==result[0].names", "djmeta::inspect_cue_raw_route_impact(",
+               "djmeta::preview_raw_cue_references(", "inspect_literal_cue_destination_graph(",
+               "FieldReviewState::Blocked", "cue_sdk_policy_advisory_only"):
+    assert marker in sdk_cue_graph, "Missing SDK CUE graph boundary: "+marker
+for forbidden in ("filesystem_target_checked", "cue_dependencies_checked", "cue_inspections.record", "CreateFileW"):
+    assert forbidden not in sdk_cue_graph, "SDK CUE graph must not authorize or mutate: "+forbidden
 if "cue_physical_selection_audit.h" not in workspace_dialog:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: native CUE source bridge header missing")
 
@@ -2935,4 +2957,5 @@ assert shared_literal_probe.count("probe_host_file_readonly(path)")==1
 assert shared_literal_probe.index("probe_raw_destination_parent_chain_readonly(path,root)") < shared_literal_probe.index("if(result.parents.qualified) result.file=probe_host_file_readonly(path)")
 assert "literal_destinations_may_alias(left.after,right.after)" in sdk_targets
 assert "probe_host_file_readonly(path)" not in cue_literal_targets
+assert "probe_host_file_readonly(path)" not in cue_shared_pass
 print("PASS: native local-only SDK filename comparison remains advisory; SDK and CUE share parent-first target observation")

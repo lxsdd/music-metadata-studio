@@ -5468,11 +5468,51 @@ void undo_last_preview_action(HWND dialog, PreviewState& state) {
 // Check the complete literal destination graph, using actual foobar
 // filesystem mapping and native parent identity. This is intentionally NOT
 // the built-in File Operations sanitizer or an execution/overwrite gate.
+// Owned, inspection-local first-pass evidence for RAW, classic and modern.
+// Identical literal path/root pairs are one observation, not one per FILE
+// edge or per policy. Different spellings remain independently observed.
+// No historical cache, alias inference, persistence or final approval.
+class CueLiteralDestinationPass {
+public:
+    const LiteralDestinationObservation& observe(std::string path,const std::string& root) {
+        if(finished_) throw std::logic_error("CUE destination inspection already finished.");
+        std::replace(path.begin(),path.end(),'/','\\');
+        const auto key=std::make_pair(path,root);
+        const auto found=observations_.find(key);
+        if(found!=observations_.end()) return found->second;
+        return observations_.emplace(key,observe_literal_destination_readonly(path,root)).first->second;
+    }
+    std::size_t distinct_count() const noexcept { return observations_.size(); }
+    std::size_t rechecked_count() const noexcept { return rechecked_; }
+    bool finish() {
+        if(finished_) throw std::logic_error("CUE destination inspection already finished.");
+        finished_=true;
+        bool stable=true;
+        for(const auto& [key,earlier]:observations_) {
+            // Unqualified observations can never produce a positive graph.
+            // There is no need to re-open a rejected root or path.
+            if(!earlier.qualified()) continue;
+            const auto now=observe_literal_destination_readonly(key.first,key.second);
+            ++rechecked_;
+            if(!now.qualified() ||
+               !stable_raw_target_observation(earlier.file,now.file) ||
+               !stable_raw_destination_parent_chain(earlier.parents,now.parents))
+                stable=false;
+        }
+        return stable;
+    }
+private:
+    std::map<std::pair<std::string,std::string>,LiteralDestinationObservation> observations_;
+    std::size_t rechecked_=0;
+    bool finished_=false;
+};
+
 std::string inspect_literal_cue_destination_graph(
     const PreviewState& state,const PreviewEntry& carrier,
     const djmeta::CueRawRouteImpact& impact,
     const djmeta::CueSidecarRawImpact& sidecar,
-    const djmeta::CueRawReferencePreview& literal) {
+    const djmeta::CueRawReferencePreview& literal,
+    CueLiteralDestinationPass& observations) {
     if(!literal.rewrite.eligible)
         return "CUE_RAW_TARGET_NOT_PREVIEWED";
     if(literal.references.size()!=impact.references.size() ||
@@ -5481,17 +5521,13 @@ std::string inspect_literal_cue_destination_graph(
         return "CUE_RAW_TARGET_GRAPH_UNQUALIFIED";
     using Observation=LiteralDestinationObservation;
     const auto& root=carrier.input.destination_root;
-    const auto observe=[&](std::string path) {
-        // Both paths are already validated literal absolute Windows
-        // candidates. Compare the same native separator representation;
-        // never case-fold, sanitize or add extensions.
-        std::replace(path.begin(),path.end(),'/','\\');
-        return observe_literal_destination_readonly(path,root);
+    const auto observe=[&](const std::string& path) {
+        return &observations.observe(path,root);
     };
     const auto normalized=[](const HostDestinationParentChain& chain) {
         return std::filesystem::path(chain.native_target).lexically_normal().native();
     };
-    std::vector<Observation> direct,linked;
+    std::vector<const Observation*> direct,linked;
     direct.reserve(literal.references.size()+1);
     linked.reserve(literal.references.size());
     direct.push_back(observe(sidecar.raw_candidate));
@@ -5508,7 +5544,7 @@ std::string inspect_literal_cue_destination_graph(
         direct.push_back(observe(route.raw_candidate));
         linked.push_back(observe(sibling.source_candidate));
     }
-    const auto qualified=[](const Observation& item) { return item.qualified(); };
+    const auto qualified=[](const Observation* item) { return item && item->qualified(); };
     // Never present a partially observed graph as a complete target result.
     if(!std::all_of(direct.begin(),direct.end(),qualified) ||
        !std::all_of(linked.begin(),linked.end(),qualified))
@@ -5519,41 +5555,166 @@ std::string inspect_literal_cue_destination_graph(
             source_keys.insert(entry.observed_physical_key);
     bool existing=false,source_alias=false,collision=false;
     for(std::size_t i=0;i<direct.size();++i) {
-        const auto& item=direct[i];
+        const auto& item=*direct[i];
         if(item.parents.destination_root_physical_key!=
-               direct.front().parents.destination_root_physical_key ||
+               direct.front()->parents.destination_root_physical_key ||
            item.parents.destination_root_guard!=
-               direct.front().parents.destination_root_guard)
+               direct.front()->parents.destination_root_guard)
             return "CUE_RAW_TARGET_HOST_UNQUALIFIED";
         if(i>0) {
-            const auto& reference=linked[i-1];
+            const auto& reference=*linked[i-1];
             // Exact native spelling after host mapping, not a basename
-            // match or assumed case equivalence. Both independent probes
-            // must describe the same literal destination and root.
+            // match or assumed case equivalence. Identical literal pairs
+            // reuse first-pass evidence; different spellings must agree.
             if(normalized(item.parents)!=normalized(reference.parents) ||
                !stable_raw_target_observation(item.file,reference.file) ||
                !stable_raw_destination_parent_chain(item.parents,reference.parents))
                 return "CUE_RAW_TARGET_REFERENCE_UNQUALIFIED";
         }
         for(std::size_t j=0;j<i;++j)
-            if(literal_destinations_may_alias(item,direct[j])) collision=true;
+            if(literal_destinations_may_alias(item,*direct[j])) collision=true;
         if(item.file.state==HostFileState::ExistingFile) {
             existing=true;
             if(source_keys.count(item.file.host_physical_key))source_alias=true;
         }
     }
-    const auto stable=[&](const Observation& earlier) {
-        const auto now=observe(earlier.candidate);
-        return stable_raw_target_observation(earlier.file,now.file) &&
-               stable_raw_destination_parent_chain(earlier.parents,now.parents);
-    };
-    if(!std::all_of(direct.begin(),direct.end(),stable) ||
-       !std::all_of(linked.begin(),linked.end(),stable))
-        return "CUE_RAW_TARGET_CHANGED_DURING_INSPECTION";
+    // Provisional result only: the caller must finish the shared second
+    // pass after all policy graphs have contributed their observations.
     if(collision)return "CUE_RAW_TARGET_COLLISION";
     if(source_alias)return "CUE_RAW_TARGET_SOURCE_ALIAS";
     if(existing)return "CUE_RAW_TARGET_EXISTS";
     return "CUE_RAW_TARGET_ALL_MISSING_STABLE";
+}
+
+// Hypothetical complete CUE graph per SDK leaf policy. The original
+// RAW graph remains authoritative for the queue and every approval hold.
+// Only the exact source-linked rows are projected; never infer a FILE
+// source, change a parent/root, add an extension or relax an action gate.
+struct SdkCuePolicyReview {
+    std::string code="CUE_SDK_GRAPH_UNQUALIFIED";
+    std::string target_code="CUE_RAW_TARGET_NOT_PREVIEWED";
+    std::vector<std::string> names;
+    std::vector<djmeta::CueReferenceRename> references;
+    bool eligible=false;
+    bool reused=false;
+};
+
+std::array<SdkCuePolicyReview,2> preview_sdk_cue_policy_graphs(
+    const PreviewState& state,const PreviewEntry& carrier,
+    std::string_view bytes,
+    const std::vector<djmeta::CueObservedFileSource>& files,
+    const djmeta::CuePhysicalSelectionAudit& matched,
+    const std::vector<djmeta::CueRawRouteTrack>& tracks,
+    const std::vector<bool>& explicitly_staged,
+    const djmeta::CueRawReferencePreview& raw_literal,
+    const std::string& raw_target_code,
+    CueLiteralDestinationPass& observations) {
+    std::array<SdkCuePolicyReview,2> result;
+    if(!matched.eligible || files.empty() || files.size()>128 ||
+       matched.file_to_selected_row.size()!=files.size() ||
+       matched.unselected_files!=0 || tracks.size()>100000 ||
+       explicitly_staged.size()!=tracks.size() ||
+       !carrier.file_action_explicitly_staged ||
+       !carrier.input.physical_source_qualified ||
+       carrier.observed_physical_key.empty() || carrier.observed_source_guard.empty() ||
+       carrier.input.semantic_proposals_pending ||
+       state.selected_track_index>=state.table.rows.size() ||
+       state.table.rows[state.selected_track_index].has_raw_target_collision ||
+       (carrier.file_action!=djmeta::FileAction::Move &&
+        carrier.file_action!=djmeta::FileAction::Copy))
+        return result;
+    std::vector<std::string> raw_names{carrier.input.raw_relative_path};
+    std::set<std::size_t> ids;
+    for(const auto id:matched.file_to_selected_row) {
+        if(id>=tracks.size() || !ids.insert(id).second ||
+           !explicitly_staged[id] || !tracks[id].qualified_physical ||
+           tracks[id].pending_metadata_review || tracks[id].raw_batch_collision ||
+           tracks[id].file_action!=carrier.file_action ||
+           tracks[id].destination_root!=carrier.input.destination_root)
+            return result;
+        raw_names.push_back(tracks[id].raw_relative_path);
+    }
+    const auto project=[](std::string_view raw,std::size_t policy) {
+        const auto v=sdk_filename_variants(raw);
+        if(!v.valid_input) return std::string{};
+        const auto& leaf=policy==0?v.classic:v.modern;
+        if(!sdk_variant_leaf_safe(leaf)) return std::string{};
+        const auto relative=v.parent+leaf;
+        return djmeta::raw_relative_path_lexically_safe(relative)?relative:std::string{};
+    };
+    for(std::size_t policy=0;policy<result.size();++policy) {
+        auto& current=result[policy];
+        for(const auto& raw:raw_names) current.names.push_back(project(raw,policy));
+        if(std::any_of(current.names.begin(),current.names.end(),
+                       [](const std::string& name){return name.empty();})) {
+            current.code="CUE_SDK_NAME_UNQUALIFIED";
+            continue;
+        }
+        // Identical complete graphs reuse the observation and byte-preview
+        // result from this very inspection, never an older queue receipt.
+        if(current.names==raw_names) {
+            current.code=raw_literal.code;
+            current.target_code=raw_target_code;
+            current.references=raw_literal.references;
+            current.eligible=raw_literal.rewrite.eligible;
+            current.reused=true;
+            continue;
+        }
+        if(policy==1 && current.names==result[0].names) {
+            current=result[0];
+            current.reused=true;
+            continue;
+        }
+        auto projected=tracks;
+        for(std::size_t i=0;i<matched.file_to_selected_row.size();++i)
+            projected[matched.file_to_selected_row[i]].raw_relative_path=current.names[i+1];
+        const auto impact=djmeta::inspect_cue_raw_route_impact(files,matched,projected);
+        const auto sidecar=djmeta::inspect_cue_sidecar_raw_action(
+            impact,carrier.file_action,true,true,false,false,
+            carrier.input.destination_root,current.names.front());
+        const auto literal=djmeta::preview_raw_cue_references(
+            bytes,impact,sidecar,projected,explicitly_staged,carrier.file_action,
+            carrier.input.destination_root,current.names.front());
+        current.code=literal.code;
+        current.eligible=literal.rewrite.eligible;
+        current.references=literal.references;
+        current.target_code=inspect_literal_cue_destination_graph(
+            state,carrier,impact,sidecar,literal,observations);
+    }
+    return result;
+}
+
+void append_sdk_cue_policy_review(
+    const std::array<SdkCuePolicyReview,2>& policies,
+    std::vector<djmeta::online::FieldReviewRow>& rows) {
+    for(std::size_t p=0;p<policies.size();++p) {
+        const auto& review=policies[p];
+        const std::string policy=p==0?"classic":"modern";
+        const auto append=[&](std::string field,std::string id,
+                              std::vector<std::string> original,std::string value) {
+            if(rows.size()>=10000)
+                throw std::invalid_argument("CUE SDK policy review display limit reached.");
+            djmeta::online::FieldReviewRow row;
+            row.field=std::move(field);
+            row.original_values=std::move(original);
+            row.candidate.field="Hypothetical SDK "+policy+" graph (NOT FINAL FILEOPS)";
+            row.candidate.provider="Local foobar SDK and CUE byte preview (read-only)";
+            row.candidate.scope=djmeta::online::EvidenceScope::Edition;
+            row.candidate.source_id=std::move(id);
+            row.candidate.values={std::move(value)};
+            row.state=djmeta::online::FieldReviewState::Blocked;
+            row.reason="cue_sdk_policy_advisory_only";
+            rows.push_back(std::move(row));
+        };
+        append("CUE / SDK "+policy+" target graph","cue-sdk-"+policy+"-summary",{},
+            review.code+"; "+review.target_code+
+            (review.reused?"; reused identical current graph.":"; separate hypothetical graph.")+
+            " No final FileOps, full-batch collision or CUE approval.");
+        for(const auto& ref:review.references)
+            append("FILE #"+std::to_string(ref.reference_index+1)+" / SDK "+policy+" reference",
+                "cue-sdk-"+policy+"-reference:"+std::to_string(ref.reference_index+1),
+                {ref.expected_filename},ref.proposed_filename);
+    }
 }
 
 void append_external_cue_file_reference_evidence(
@@ -5867,11 +6028,25 @@ void append_external_cue_file_reference_evidence(
             raw_cue_bytes,impact,sidecar,route_tracks,explicitly_staged,
             entry.file_action,entry.input.destination_root,entry.input.raw_relative_path);
     else literal.code="CUE_RAW_REFERENCE_SOURCE_SYNTAX_UNQUALIFIED";
-    const auto target_code=inspect_literal_cue_destination_graph(
-        state,entry,impact,sidecar,literal);
+    CueLiteralDestinationPass target_observations;
+    auto target_code=inspect_literal_cue_destination_graph(
+        state,entry,impact,sidecar,literal,target_observations);
+    auto sdk_policies=preview_sdk_cue_policy_graphs(
+        state,entry,raw_cue_bytes,file_sources,matched,route_tracks,
+        explicitly_staged,literal,target_code,target_observations);
+    // Finish once, after RAW and both SDK graphs. A changed observation
+    // anywhere prevents publication of a stable target status for any
+    // eligible graph in this inspection (including reused variants).
+    if(!target_observations.finish()) {
+        if(literal.rewrite.eligible)
+            target_code="CUE_RAW_TARGET_CHANGED_DURING_INSPECTION";
+        for(auto& policy:sdk_policies)
+            if(policy.eligible)
+                policy.target_code="CUE_RAW_TARGET_CHANGED_DURING_INSPECTION";
+    }
     // New destination observations may take time on network storage.
-    // Recheck the original FILE graph after them, before publishing.
-    if(literal.rewrite.eligible) {
+    // Recheck the original FILE graph after every policy, before publishing.
+    if(literal.rewrite.eligible || sdk_policies[0].eligible || sdk_policies[1].eligible) {
         for(const auto& [candidate_path,earlier]:probes)
             if(!stable_raw_target_observation(earlier,probe_host_file_readonly(candidate_path)))
                 throw std::runtime_error("CUE FILE source changed during destination graph inspection.");
@@ -5941,6 +6116,7 @@ void append_external_cue_file_reference_evidence(
     target_summary.state=djmeta::online::FieldReviewState::Blocked;
     target_summary.reason="cue_literal_target_not_final_approval";
     rows.push_back(std::move(target_summary));
+    append_sdk_cue_policy_review(sdk_policies,rows);
     if(rows.size()>=10000)
         throw std::invalid_argument("CUE physical audit display limit reached.");
     djmeta::online::FieldReviewRow coverage;
