@@ -254,6 +254,10 @@ assert cue_navigation_open.index("update_master_table(state);") < cue_navigation
 assert "native_focus_verified_physical_source(" in batch_rules_guard.split("bool select_cue_navigation_target(",1)[1].split("bool open_cue_navigation_target(",1)[0]
 assert batch_rules_guard.count("if(!next_current()) return TRUE;")==2
 assert batch_rules_guard.count("if(!back_current()) return TRUE;")==2
+assert batch_rules_guard.count("if(!related_current()) return TRUE;")==2
+for guard in ("related_current", "next_current", "back_current"):
+    assert "[&] {return "+guard+"(true);})) return TRUE;" in batch_rules_guard, "CUE target must be checked before online discard: "+guard
+assert "(!before_discard && !state.online_included_fields.empty())" in batch_rules_guard
 guided_issue_body=batch_rules_guard.split("void navigate_next_workflow_issue(",1)[1].split("void add_column(",1)[0]
 assert "same_workflow_issue(current_workflow_issue(state),next)" in guided_issue_body
 assert "confirm_online_preview_navigation(dialog,state,next.source_index,false,target_current)" in guided_issue_body

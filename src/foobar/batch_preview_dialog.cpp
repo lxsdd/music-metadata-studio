@@ -9805,13 +9805,13 @@ bool restore_protected_master_marks(PreviewState& state,int first,int last,
 }
 
 bool file_cue_navigation_ready(HWND dialog,const PreviewState& state,
-                               std::uint64_t generation) {
+                               std::uint64_t generation,bool before_discard=false) {
     if(!IsWindow(dialog) || g_workspace!=dialog || g_workspace_generation!=generation ||
        GetWindowLongPtrW(dialog,GWLP_USERDATA)!=reinterpret_cast<LONG_PTR>(&state))
         return false;
     if(state.stale || state.refreshing || state.checking_snapshot) return false;
     if(TabCtrl_GetCurSel(state.tabs)!=2 || state.show_metadata ||
-       g_cue_target_job || !state.online_included_fields.empty()) {
+       g_cue_target_job || (!before_discard && !state.online_included_fields.empty())) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,
             L"CUE navigation context changed; retry from File locations after inspection finishes.");
         return false;
@@ -13023,29 +13023,25 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             const auto navigation_generation=state->workspace_generation;
             if(!is_external_cue_locator(cue.input.source_path))
                 throw std::runtime_error("Related CUE carrier identity changed.");
-            if(!confirm_online_preview_navigation(dialog,*state,cue_index))
-                return TRUE;
-            if(!file_cue_navigation_ready(dialog,*state,navigation_generation)) return TRUE;
-            if(selected_file_navigation_source(*state)!=audio_index ||
-               !cue_navigation_source_current(*state,audio_index,audio) ||
-               !cue_navigation_source_current(*state,cue_index,cue)) {
-                SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Related CUE source changed; reselect and retry.");
-                return TRUE;
-            }
+            const auto related_current=[&](bool before_discard=false) {
+                if(!file_cue_navigation_ready(dialog,*state,navigation_generation,before_discard))
+                    return false;
+                if(selected_file_navigation_source(*state)!=audio_index ||
+                   !cue_navigation_source_current(*state,audio_index,audio) ||
+                   !cue_navigation_source_current(*state,cue_index,cue)) return false;
+                const auto checked=related_cues_for_selected_file(*state);
+                return checked.size()==1 &&
+                    checked.front().carrier_source_row==cue_index &&
+                    checked.front().referenced_files==links.front().referenced_files;
+            };
+            if(!confirm_online_preview_navigation(dialog,*state,cue_index,false,
+                   [&] {return related_current(true);})) return TRUE;
+            if(!related_current()) return TRUE;
             verify_snapshot(audio);
             verify_snapshot(cue);
             verify_rules_snapshot(state->captured_rules);
             revalidate_workspace(*state,true);
-            if(!file_cue_navigation_ready(dialog,*state,navigation_generation)) return TRUE;
-            const auto checked=related_cues_for_selected_file(*state);
-            if(selected_file_navigation_source(*state)!=audio_index ||
-               !cue_navigation_source_current(*state,audio_index,audio) ||
-               !cue_navigation_source_current(*state,cue_index,cue) ||
-               checked.size()!=1 ||
-               checked.front().carrier_source_row!=cue_index ||
-               checked.front().referenced_files!=links.front().referenced_files)
-                throw std::runtime_error(
-                    "CUE FILE relationship changed during navigation. Reinspect.");
+            if(!related_current()) return TRUE;
             if(!open_cue_navigation_target(dialog,*state,cue_index)) return TRUE;
             state->cue_return.reset();
             SendMessageW(dialog,WM_COMMAND,
@@ -13363,15 +13359,15 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             // original source, just like the existing Next issue action.
             const auto carrier=state->entries.at(next);
             const auto navigation_generation=state->workspace_generation;
-            if(!confirm_online_preview_navigation(dialog,*state,next))
-                return TRUE;
-            const auto next_current=[&] {
-                return file_cue_navigation_ready(dialog,*state,navigation_generation) &&
+            const auto next_current=[&](bool before_discard=false) {
+                return file_cue_navigation_ready(dialog,*state,navigation_generation,before_discard) &&
                     state->next_cue_cursor==cursor &&
                     cue_navigation_source_current(*state,next,carrier) &&
                     state->cue_inspections.next_attention(
                         captured_cue_carriers(*state),cursor)==next;
             };
+            if(!confirm_online_preview_navigation(dialog,*state,next,false,
+                   [&] {return next_current(true);})) return TRUE;
             if(!next_current()) return TRUE;
             verify_snapshot(carrier);
             verify_rules_snapshot(state->captured_rules);
@@ -13399,13 +13395,13 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                carrier.observed_physical_key!=saved.physical_key ||
                carrier.observed_source_guard!=saved.source_guard)
                 throw std::runtime_error("CUE carrier version changed. Refresh.");
-            if(!confirm_online_preview_navigation(
-                   dialog,*state,saved.source_index)) return TRUE;
-            const auto back_current=[&] {
-                return file_cue_navigation_ready(dialog,*state,navigation_generation) &&
+            const auto back_current=[&](bool before_discard=false) {
+                return file_cue_navigation_ready(dialog,*state,navigation_generation,before_discard) &&
                     state->cue_return && *state->cue_return==saved &&
                     cue_navigation_source_current(*state,saved.source_index,carrier);
             };
+            if(!confirm_online_preview_navigation(dialog,*state,saved.source_index,false,
+                   [&] {return back_current(true);})) return TRUE;
             if(!back_current()) return TRUE;
             verify_snapshot(carrier);
             verify_rules_snapshot(state->captured_rules);
