@@ -237,6 +237,7 @@ struct PreviewState {
     NativeQueryKeyboardState query_keyboard;
     std::uint64_t workspace_generation = 0;
     bool stale = false;
+    bool retired = false; // HWND teardown is terminal even while a dispatch lease survives.
 #if defined(MMS_ENABLE_PHYSICAL_WRITES)
     // Shared with the SDK completion; survives modeless window destruction.
     std::shared_ptr<std::atomic_bool> physical_write_pending =
@@ -246,6 +247,7 @@ struct PreviewState {
     bool provider_completion_deferred=false;
     bool cue_completion_posted=false;
     std::optional<DeferredCueTargetCompletion> deferred_cue_completion;
+    int validation_tab=-1; // original native tab during a synchronous source check
     bool refreshing = false;
     // Display-only cache of the last full File-plan gate. Selection notifications
     // must not rerun the whole-batch audit; dispatch always recomputes it.
@@ -425,7 +427,13 @@ struct PreviewState {
 // CreateDialogParamW failure before WM_INITDIALOG takes ownership.
 HWND g_workspace = nullptr;
 std::uint64_t g_workspace_generation = 0;
-PreviewState* g_pending_state = nullptr;
+std::shared_ptr<PreviewState> g_pending_state;
+// The HWND owns one reference. Active UI dispatches take a scoped lease;
+// forced nested destruction retires the HWND immediately, not their data.
+std::shared_ptr<PreviewState> g_workspace_owner;
+#ifdef MMS_DIALOG_DISPATCH_QA
+bool g_qa_destroy_during_source_check=false;
+#endif
 // One native CUE target worker across workspace generations; retired windows
 // request stop, but cannot open a second worker before the old one completes.
 std::shared_ptr<std::stop_source> g_cue_target_job;
@@ -3863,7 +3871,7 @@ void layout_precision_page(PreviewState& state) {
 
 bool show_precision_page(PreviewState& state) {
     const HWND pane=studio_precision_cue_view(state.dialog);
-    if (!pane || state.stale || state.refreshing) return false;
+    if (!pane || state.stale || state.refreshing || state.checking_snapshot) return false;
     hide_plan_review(state);
     if (!state.precision_page_visible) {
         state.precision_hidden_controls.clear();
@@ -4239,6 +4247,7 @@ void navigate_preview_history(HWND dialog,PreviewState& state,int visible_row) {
     const auto event_sequence=event.sequence;
     if(event.kind==PreviewHistoryKind::PrecisionCuePreview) {
         revalidate_workspace(state,true);
+        if(state.retired) return;
         if(state.stale || state.refreshing ||
            !native_history_rows_match(state.history_list,state.history_visible_sequences) ||
            ListView_GetSelectedCount(state.history_list)!=1 ||
@@ -4266,6 +4275,7 @@ void navigate_preview_history(HWND dialog,PreviewState& state,int visible_row) {
     // physical Review/File locations queue. Recheck the complete captured
     // source batch and exact event identity AFTER any confirmation.
     revalidate_workspace(state,true);
+    if(state.retired) return;
     if(state.stale || state.refreshing || state.checking_snapshot ||
        !state.history_source_query.valid ||
        !native_history_rows_match(state.history_list,state.history_visible_sequences) ||
@@ -4403,6 +4413,7 @@ void navigate_next_workflow_issue(HWND dialog,PreviewState& state) {
             return;
         }
         revalidate_workspace(state,true);
+        if(state.retired) return;
         if(!target_current()) return;
     } else if(!cue_navigation_source_current(state,next.source_index,target)) {
         return;
@@ -5496,6 +5507,7 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
     if(!selection_decision.preview_allowed)
         throw std::invalid_argument("Unified review/file/CUE selection blocked: "+to_utf8(selection_decision.reason));
     revalidate_workspace(state,true);
+    if(state.retired) return;
     if(state.stale) throw std::runtime_error("Source changed; refresh preview.");
     const auto scoped_online_source=[&] {
         return state.online_field_snapshot.has_value() && !state.online_included_fields.empty() &&
@@ -5652,6 +5664,7 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
            reinterpret_cast<LONG_PTR>(&state) ||
        TabCtrl_GetCurSel(state.tabs)!=2) return;
     revalidate_workspace(state,true);
+    if(state.retired) return;
     const auto confirmed_decision=current_unified_preview_decision(state,selected.size());
     if(!confirmed_decision.preview_allowed)
         throw std::runtime_error("Unified review/file/CUE decision changed during confirmation: "+
@@ -7167,7 +7180,7 @@ std::vector<PreviewEntry> capture_preview(
 // Revalidation is synchronous and read-only. We never replace an open set of
 // field decisions merely because foobar selection, playlist or tags changed.
 void mark_stale_workspace(PreviewState& state) {
-    if (state.stale) return;
+    if (state.retired || state.stale) return;
     state.stale = true;
     hide_plan_review(state);
     if(state.cue_target_job) state.cue_target_job->request_stop();
@@ -7225,7 +7238,7 @@ void verify_online_source_snapshot(PreviewState& state, const PreviewEntry& entr
 // job if the message queue refuses a post; another activation/check can
 // retry. No polling, second transport, or synchronous result publication.
 void repost_deferred_workspace_completions(PreviewState& state) noexcept {
-    if(state.checking_snapshot) return;
+    if(state.retired || state.checking_snapshot) return;
     if(state.provider_completion_deferred &&
        PostMessageW(state.dialog,kReadOnlyNetworkDoneMessage,0,0))
         state.provider_completion_deferred=false;
@@ -7235,25 +7248,37 @@ void repost_deferred_workspace_completions(PreviewState& state) noexcept {
 }
 
 void revalidate_workspace(PreviewState& state, bool full_source_check = false) {
-    if (state.checking_snapshot) return;
+    if (state.retired || state.checking_snapshot) return;
     if (state.stale || state.refreshing) {
         repost_deferred_workspace_completions(state);
         return;
     }
     state.checking_snapshot = true;
+    state.validation_tab=state.tabs?TabCtrl_GetCurSel(state.tabs):-1;
+    const auto selected_source=state.selected_track_index;
+    const auto source_count=state.entries.size();
     bool fresh = true;
     try {
         verify_rules_snapshot(state.captured_rules);
-        for (std::size_t i = 0; i < state.entries.size(); ++i) {
+        for (std::size_t i = 0; !state.retired && i < state.entries.size(); ++i) {
             // Focus and selected-source online actions avoid fetching
             // file_info for all 54k sources. Batch decisions and Apply still
             // check ALL captured tags and physical guards.
             if (!native_workspace_should_validate_entry(
-                    i, state.selected_track_index, state.entries.size(),
+                    i, selected_source, source_count,
                     full_source_check))
                 continue;
             const auto& entry = state.entries[i];
             verify_snapshot(entry);
+#ifdef MMS_DIALOG_DISPATCH_QA
+            // Deliver actual nested WM_NCDESTROY at a completed host
+            // snapshot boundary, never replace the production verifier.
+            if(g_qa_destroy_during_source_check && !state.retired) {
+                g_qa_destroy_during_source_check=false;
+                DestroyWindow(state.dialog);
+            }
+#endif
+            if(state.retired) break;
             // A virtual external CUE must never bypass stale checks merely
             // because it is NOT a qualified physical audio/write target.
             if (entry.observed_source_guard.empty()) {
@@ -7263,17 +7288,24 @@ void revalidate_workspace(PreviewState& state, bool full_source_check = false) {
                 continue;
             }
             const auto latest = probe_host_file_readonly(entry.input.source_path);
+            if(state.retired) break;
             if (latest.state != HostFileState::ExistingFile ||
                 latest.host_physical_key != entry.observed_physical_key ||
                 latest.source_guard != entry.observed_source_guard) {
                 throw std::runtime_error("A physical source changed on disk.");
             }
         }
-        verify_rules_snapshot(state.captured_rules);
+        if(!state.retired) verify_rules_snapshot(state.captured_rules);
     } catch (...) {
         fresh = false;
     }
+    // A selected-source pass must never combine two different focus
+    // identities, even if a nested host notification escaped the UI veto.
+    fresh=fresh && state.selected_track_index==selected_source &&
+        state.entries.size()==source_count;
+    state.validation_tab=-1;
     state.checking_snapshot = false;
+    if(state.retired) return;
     if (!fresh) mark_stale_workspace(state);
     repost_deferred_workspace_completions(state);
 }
@@ -9401,6 +9433,7 @@ void copy_original_tag_receipt(HWND dialog,PreviewState& state) {
     const auto handle=state.entries[source].handle;
     SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Checking the selected original physical tags before copying...");
     UpdateWindow(dialog); revalidate_workspace(state);
+    if(state.retired) return;
     if(state.workspace_generation!=generation || state.selected_track_index!=source ||
        source>=state.entries.size() || state.entries[source].handle!=handle || before!=capture_original_tag_receipt(state))
         throw std::invalid_argument("Original tag source or selection changed during recheck.");
@@ -9641,10 +9674,12 @@ void copy_correction_rule_draft(HWND dialog,PreviewState& state,bool json_transf
     SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Checking correction rule draft and captured-source impact...");
     UpdateWindow(dialog);
     revalidate_workspace(state,true);
+    if(state.retired) return;
     const auto report=capture_correction_rule_report(state);
     const auto transfer=json_transfer?djmeta::serialize_correction_rule_draft(capture_correction_rule(
         state,djmeta::parse_ruleset_json(state.captured_rules.json).rules)):std::string{};
     revalidate_workspace(state,true);
+    if(state.retired) return;
     if(state.workspace_generation!=generation || state.selected_track_index!=source ||
        source>=state.entries.size() || state.entries[source].handle!=handle ||
        selected_correction_proposal(state)!=proposal || report!=capture_correction_rule_report(state) ||
@@ -9675,8 +9710,10 @@ void copy_clipboard_rule_impact(HWND dialog,PreviewState& state) {
     SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Checking clipboard draft and fresh captured-batch impact...");
     UpdateWindow(dialog);
     revalidate_workspace(state,true);
+    if(state.retired) return;
     const auto report=capture_correction_rule_impact_report(state,draft,true);
     revalidate_workspace(state,true);
+    if(state.retired) return;
     if(state.workspace_generation!=generation || state.selected_track_index!=source ||
        source>=state.entries.size() || state.entries[source].handle!=handle ||
        report!=capture_correction_rule_impact_report(state,draft,true) ||
@@ -9745,6 +9782,7 @@ void copy_normalization_review_receipt(HWND dialog,PreviewState& state) {
     SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Checking the selected normalization review before copying...");
     UpdateWindow(dialog);
     revalidate_workspace(state);
+    if(state.retired) return;
     if(state.workspace_generation!=generation || state.selected_track_index!=source ||
        source>=state.entries.size() || state.entries[source].handle!=handle ||
        before!=capture_normalization_review_receipt(state))
@@ -9790,6 +9828,7 @@ void copy_session_preview_history(HWND dialog,PreviewState& state,
     }
     // Full captured-source and rule recheck before an exact-session receipt.
     revalidate_workspace(state,true);
+    if(state.retired) return;
     if(state.stale || state.refreshing || state.checking_snapshot ||
        !native_history_rows_match(state.history_list,state.history_visible_sequences) ||
        state.history_view_order!=preview_history_visible_indices(
@@ -9842,7 +9881,8 @@ void refresh_master_mark_caption(PreviewState& state,bool review_caption=true) {
 
 bool restore_protected_master_marks(PreviewState& state,int first,int last,
                                     UINT old_state,UINT new_state) {
-    if(state.updating_track_selection || state.online_included_fields.empty())
+    if(state.updating_track_selection ||
+       (state.online_included_fields.empty() && !state.checking_snapshot))
         return false;
     state.updating_track_selection=true;
     const auto restored=native_restore_online_master_marks(
@@ -9856,6 +9896,7 @@ bool restore_protected_master_marks(PreviewState& state,int first,int last,
     }
     refresh_master_mark_caption(state);
     SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
+        state.checking_snapshot ? kSourceValidationPending :
         L"Included online fields belong to this source. "
         L"Double-click/Enter to switch with confirmation, or "
         L"Reset online preview. Nothing was discarded.");
@@ -9922,8 +9963,10 @@ bool open_cue_navigation_target(HWND dialog,PreviewState& state,std::size_t sour
 
 INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_INITDIALOG) {
-        auto* state = reinterpret_cast<PreviewState*>(lp);
-        g_pending_state=nullptr; // WM_NCDESTROY now owns and frees this state.
+        auto owner=std::move(g_pending_state);
+        auto* state=owner.get();
+        if(!state || state!=reinterpret_cast<PreviewState*>(lp)) return FALSE;
+        g_workspace_owner=owner;
         g_workspace=dialog;
         state->workspace_generation=++g_workspace_generation;
         state->dialog=dialog;
@@ -10191,11 +10234,15 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         }
     }
 
+    const auto dispatch_lease=g_workspace_owner;
     auto* state = reinterpret_cast<PreviewState*>(
         GetWindowLongPtrW(dialog, GWLP_USERDATA));
-    if (!state) return FALSE;
+    if (!state || dispatch_lease.get()!=state || state->retired) return FALSE;
 
     if (message == WM_NCDESTROY) {
+        // Fence nested dispatch before any teardown call can reenter.
+        state->retired=true;
+        state->stale=true;
         // The SDK owns the CUE worker lifetime; it contains no live HWND/state.
         if(state->cue_target_job) state->cue_target_job->request_stop();
         // A retained callback has already finished; unlike a still-running
@@ -10229,10 +10276,15 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         }
         if (g_workspace == dialog) g_workspace=nullptr;
         SetWindowLongPtrW(dialog,GWLP_USERDATA,0);
-        delete state;
+        if(g_workspace_owner==dispatch_lease) g_workspace_owner.reset();
+        // Outstanding dispatch leases release the retired state on unwind.
         return FALSE;
     }
     if (message == kPrecisionCueBackToStudio) {
+        if(state->checking_snapshot) {
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
+            return TRUE;
+        }
         TabCtrl_SetCurSel(state->tabs,0);
         show_preview_page(dialog,*state,true,true);
         SetFocus(state->metadata_track_list);
@@ -10279,6 +10331,15 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         return FALSE; // Let the real dialog procedure emit WM_SIZE/WM_MOVE.
     }
     if (message == WM_CLOSE) {
+        // The synchronous validator may still own references into entries.
+        // Do not destroy the HWND/state underneath a nested UI Close.
+        // An ordinary Close after the check still follows the existing
+        // asynchronous network cancellation and teardown lifecycle.
+        if(state->checking_snapshot) {
+            SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+                L"Source validation still running; close again after it completes.");
+            return TRUE;
+        }
         if(state->cue_target_job) state->cue_target_job->request_stop();
         close_studio_precision_cue_generator(dialog);
         // Closing the modeless workspace must not freeze foobar while an
@@ -10426,6 +10487,33 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     }
     if (message == WM_NOTIFY) {
         const auto* header = reinterpret_cast<const NMHDR*>(lp);
+        // Keep owner-data display/tooltip callbacks live, but do not allow
+        // nested native activations to borrow an incomplete source check.
+        if(header && state->checking_snapshot) {
+            if(header->idFrom==IDC_BATCH_TABS && header->hwndFrom==state->tabs &&
+               (header->code==TCN_SELCHANGING || header->code==TCN_SELCHANGE)) {
+                if(header->code==TCN_SELCHANGE && state->validation_tab>=0)
+                    TabCtrl_SetCurSel(state->tabs,state->validation_tab);
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
+                // Any nested message from updating the hint may reset the
+                // dialog result. Publish the veto immediately before return.
+                if(header->code==TCN_SELCHANGING)
+                    SetWindowLongPtrW(dialog,DWLP_MSGRESULT,TRUE);
+                return TRUE;
+            }
+            const bool source_grid=header->hwndFrom==state->metadata_track_list ||
+                header->hwndFrom==state->metadata_list ||
+                header->hwndFrom==state->history_list ||
+                header->hwndFrom==state->list ||
+                header->hwndFrom==state->musicbrainz_details;
+            if(source_grid && (header->code==NM_DBLCLK ||
+               header->code==LVN_COLUMNCLICK ||
+               (header->code==LVN_KEYDOWN &&
+                reinterpret_cast<const NMLVKEYDOWN*>(lp)->wVKey==VK_RETURN))) {
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
+                return TRUE;
+            }
+        }
         if (header && header->idFrom == IDC_BATCH_TABS &&
             header->code == TCN_SELCHANGE) {
             dismiss_workspace_tooltips(*state);
@@ -10433,6 +10521,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             const int selected_tab = TabCtrl_GetCurSel(state->tabs);
             if(selected_tab==4) {
                 revalidate_workspace(*state,true);
+                if(state->retired) return TRUE;
                 if(show_precision_page(*state)) return TRUE;
                 TabCtrl_SetCurSel(state->tabs,0);
                 show_preview_page(dialog,*state,true,true);
@@ -10674,9 +10763,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             const auto* changing=reinterpret_cast<const NMLISTVIEW*>(lp);
             if(changing && native_online_source_selection_veto(
                 *changing,state->track_view_order,state->selected_track_index,
-                !state->online_included_fields.empty(),
+                !state->online_included_fields.empty() || state->checking_snapshot,
                 state->updating_track_selection)) {
                 SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+                    state->checking_snapshot ? kSourceValidationPending :
                     L"Included online fields belong to this source. "
                     L"Double-click/Enter to switch with confirmation, or "
                     L"Reset online preview. Nothing was discarded.");
@@ -10716,6 +10806,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                     refresh_master_mark_caption(*state);
                     return TRUE;
                 }
+            }
+            if(state->checking_snapshot) {
+                refresh_master_mark_caption(*state);
+                return TRUE;
             }
             const auto track = native_selected_track_change(
                     *changed, state->track_view_order, state->updating_track_selection);
@@ -10782,6 +10876,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                     // Do not re-read every background row; any subsequent
                     // search, edit or file-plan action still checks the batch.
                     revalidate_workspace(*state);
+                    if(state->retired) return TRUE;
                 }
             } else if (native_master_track_deselected(
                            *changed,state->updating_track_selection)) {
@@ -10901,6 +10996,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                     "CUE reference no longer maps to qualified physical audio. Refresh.");
             verify_snapshot(physical);
             revalidate_workspace(*state,true);
+            if(state->retired) return TRUE;
             if(state->stale)
                 throw std::runtime_error(
                     "CUE linked source changed; refresh the read-only workspace.");
@@ -10978,6 +11074,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                         // All selected sources, including hidden rows,
                         // still require independent host/rules freshness.
                         revalidate_workspace(*state,true);
+                        if(state->retired) return TRUE;
                         if(state->stale) return TRUE;
                         for(const auto& source:state->entries)
                             verify_online_source_snapshot(*state,source);
@@ -11793,7 +11890,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     // The existing per-command scope remains the sole validation policy.
     if(state->checking_snapshot &&
        (check_scope!=NativeWorkspaceCheckScope::None || cue_inspection_navigation ||
-        (id==IDC_METADATA_GENERATE_CUE && HIWORD(wp)==BN_CLICKED))) {
+        ((id==IDC_METADATA_GENERATE_CUE || id==IDC_BATCH_REFRESH) &&
+         HIWORD(wp)==BN_CLICKED))) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
         return TRUE;
     }
@@ -12052,6 +12150,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             // The current selected candidate/field identities are checked
             // before constructing anything; no provider request or SDK writer.
             revalidate_workspace(*state);
+            if(state->retired) return TRUE;
             const auto selected_group=native_online_selected_candidate_index(
                 state->metadata_list,state->candidate_view_order,
                 state->candidate_rows.size());
@@ -12236,6 +12335,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             // selected source. Batch approval and Apply check every source.
             revalidate_workspace(*state,
                 check_scope==NativeWorkspaceCheckScope::FullBatch);
+            if(state->retired) return TRUE;
             if (state->stale) return TRUE;
         }
         if(id==IDC_METADATA_DISCOGS_NEXT_PAGE && HIWORD(wp)==BN_CLICKED) {
@@ -13130,6 +13230,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             verify_snapshot(cue);
             verify_rules_snapshot(state->captured_rules);
             revalidate_workspace(*state,true);
+            if(state->retired) return TRUE;
             if(!related_current()) return TRUE;
             if(!open_cue_navigation_target(dialog,*state,cue_index)) return TRUE;
             state->cue_return.reset();
@@ -13461,6 +13562,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             verify_snapshot(carrier);
             verify_rules_snapshot(state->captured_rules);
             revalidate_workspace(*state,true);
+            if(state->retired) return TRUE;
             if(!next_current()) return TRUE;
             if(!open_cue_navigation_target(dialog,*state,next)) return TRUE;
             state->next_cue_cursor=next;
@@ -13495,6 +13597,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             verify_snapshot(carrier);
             verify_rules_snapshot(state->captured_rules);
             revalidate_workspace(*state,true);
+            if(state->retired) return TRUE;
             if(!back_current()) return TRUE;
             // Reinspect the exact saved carrier, not a remembered row number.
             if(!open_cue_navigation_target(dialog,*state,saved.source_index)) return TRUE;
@@ -13510,6 +13613,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         }
     } catch (const std::exception& error) {
         // A modal command may have retired the workspace during dispatch.
+        if(state->retired) return TRUE;
         if(IsWindow(dialog) && g_workspace==dialog &&
            GetWindowLongPtrW(dialog,GWLP_USERDATA)==reinterpret_cast<LONG_PTR>(state))
             hide_plan_review(*state);
@@ -13576,8 +13680,11 @@ void show_batch_preview_dialog(
             throw std::runtime_error("Too many tracks for the batch preview table.");
 
         if (g_workspace && IsWindow(g_workspace)) {
+            const auto owner=g_workspace_owner;
+            const HWND existing_dialog=g_workspace;
             auto* existing = reinterpret_cast<PreviewState*>(
-                GetWindowLongPtrW(g_workspace,GWLP_USERDATA));
+                GetWindowLongPtrW(existing_dialog,GWLP_USERDATA));
+            if(!existing || owner.get()!=existing || existing->retired || existing->checking_snapshot) return;
             const bool same = existing && same_workspace_selection(*existing,handles);
             // Only a deliberate preset request may warn about a different
             // route. Normalize/Prepare reopening uses saved defaults but must
@@ -13589,9 +13696,12 @@ void show_batch_preview_dialog(
                  existing->current_choice.titleformat_expression !=
                      initial_choice.titleformat_expression);
             if (existing) existing->online_close_requested=false;
-            if (IsIconic(g_workspace)) ShowWindow(g_workspace,SW_RESTORE);
-            ShowWindow(g_workspace,SW_SHOW);
-            SetForegroundWindow(g_workspace);
+            if (IsIconic(existing_dialog)) ShowWindow(existing_dialog,SW_RESTORE);
+            if(existing->retired) return;
+            ShowWindow(existing_dialog,SW_SHOW);
+            if(existing->retired) return;
+            SetForegroundWindow(existing_dialog);
+            if(existing->retired) return;
             if (existing && !same) {
                 // A new physical selection, even at the same count, cannot
                 // inherit the previous review/file plan/CUE dispatch approval.
@@ -13602,6 +13712,7 @@ void show_batch_preview_dialog(
                     L"Close this workspace and reopen for the new selection. No writes.");
             } else if (existing) {
                 revalidate_workspace(*existing);
+                if(existing->retired) return;
                 if (different_route && !existing->stale)
                     SetDlgItemTextW(g_workspace,IDC_BATCH_HINT,
                         L"Another route preset was requested. Existing route "
@@ -13611,7 +13722,8 @@ void show_batch_preview_dialog(
             return;
         }
 
-        auto state=std::make_unique<PreviewState>();
+        const auto create_workspace=[&]() -> HWND {
+        auto state=std::make_shared<PreviewState>();
         state->current_choice = initial_choice;
         state->entries = capture_preview(
             handles, initial_choice, state->analyses, state->captured_rules);
@@ -13635,21 +13747,43 @@ void show_batch_preview_dialog(
 
         // A standalone top-level HWND has its own taskbar/Alt-Tab entry and
         // does not stay forcibly above the foobar window as an owned popup.
-        g_pending_state=state.release();
+        g_pending_state=std::move(state);
         HWND created=CreateDialogParamW(
             core_api::get_my_instance(),MAKEINTRESOURCEW(IDD_BATCH_PREVIEW),
-            nullptr,batch_dialog_proc,reinterpret_cast<LPARAM>(g_pending_state));
-        if (!created) {
-            if (g_pending_state) {
-                delete g_pending_state;
-                g_pending_state=nullptr;
-            }
+            nullptr,batch_dialog_proc,reinterpret_cast<LPARAM>(g_pending_state.get()));
+        if (!created || !IsWindow(created) || g_workspace!=created) {
+            g_pending_state.reset();
             throw std::runtime_error("Unable to create the modeless workspace.");
         }
         ShowWindow(created,IsZoomed(created)?SW_SHOWMAXIMIZED:SW_SHOW);
-        UpdateWindow(created);
-#ifdef MMS_DIALOG_DISPATCH_QA
+        if(g_workspace==created && IsWindow(created)) UpdateWindow(created);
+        if(g_workspace!=created || !IsWindow(created))
+            throw std::runtime_error("Modeless workspace retired during activation.");
+        return created;
+        };
+#ifndef MMS_DIALOG_DISPATCH_QA
+        (void)create_workspace();
+#else
+        HWND created=create_workspace();
         try {
+            // Actual activation -> original source verification -> forced
+            // native teardown. The state must die only after dispatch unwinds.
+            const auto retired_generation=g_workspace_generation;
+            const std::weak_ptr<PreviewState> retired_owner=g_workspace_owner;
+            g_qa_destroy_during_source_check=true;
+            SendMessageW(created,WM_ACTIVATE,WA_ACTIVE,0);
+            const bool teardown_ok=!g_qa_destroy_during_source_check &&
+                !IsWindow(created) && !g_workspace && !g_workspace_owner &&
+                retired_owner.expired();
+            g_qa_destroy_during_source_check=false;
+            if(!g_workspace) created=create_workspace();
+            if(!teardown_ok || !g_workspace_owner ||
+               g_workspace_generation<=retired_generation ||
+               g_workspace_owner->retired || g_workspace_owner->stale)
+                throw std::runtime_error("Original nested source-check teardown/reopen failed");
+            SendMessageW(created,WM_ACTIVATE,WA_ACTIVE,0);
+            if(!g_workspace_owner || g_workspace_owner->retired || g_workspace_owner->stale)
+                throw std::runtime_error("Replacement workspace source verification failed");
             run_studio_original_dialog_qa(created);
             run_precision_original_dialog_qa(created,[](HWND window) {
                 auto* current=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(window,GWLP_USERDATA));

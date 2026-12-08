@@ -443,6 +443,31 @@ assert reentrant_scope.index("if(state->checking_snapshot &&") < reentrant_scope
 assert reentrant_scope.index("SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);") < reentrant_scope.index("revalidate_workspace(*state,")
 assert batch_table_dialog.count("if(state.checking_snapshot) return {false,kSourceValidationPending};")==2
 assert "!state.checking_snapshot &&\n        native_route_preview_snapshot_ready" in batch_table_dialog
+# Refuse nested UI activation before the original navigation handlers;
+# ordinary owner-data paint remains independent of the source check.
+notify_guard = batch_table_dialog.split("if (message == WM_NOTIFY) {",1)[1]
+for token in ("TCN_SELCHANGING", "state->validation_tab", "header->code==NM_DBLCLK",
+              "header->code==LVN_COLUMNCLICK", "kSourceValidationPending"):
+    assert token in notify_guard.split("header->code == TCN_SELCHANGE",1)[0], token
+tab_veto = notify_guard.split("header->code == TCN_SELCHANGE",1)[0]
+assert tab_veto.index("SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);") < tab_veto.index("SetWindowLongPtrW(dialog,DWLP_MSGRESULT,TRUE);")
+assert "SetWindowLongPtrW(dialog,DWLP_MSGRESULT,TRUE);\n                return TRUE;" in tab_veto
+close_guard = batch_table_dialog.split("if (message == WM_CLOSE) {",1)[1]
+assert close_guard.index("if(state->checking_snapshot)") < close_guard.index("close_studio_precision_cue_generator(dialog)")
+assert "i, selected_source, source_count," in batch_table_dialog
+# Native retirement releases the HWND's owner but not a nested dispatch lease.
+assert "const auto owner=g_workspace_owner;" in batch_table_dialog
+assert "const auto dispatch_lease=g_workspace_owner;" in batch_table_dialog
+assert "if (!state || dispatch_lease.get()!=state || state->retired) return FALSE;" in batch_table_dialog
+retirement = batch_table_dialog.split("if (message == WM_NCDESTROY) {",1)[1].split("if (message == kPrecisionCueBackToStudio)",1)[0]
+assert retirement.index("state->retired=true;") < retirement.index("request_stop()")
+assert "if(g_workspace_owner==dispatch_lease) g_workspace_owner.reset();" in retirement and "delete state;" not in retirement
+assert "#ifndef MMS_DIALOG_DISPATCH_QA\n        (void)create_workspace();\n#else\n        HWND created=create_workspace();" in batch_table_dialog
+assert "if(state.retired) return;\n    if (!fresh) mark_stale_workspace(state);" in batch_table_dialog
+assert "if(state.retired || state.checking_snapshot) return;" in batch_table_dialog
+assert "retired_owner.expired()" in batch_table_dialog
+assert batch_table_dialog.count("if(state.retired) return;") >= 12
+assert batch_table_dialog.count("if(state->retired) return TRUE;") >= 9
 # Completion messages are coalesced during source verification; the
 # original context checks and SDK worker ownership remain authoritative.
 completion_guard = batch_table_dialog.split("if (message == kReadOnlyNetworkDoneMessage)",1)[1]
