@@ -640,12 +640,15 @@ int main() {
     const auto separate_case=[&](djmeta::MetadataDocument doc,bool allowed) {
         const auto original=doc;
         const auto rows=review_discogs_physical_edition(doc,exact,242000);
+        const std::vector<PhysicalBatchTrack> sources{
+            {7,doc,242000,true},{3,album_case_second,242000,true}};
+        const auto batch=review_discogs_physical_batch(sources,exact);
         require((field(rows,"Album / ALBUM")->state!=FieldReviewState::Blocked)==allowed &&
             independently_verified_discogs_track(doc,exact,242000).has_value()==allowed &&
             (!physical_discogs_stageable_evidence(exact,doc,242000,verified).empty())==allowed &&
-            review_discogs_physical_batch({{7,doc,242000,true},
-                {3,album_case_second,242000,true}},exact).complete==allowed &&
-            doc==original,"separate totals gate review, staging and original batch IDs");
+            batch.complete==allowed && doc==original &&
+            sources.front().originals==original,
+            "separate totals gate review, staging and original batch IDs");
     };
     for(const auto* name:{"TOTALTRACKS","TRACKTOTAL","totaltracks"}) {
         auto doc=physical;
