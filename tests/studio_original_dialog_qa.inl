@@ -76,6 +76,31 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 state->entries.size()==sources && state->entries[0].handle==first &&
                 state->entries[0].input_fingerprint==fingerprint);
     }
+    // The real parent History observer must not record a successful CUE
+    // preview after its own reentrant review retires the captured context.
+    for(const int mutation:{0,1,2,3}) {
+        const auto generation=g_workspace_generation;
+        const bool stale=state->stale,refreshing=state->refreshing;
+        struct RestoreHistoryOwner {
+            PreviewState* state; std::uint64_t generation; bool stale,refreshing;
+            ~RestoreHistoryOwner() {
+                g_workspace_generation=generation;
+                state->stale=stale; state->refreshing=refreshing;
+            }
+        } restore{state,generation,stale,refreshing};
+        const auto events=state->preview_history.events().size();
+        unsigned checks=0;
+        const auto recorder=make_precision_history_recorder(dialog,{0},[&] {
+            ++checks;
+            if(mutation==0) ++g_workspace_generation;
+            if(mutation==1) state->refreshing=true;
+            if(mutation==2) state->stale=true;
+            return std::wstring{};
+        });
+        if(mutation==3) ++g_workspace_generation; // already retired before dispatch
+        require(recorder(1,1)==0 && checks==(mutation==3?0u:1u) &&
+            state->preview_history.events().size()==events);
+    }
     const auto seed=[&] {
         state->online_raw_route_valid=true;
         state->online_raw_route_before="synthetic-before";
