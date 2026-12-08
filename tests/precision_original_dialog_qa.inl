@@ -73,6 +73,21 @@ LRESULT CALLBACK precision_navigation_qa_reentry(HWND window,UINT message,
     return result;
 }
 
+struct PrecisionClipboardQaReentry { HWND dialog=nullptr; bool revoke=false; unsigned calls=0; };
+LRESULT CALLBACK precision_clipboard_qa_reentry(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& probe=*reinterpret_cast<PrecisionClipboardQaReentry*>(data);
+    if(message==WM_DESTROYCLIPBOARD && ++probe.calls==1) {
+        if(probe.revoke) {
+            CheckDlgButton(probe.dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_UNCHECKED);
+            SendMessageW(probe.dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_EDITION_CONFIRMED,BN_CLICKED),0);
+        } else {
+            SendMessageW(probe.dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
+        }
+    }
+    return DefSubclassProc(window,message,wp,lp);
+}
+
 // Observe real commands and forward every message to the production HWND.
 struct PrecisionKeyboardQaCommands { unsigned searches=0, lookups=0, cancels=0; };
 LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
@@ -674,6 +689,27 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             // plan and assigned physical source; no external CUE is created.
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
             require(precision_qa_clipboard_text(dialog)==from_utf8(history_cues[0]));
+            // Real previous-owner notification during EmptyClipboard:
+            // a duplicate Copy is ignored; revoked consent publishes no CUE.
+            for(const bool revoke:{false,true}) {
+                native_copy_audit_text_to_clipboard(studio,L"Synthetic previous clipboard owner");
+                require(GetClipboardOwner()==studio);
+                PrecisionClipboardQaReentry probe{dialog,revoke,0};
+                require(SetWindowSubclass(studio,precision_clipboard_qa_reentry,80,
+                    reinterpret_cast<DWORD_PTR>(&probe))!=FALSE);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
+                RemoveWindowSubclass(studio,precision_clipboard_qa_reentry,80);
+                require(probe.calls==1 && !state->copying_cue &&
+                    state->reviewed_preview_ready && state->reviewed_cues==history_cues);
+                if(revoke) {
+                    require(!IsClipboardFormatAvailable(CF_UNICODETEXT) &&
+                        !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                    CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+                    update_reviewed_actions(*state);
+                    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
+                }
+                require(precision_qa_clipboard_text(dialog)==from_utf8(history_cues[0]));
+            }
             {
                 // Audit the actual dialog's detached reviewed plan. A corrupt
                 // sub-frame origin is invalid, even if INDEX remains 00:00:00.

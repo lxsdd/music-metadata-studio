@@ -167,6 +167,7 @@ struct Workspace {
     bool retired=false; // Terminal HWND lifetime, even while a dispatch lease survives.
     bool completing_lookup=false;
     bool rendering_candidate=false;
+    bool copying_cue=false; // One explicit clipboard action until its native callbacks unwind.
     std::size_t review_revision=0; // Every review invalidation retires an in-flight render.
     std::size_t action_revision=0; // Native disc selection and consent changes.
     HWND tooltips = nullptr;
@@ -1626,6 +1627,10 @@ void assign_selected_disc(Workspace& state) {
 }
 
 void copy_reviewed_disc_cue(Workspace& state) {
+    const auto copy_lease=g_precision_owner;
+    if(copy_lease.get()!=&state || state.retired || state.copying_cue) return;
+    state.copying_cue=true;
+    struct CopyScope { Workspace& state; ~CopyScope() {state.copying_cue=false;} } scope{state};
     const HWND dialog=state.dialog;
     const auto owner=reinterpret_cast<LONG_PTR>(&state);
     const auto revision=state.review_revision;
@@ -1646,26 +1651,45 @@ void copy_reviewed_disc_cue(Workspace& state) {
     const auto selection=decision.selected_disc;
     if (selection >= state.reviewed_cues.size())
         throw std::invalid_argument("Choose a reviewed disc to copy");
-    const auto& cue = state.reviewed_cues[selection];
+    const auto cue = state.reviewed_cues[selection];
+    const auto current=[&] {
+        return precision_workspace_is_current(dialog,&state) &&
+            state.review_revision==revision && state.action_revision==action &&
+            state.reviewed_preview_ready && selection<state.reviewed_cues.size() &&
+            state.reviewed_cues[selection]==cue;
+    };
     const auto wide = from_utf8(cue);
     if (wide.empty() || wide.size() > (std::numeric_limits<std::size_t>::max() / sizeof(wchar_t)) - 1)
         throw std::runtime_error("CUE clipboard text is invalid");
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (wide.size() + 1) * sizeof(wchar_t));
-    if (!memory) throw std::runtime_error("Clipboard allocation failed");
-    auto* buffer = static_cast<wchar_t*>(GlobalLock(memory));
-    if (!buffer) { GlobalFree(memory); throw std::runtime_error("Clipboard lock failed"); }
-    std::copy(wide.begin(), wide.end(), buffer);
-    buffer[wide.size()] = L'\0';
-    GlobalUnlock(memory);
-    if (!OpenClipboard(state.dialog)) {
-        GlobalFree(memory);
+    struct ClipboardScope {
+        HGLOBAL memory=nullptr;
+        bool opened=false;
+        ~ClipboardScope() { if(opened) CloseClipboard(); if(memory) GlobalFree(memory); }
+    } clipboard;
+    clipboard.memory=GlobalAlloc(GMEM_MOVEABLE, (wide.size() + 1) * sizeof(wchar_t));
+    if (!clipboard.memory) throw std::runtime_error("Clipboard allocation failed");
+    auto* buffer=static_cast<wchar_t*>(GlobalLock(clipboard.memory));
+    if (!buffer) throw std::runtime_error("Clipboard lock failed");
+    std::copy(wide.begin(),wide.end(),buffer);
+    buffer[wide.size()]=L'\0';
+    GlobalUnlock(clipboard.memory);
+    if(!current()) return;
+    if(!OpenClipboard(dialog))
         throw std::runtime_error("Clipboard is busy; nothing was copied");
-    }
-    const bool copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory);
+    clipboard.opened=true;
+    if(!current()) return;
+    // EmptyClipboard synchronously notifies its previous owner. A nested
+    // consent/selection change must not publish the obsolete CUE bytes.
+    if(!EmptyClipboard()) throw std::runtime_error("Could not empty clipboard");
+    if(!current()) return;
+    if(!SetClipboardData(CF_UNICODETEXT,clipboard.memory))
+        throw std::runtime_error("Could not copy CUE text");
+    clipboard.memory=nullptr; // Windows now owns the allocation.
     CloseClipboard();
-    if (!copied) { GlobalFree(memory); throw std::runtime_error("Could not copy CUE text"); }
-    const auto status = L"Reviewed CUE copied (Unicode). Save manually as UTF-8 .cue; no files changed.";
-    SetDlgItemTextW(state.dialog, IDC_PRECISION_SOURCE_HINT, status);
+    clipboard.opened=false;
+    if(!current()) return;
+    const auto status=L"Reviewed CUE copied (Unicode). Save manually as UTF-8 .cue; no files changed.";
+    SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,status);
 }
 
 // Only this explicit user action can authorize one new external .cue.
