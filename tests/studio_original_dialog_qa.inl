@@ -2909,6 +2909,15 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         !state->beatport_public_request && state->online_included_fields.empty());
                     PreviewState fixture;
                     fixture.entries=cue_model.entries;
+                    // Discarding an Include must reconstruct the SAME
+                    // local raw route in this stable FILE relationship.
+                    auto& navigation_audio=fixture.entries[0];
+                    navigation_audio.route_expression=navigation_audio.input.raw_relative_path;
+                    require(evaluate_titleformat_against_canonical(
+                        navigation_audio.handle->get_location(),
+                        navigation_audio.handle->get_info_ref()->info(),
+                        navigation_audio.staged,navigation_audio.route_expression)==
+                        navigation_audio.input.raw_relative_path);
                     fixture.entries[1].input_fingerprint=djmeta::fingerprint(
                         metadata_from_file_info(cue_fixture_handle->get_info_ref()->info()));
                     fixture.table=djmeta::describe_batch_preview(current_batch_route_inputs(fixture));
@@ -2932,6 +2941,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         state->metadata_track_list,state->track_view_order);
                     const auto prior_file_selected=selected_native_view_ids(state->list,state->view_order);
                     const auto prior_query=read_control(dialog,IDC_METADATA_MB_QUERY);
+                    const auto prior_name_query=read_control(dialog,IDC_METADATA_NAME_QUERY);
+                    const auto prior_track_filter=SendDlgItemMessageW(dialog,IDC_METADATA_TRACK_FILTER,CB_GETCURSEL,0,0);
+                    const auto prior_focus_filter=SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_GETCURSEL,0,0);
                     const auto swap_fixture=[&] {
                         using std::swap;
                         swap(state->entries,fixture.entries);
@@ -2956,6 +2968,13 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         swap(state->source_labels,fixture.source_labels);
                         swap(state->cached_track_sort_labels,fixture.cached_track_sort_labels);
                         swap(state->cached_track_names,fixture.cached_track_names);
+                        swap(state->cached_name_order_ascending,fixture.cached_name_order_ascending);
+                        swap(state->cached_name_order_descending,fixture.cached_name_order_descending);
+                        swap(state->track_name_query,fixture.track_name_query);
+                        swap(state->track_discovery,fixture.track_discovery);
+                        swap(state->metadata_focus,fixture.metadata_focus);
+                        swap(state->last_preview_undo,fixture.last_preview_undo);
+                        swap(state->online_physical_edition,fixture.online_physical_edition);
                         swap(state->candidate_rows,fixture.candidate_rows);
                         swap(state->candidate_view_order,fixture.candidate_view_order);
                         swap(state->candidate_source_index,fixture.candidate_source_index);
@@ -3002,6 +3021,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
                             prior_file_selected,state->selected_track_index);
                         state->updating_track_selection=prior_updating;
                         TabCtrl_SetCurSel(state->tabs,prior_tab);
+                        SendDlgItemMessageW(dialog,IDC_METADATA_TRACK_FILTER,CB_SETCURSEL,prior_track_filter,0);
+                        SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_SETCURSEL,prior_focus_filter,0);
+                        SetDlgItemTextW(dialog,IDC_METADATA_NAME_QUERY,prior_name_query.c_str());
                         show_preview_page(dialog,*state,prior_metadata,prior_candidate);
                         SetDlgItemTextW(dialog,IDC_METADATA_MB_QUERY,prior_query.c_str());
                     };
@@ -3027,12 +3049,15 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         const std::vector<djmeta::online::FieldEvidence> navigation_evidence{
                             {"X_ROUTE_ONLINE",{"Synthetic retained choice"},"discogs",
                              "qa-cue-navigation",djmeta::online::EvidenceScope::Edition}};
-                        state->online_field_snapshot=djmeta::online::capture_online_field_review(
-                            copy_original_doc,navigation_evidence,true,true);
-                        state->online_edition_source=0;
-                        state->online_included_fields={0};
-                        state->online_field_preview=djmeta::online::stage_selected_online_fields(
-                            *state->online_field_snapshot,copy_original_doc,state->online_included_fields,{});
+                        const auto stage_navigation_choice=[&] {
+                            state->online_field_snapshot=djmeta::online::capture_online_field_review(
+                                copy_original_doc,navigation_evidence,true,true);
+                            state->online_edition_source=0;
+                            state->online_included_fields={0};
+                            state->online_field_preview=djmeta::online::stage_selected_online_fields(
+                                *state->online_field_snapshot,copy_original_doc,state->online_included_fields,{});
+                        };
+                        stage_navigation_choice();
                         const auto retained_capture=*state->online_field_snapshot;
                         const auto retained_cursor=state->next_cue_cursor;
                         const auto retained_epoch=state->cue_inspections.epoch;
@@ -3067,23 +3092,30 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         },[&] {nav_command(IDC_BATCH_BACK_TO_CUE);});
                         retained();
                         require(!state->cue_return);
-                        state->online_included_fields.clear();
-                        state->online_field_snapshot.reset();
-                        state->online_field_preview.reset();
-                        state->online_edition_source=(std::numeric_limits<std::size_t>::max)();
-                        state->selected_track_index=1;
-                        state->updating_track_selection=true;
-                        restore_native_view_selection(state->metadata_track_list,state->track_view_order,{1},1);
-                        state->updating_track_selection=false;
-                        TabCtrl_SetCurSel(state->tabs,0);
-                        show_preview_page(dialog,*state,true,true);
+                        // Stable Yes must run the ORIGINAL Next CUE command
+                        // through the actual Find navigation and worker start.
+                        modal_review(L"Switch online preview source?",IDYES,[] {},[&] {
+                            nav_command(IDC_BATCH_NEXT_CUE);
+                        });
+                        const auto require_navigation_started=[&] {
+                            require(!state->stale && TabCtrl_GetCurSel(state->tabs)==0 &&
+                                state->show_metadata && state->show_candidate &&
+                                state->selected_track_index==1 &&
+                                selected_native_view_ids(state->metadata_track_list,state->track_view_order)==
+                                    std::vector<std::size_t>{1} &&
+                                state->online_included_fields.empty() &&
+                                !state->online_field_snapshot && !state->online_field_preview &&
+                                g_cue_target_job && state->cue_target_job==g_cue_target_job);
+                        };
+                        require_navigation_started();
+                        require(state->next_cue_cursor==1 &&
+                            state->cue_inspections.epoch==retained_epoch);
                         const auto inspect=[&] {
                             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_INSPECT_CUE,BN_CLICKED),
                                 reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_METADATA_INSPECT_CUE)));
                         };
-                        // Real launched worker, explicit Cancel before
+                        // Real Next-launched worker, explicit Cancel before
                         // publication; no receipt or candidate may change.
-                        inspect();
                         require(g_cue_target_job && state->cue_target_job==g_cue_target_job &&
                             read_control(dialog,IDC_METADATA_INSPECT_CUE)==L"Cancel CUE");
                         inspect();
@@ -3114,6 +3146,68 @@ void run_studio_original_dialog_qa(HWND dialog) {
                             return row.candidate.source_id=="cue-file:1" &&
                                 row.state==djmeta::online::FieldReviewState::Blocked;
                         }));
+                        // Original Related CUE uses a fresh actual FILE
+                        // receipt and the selected audio identity, not a row
+                        // ordinal. Exercise decline, expired relationship and
+                        // stable Yes on the same inspected physical graph.
+                        const auto enter_file_navigation=[&] {
+                            state->selected_track_index=0;
+                            state->updating_track_selection=true;
+                            restore_native_view_selection(state->metadata_track_list,state->track_view_order,{0},0);
+                            state->updating_track_selection=false;
+                            state->location_queue=djmeta::BatchLocationQueue::All;
+                            TabCtrl_SetCurSel(state->tabs,2);
+                            show_preview_page(dialog,*state,false,false);
+                            refresh_file_location_projection(*state,current_batch_route_inputs(*state));
+                            require(native_focus_verified_physical_source(state->list,state->view_order,
+                                0,state->entries.size()).has_value());
+                            stage_navigation_choice();
+                        };
+                        enter_file_navigation();
+                        const auto related=related_cues_for_selected_file(*state);
+                        require(related.size()==1 && related.front().carrier_source_row==1 &&
+                            related.front().referenced_files==1);
+                        const auto related_receipt=state->cue_inspections.receipts.at(1);
+                        const auto related_before=state->cue_inspections.export_tsv({1});
+                        const auto require_related_retained=[&] {
+                            require(!state->stale && !g_cue_target_job &&
+                                TabCtrl_GetCurSel(state->tabs)==2 && state->selected_track_index==0 &&
+                                selected_file_navigation_source(*state)==0 &&
+                                state->online_included_fields==std::vector<std::size_t>{0} &&
+                                state->online_field_snapshot &&
+                                djmeta::online::same_online_field_review_snapshot(
+                                    retained_capture,*state->online_field_snapshot));
+                        };
+                        modal_review(L"Switch online preview source?",IDNO,[] {},[&] {
+                            nav_command(41301);
+                        });
+                        require_related_retained();
+                        require(state->cue_inspections.export_tsv({1})==related_before);
+                        modal_review(L"Switch online preview source?",IDYES,[&] {
+                            state->cue_inspections.receipts.erase(1);
+                        },[&] {nav_command(41301);});
+                        require_related_retained();
+                        require(!state->cue_inspections.receipts.count(1));
+                        state->cue_inspections.receipts.emplace(1,related_receipt);
+                        modal_review(L"Switch online preview source?",IDYES,[] {},[&] {
+                            nav_command(41301);
+                        });
+                        require_navigation_started();
+                        require(drain_cue() && state->cue_inspection_mode &&
+                            state->candidate_source_index==1 &&
+                            state->cue_inspections.stage(1)==djmeta::CueQueueStage::RawOnly);
+                        // Stable Back to CUE must also bind the saved carrier
+                        // identity and launch real inspection after consent.
+                        enter_file_navigation();
+                        state->cue_return=PreviewState::CueReturnIdentity{1,
+                            state->entries[1].observed_physical_key,state->entries[1].observed_source_guard};
+                        modal_review(L"Switch online preview source?",IDYES,[] {},[&] {
+                            nav_command(IDC_BATCH_BACK_TO_CUE);
+                        });
+                        require_navigation_started();
+                        require(drain_cue() && state->cue_inspection_mode &&
+                            state->candidate_source_index==1 &&
+                            state->cue_inspections.stage(1)==djmeta::CueQueueStage::RawOnly);
                         state->location_queue=djmeta::BatchLocationQueue::CueRawOnly;
                         refresh_published_cue_location_projection(*state);
                         require(state->view_order==std::vector<std::size_t>{1} &&
