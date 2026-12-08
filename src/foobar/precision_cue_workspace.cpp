@@ -168,6 +168,7 @@ struct Workspace {
     bool completing_lookup=false;
     bool rendering_candidate=false;
     std::size_t review_revision=0; // Every review invalidation retires an in-flight render.
+    std::size_t action_revision=0; // Native disc selection and consent changes.
     HWND tooltips = nullptr;
     NativeQueryKeyboardState query_keyboard;
     NativeQueryKeyboardState album_keyboard;
@@ -606,12 +607,20 @@ struct CueReviewDecision {
     bool batch_ready = false;
     std::wstring reason = L"BLOCKED: CUE review is not current.";
     bool all_postimages_current = false; // Read-only, independent of publication permission.
+    std::size_t selected_disc = (std::numeric_limits<std::size_t>::max)();
 };
 
 CueReviewDecision current_cue_review_decision(Workspace& state) {
     const auto decision_lease=g_precision_owner;
     if(decision_lease.get()!=&state || state.retired)
         return {false,false,false,L"BLOCKED: Precision CUE workspace changed."};
+    const auto revision=state.review_revision;
+    const auto action=state.action_revision;
+    const auto current=[&] {
+        return precision_workspace_is_current(state.dialog,&state) &&
+            state.review_revision==revision && state.action_revision==action;
+    };
+    const CueReviewDecision changed{false,false,false,L"BLOCKED: CUE review or selection changed; review again."};
     // Studio blockers take precedence even before a CUE has been reviewed.
     // Paint and dispatch must explain the same current parent decision.
     try {
@@ -624,13 +633,16 @@ CueReviewDecision current_cue_review_decision(Workspace& state) {
         if(!IsWindow(dialog) || g_precision_workspace!=dialog ||
            GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner)
             return {false,false,false,L"BLOCKED: Precision CUE workspace changed."};
+        if (!current()) return changed;
         if (!blocker.empty()) return {false, false, false, blocker};
         if (!state.reviewed_preview_ready)
             return {false, false, false, state.retired_review_reason.empty()
                 ?L"BLOCKED: CUE preview stale or missing; review again.":state.retired_review_reason};
         if(!precision_release_review_current(state))
             return {false,false,false,state.retired_review_reason};
-        if (IsDlgButtonChecked(state.dialog, IDC_PRECISION_EDITION_CONFIRMED) != BST_CHECKED)
+        const auto confirmed=IsDlgButtonChecked(state.dialog, IDC_PRECISION_EDITION_CONFIRMED);
+        if(!current()) return changed;
+        if (confirmed != BST_CHECKED)
             return {false, false, false, L"BLOCKED: confirm the reviewed edition and disc mapping."};
         for (const auto& file : state.files) {
             if (!djmeta::precision_cue_external_detail::physical_source_unchanged(
@@ -664,6 +676,7 @@ CueReviewDecision current_cue_review_decision(Workspace& state) {
         return {false,false,false,state.retired_review_reason};
     const auto chosen = SendDlgItemMessageW(state.dialog, IDC_PRECISION_DISC_PICKER,
                                             CB_GETCURSEL, 0, 0);
+    if(!current()) return changed;
     const bool selected = chosen != CB_ERR &&
         static_cast<std::size_t>(chosen) < state.reviewed_exports.size() &&
         state.reviewed_exports[static_cast<std::size_t>(chosen)].has_value();
@@ -702,7 +715,8 @@ CueReviewDecision current_cue_review_decision(Workspace& state) {
         : !(single || batch)
             ? L"READY: reviewed CUE may be copied; external publication requires separate owner release."
             : L"READY: reviewed CUE; source and target snapshots are rechecked at dispatch.";
-    return {copy, single, batch, reason, all_cue_postimages_current};
+    return {copy, single, batch, reason, all_cue_postimages_current,
+            selected?static_cast<std::size_t>(chosen):(std::numeric_limits<std::size_t>::max)()};
 }
 
 void update_reviewed_actions(Workspace& state) {
@@ -710,16 +724,25 @@ void update_reviewed_actions(Workspace& state) {
     if(action_lease.get()!=&state || state.retired) return;
     const HWND dialog=state.dialog;
     const auto owner=reinterpret_cast<LONG_PTR>(&state);
+    const auto action=state.action_revision;
     const auto decision = current_cue_review_decision(state);
     if(!IsWindow(dialog) || g_precision_workspace!=dialog ||
-       GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner) return;
-    EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_COPY_CUE),
+       GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner || state.action_revision!=action) return;
+    const auto revision=state.review_revision;
+    const auto current=[&] {
+        return precision_workspace_is_current(dialog,&state) &&
+            state.review_revision==revision && state.action_revision==action;
+    };
+    EnableWindow(GetDlgItem(dialog, IDC_PRECISION_COPY_CUE),
                  decision.copy_ready ? TRUE : FALSE);
-    EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_SAVE_CUE),
+    if(!current()) return;
+    EnableWindow(GetDlgItem(dialog, IDC_PRECISION_SAVE_CUE),
                  decision.single_ready ? TRUE : FALSE);
-    EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_SAVE_ALL_CUES),
+    if(!current()) return;
+    EnableWindow(GetDlgItem(dialog, IDC_PRECISION_SAVE_ALL_CUES),
                  decision.batch_ready ? TRUE : FALSE);
-    SetDlgItemTextW(state.dialog, IDC_PRECISION_SOURCE_HINT, decision.reason.c_str());
+    if(!current()) return;
+    SetDlgItemTextW(dialog, IDC_PRECISION_SOURCE_HINT, decision.reason.c_str());
 }
 
 // Scroll the existing report; do not generate or approve a new CUE. Positions
@@ -764,15 +787,16 @@ void publish_precision_preview_history(Workspace& state,std::size_t discs,std::s
     if(history_lease.get()!=&state || state.retired) return;
     const HWND dialog=state.dialog;
     const auto* owner=&state;
+    const auto revision=state.review_revision;
     try {
         const auto check=state.studio_review_check;
         if(!check) return;
         const auto blocker=check();
-        if(!precision_workspace_is_current(dialog,owner) || !blocker.empty()) return;
+        if(!precision_workspace_is_current(dialog,owner) || state.review_revision!=revision || !blocker.empty()) return;
         const auto notice=state.studio_preview_notice;
         if(!notice) return;
         const auto sequence=notice(discs,tracks);
-        if(precision_workspace_is_current(dialog,owner))
+        if(precision_workspace_is_current(dialog,owner) && state.review_revision==revision)
             state.history_preview_sequence=sequence;
     } catch(...) {
         // History is diagnostic only; unavailable evidence creates no event
@@ -1591,10 +1615,14 @@ void assign_selected_disc(Workspace& state) {
 void copy_reviewed_disc_cue(Workspace& state) {
     const HWND dialog=state.dialog;
     const auto owner=reinterpret_cast<LONG_PTR>(&state);
+    const auto revision=state.review_revision;
+    const auto action=state.action_revision;
     const auto decision = current_cue_review_decision(state);
     if(!IsWindow(dialog) || g_precision_workspace!=dialog ||
        GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner)
         throw std::invalid_argument("Precision CUE workspace changed.");
+    if(state.action_revision!=action) return; // A nested selection/consent command supersedes this copy.
+    if(state.review_revision!=revision) return; // Do not retire a newer review from an old command.
     if (!decision.copy_ready) {
         invalidate_cue_copy(state);
         state.retired_review_reason=decision.reason;
@@ -1602,11 +1630,10 @@ void copy_reviewed_disc_cue(Workspace& state) {
         throw std::invalid_argument(to_utf8(decision.reason));
     }
     if (!state.release) throw std::invalid_argument("Review the release before copying CUE");
-    const auto selection = SendDlgItemMessageW(state.dialog, IDC_PRECISION_DISC_PICKER,
-                                               CB_GETCURSEL, 0, 0);
-    if (selection == CB_ERR || static_cast<std::size_t>(selection) >= state.reviewed_cues.size())
+    const auto selection=decision.selected_disc;
+    if (selection >= state.reviewed_cues.size())
         throw std::invalid_argument("Choose a reviewed disc to copy");
-    const auto& cue = state.reviewed_cues[static_cast<std::size_t>(selection)];
+    const auto& cue = state.reviewed_cues[selection];
     const auto wide = from_utf8(cue);
     if (wide.empty() || wide.size() > (std::numeric_limits<std::size_t>::max() / sizeof(wchar_t)) - 1)
         throw std::runtime_error("CUE clipboard text is invalid");
@@ -2284,6 +2311,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_EDITION_CONFIRMED && HIWORD(wp) == BN_CLICKED) {
+            ++state->action_revision;
             update_reviewed_actions(*state);
             return TRUE;
         }
@@ -2308,6 +2336,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_DISC_PICKER && HIWORD(wp) == CBN_SELCHANGE) {
+            ++state->action_revision;
             const auto disc = SendDlgItemMessageW(dialog, IDC_PRECISION_DISC_PICKER,
                                                    CB_GETCURSEL, 0, 0);
             const auto selected = disc >= 0 &&

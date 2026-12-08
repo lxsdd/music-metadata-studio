@@ -48,6 +48,19 @@ LRESULT CALLBACK precision_render_qa_reentry(HWND window,UINT message,
     return result;
 }
 
+struct PrecisionActionQaReentry { HWND dialog=nullptr; UINT trigger=0; bool fired=false; };
+LRESULT CALLBACK precision_action_qa_reentry(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& probe=*reinterpret_cast<PrecisionActionQaReentry*>(data);
+    const auto result=DefSubclassProc(window,message,wp,lp);
+    if(message==probe.trigger && !probe.fired && (message!=WM_ENABLE || wp)) {
+        probe.fired=true;
+        CheckDlgButton(probe.dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_UNCHECKED);
+        SendMessageW(probe.dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_EDITION_CONFIRMED,BN_CLICKED),0);
+    }
+    return result;
+}
+
 // Observe real commands and forward every message to the production HWND.
 struct PrecisionKeyboardQaCommands { unsigned searches=0, lookups=0, cancels=0; };
 LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
@@ -1106,6 +1119,26 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_CHECKED);
             require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
             require(state->reviewed_cues==original_cues);
+            // A nested native control message can revoke consent while a
+            // decision is being computed or applied. Never re-enable Copy.
+            {
+                const HWND copy_button=GetDlgItem(dialog,IDC_PRECISION_COPY_CUE);
+                for(const UINT trigger:{static_cast<UINT>(CB_GETCURSEL),static_cast<UINT>(WM_ENABLE)}) {
+                    const HWND target=trigger==CB_GETCURSEL?discs:copy_button;
+                    if(trigger==WM_ENABLE) EnableWindow(copy_button,FALSE);
+                    PrecisionActionQaReentry probe{dialog,trigger,false};
+                    require(SetWindowSubclass(target,precision_action_qa_reentry,78,
+                        reinterpret_cast<DWORD_PTR>(&probe))!=FALSE);
+                    update_reviewed_actions(*state);
+                    RemoveWindowSubclass(target,precision_action_qa_reentry,78);
+                    require(probe.fired && !IsWindowEnabled(copy_button) &&
+                        IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                        state->reviewed_preview_ready && state->reviewed_cues==original_cues);
+                    CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+                    update_reviewed_actions(*state);
+                    require(IsWindowEnabled(copy_button));
+                }
+            }
             // A valid selected disc must not imply all other postimages are
             // verified. Audit must stay path-free and not revive publication.
             require(studio_precision_cue_audit_summary(studio)==
@@ -1881,7 +1914,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
     }
     // Measure callback counts and closure lifetime on the actual History
     // publisher used by Preview; no provider request or filesystem fixture.
-    for(const int mode:{0,1,2,3,4,5}) {
+    for(const int mode:{0,1,2,3,4,5,6}) {
         auto model=std::make_unique<Workspace>();
         auto* current=model.get();
         const HWND panel=create_precision_dialog(studio,std::move(model));
@@ -1906,6 +1939,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 DestroyWindow(panel);
                 closure_survived=!observed.expired();
             }
+            if(mode==6) invalidate_cue_copy(*current);
             return std::size_t{17};
         };
         token.reset();
