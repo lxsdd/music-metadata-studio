@@ -864,6 +864,43 @@ int main() {
     check(!native_render_normalization_receipt(0,L"qa",{invalid_receipt_row}),"unknown decision cannot be copied");
     invalid_receipt_row=normalization_receipt_row; invalid_receipt_row.original=std::wstring(16385,L'x');
     check(!native_render_normalization_receipt(0,L"qa",{invalid_receipt_row}),"receipt never truncates an oversized value");
+    // The full configured inventory sorts like the engine, counts disabled
+    // rules separately, preserves field scope, and never masquerades as an
+    // importable ruleset. Synthetic ASCII converter for this rendering test.
+    djmeta::Ruleset inventory_rules;
+    inventory_rules.id="fixture"; inventory_rules.revision="v1"; inventory_rules.schema_version=2;
+    djmeta::Rule last; last.id="z-rule"; last.priority=20; last.fields={"ARTIST","ALBUM ARTIST"};
+    last.match=djmeta::MatchKind::Exact; last.case_sensitive=true; last.match_value="A";
+    last.transform=djmeta::TransformKind::ReplaceWith; last.replacement="B";
+    last.rationale="reason\r\nEnabled: fake"; last.safety=djmeta::SafetyClass::Review;
+    auto first=last; first.id="a-rule"; first.priority=10;
+    auto disabled=last; disabled.id="b-rule"; disabled.priority=10; disabled.enabled=false;
+    inventory_rules.rules={last,disabled,first};
+    const auto ascii_wide=[](const std::string& value) {
+        return std::wstring(value.begin(),value.end());
+    };
+    const auto inventory=djmeta_foobar::native_render_rule_inventory(inventory_rules,ascii_wide);
+    check(inventory && inventory->find(L"Enabled: 2\r\nDisabled: 1")!=std::wstring::npos &&
+        inventory->find(L"ID: a-rule")<inventory->find(L"ID: b-rule") &&
+        inventory->find(L"ID: b-rule")<inventory->find(L"ID: z-rule") &&
+        inventory->find(L"Execution order: 2")!=std::wstring::npos &&
+        inventory->find(L"Execution order: 3")==std::wstring::npos &&
+        inventory->find(L"Field: ALBUM ARTIST")!=std::wstring::npos &&
+        inventory->find(L"Reason: reason[CR][LF]Enabled: fake")!=std::wstring::npos &&
+        inventory->find(L"not an importable ruleset or approval")!=std::wstring::npos,
+        "captured rules inventory is ordered, scoped, escaped and non-authorizing");
+    auto bad_inventory=inventory_rules;
+    bad_inventory.rules[0].safety=static_cast<djmeta::SafetyClass>(99);
+    check(!djmeta_foobar::native_render_rule_inventory(bad_inventory,ascii_wide),
+          "unknown rule safety is refused");
+    bad_inventory=inventory_rules;
+    bad_inventory.rules[0].rationale=std::string(16385,'x');
+    check(!djmeta_foobar::native_render_rule_inventory(bad_inventory,ascii_wide),
+          "rule inventory never truncates an oversized value");
+    bad_inventory=inventory_rules;
+    bad_inventory.rules.resize(513,last);
+    check(!djmeta_foobar::native_render_rule_inventory(bad_inventory,ascii_wide),
+          "oversized rule set is refused in full");
     SessionPreviewHistory cue_history;
     check(cue_history.append(PreviewHistoryKind::PrecisionCuePreview,2,24,0) &&
           cue_history.append(PreviewHistoryKind::PrecisionCuePreview,1,8,0,2),
