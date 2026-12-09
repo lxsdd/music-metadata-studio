@@ -287,6 +287,7 @@ struct PreviewState {
     std::vector<HWND> precision_hidden_controls;
     // Explicit, session-only review surface in the existing File plan tab.
     bool plan_review_visible=false;
+    bool rule_inventory_visible=false;
     HWND plan_review=nullptr;
     std::vector<HWND> plan_review_hidden_controls;
     HWND list = nullptr;
@@ -462,6 +463,8 @@ void require_online_context_current(const PreviewState& state,std::uint64_t vers
 void hide_plan_review(PreviewState& state) {
     if(!state.plan_review_visible) return;
     state.plan_review_visible=false;
+    const bool was_rule_inventory=state.rule_inventory_visible;
+    state.rule_inventory_visible=false;
     auto controls=std::move(state.plan_review_hidden_controls);
     state.plan_review_hidden_controls.clear();
     if(IsWindow(state.plan_review)) {
@@ -470,8 +473,11 @@ void hide_plan_review(PreviewState& state) {
     }
     for(const HWND control:controls)
         if(IsWindow(control)) ShowWindow(control,SW_SHOW);
-    if(IsWindow(state.dialog))
+    if(IsWindow(state.dialog)) {
         SetDlgItemTextW(state.dialog,IDC_BATCH_AUDIT,L"Audit batch");
+        if(was_rule_inventory)
+            ShowWindow(GetDlgItem(state.dialog,IDC_BATCH_AUDIT),SW_HIDE);
+    }
 }
 
 // Edited search context cancels pending results without ever joining on UI.
@@ -10102,7 +10108,7 @@ std::wstring capture_rule_inventory(const PreviewState& state) {
     return *inventory;
 }
 
-void copy_rule_inventory(HWND dialog,PreviewState& state) {
+std::wstring checked_rule_inventory(PreviewState& state) {
     if(!rule_inventory_context_current(state))
         throw std::invalid_argument("Open current Review before inspecting its rules.");
     const NativeWorkflowAuditFence fence(state);
@@ -10117,10 +10123,59 @@ void copy_rule_inventory(HWND dialog,PreviewState& state) {
        !djmeta::rules_snapshot_matches(captured,state.captured_rules.json,
                                       state.captured_rules.source_label))
         throw std::invalid_argument("Ruleset or Review context changed; refresh.");
+    return report;
+}
+
+void copy_rule_inventory(HWND dialog,PreviewState& state) {
+    const NativeWorkflowAuditFence fence(state);
+    const auto report=checked_rule_inventory(state);
+    fence.require_current();
     native_copy_audit_text_to_clipboard(dialog,report);
     if(fence.current() && rule_inventory_context_current(state))
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,
             L"Captured normalization rules copied in execution order. No rule or review decision changed.");
+}
+
+// Reuse the existing modeless, resizable, read-only report pane. The
+// underlying Review grids, selection, decisions and rules stay unchanged.
+void show_rule_inventory(HWND dialog,PreviewState& state) {
+    if(dialog!=state.dialog || !IsWindow(state.plan_review) ||
+       state.plan_review_visible || !rule_inventory_context_current(state))
+        throw std::invalid_argument("Open current Review before viewing its rules.");
+    const NativeWorkflowAuditFence fence(state);
+    const auto report=checked_rule_inventory(state);
+    fence.require_current();
+    std::vector<HWND> hidden;
+    for(HWND child=GetWindow(dialog,GW_CHILD);child;
+        child=GetWindow(child,GW_HWNDNEXT)) {
+        if(child==state.plan_review || child==state.tabs) continue;
+        const int id=GetDlgCtrlID(child);
+        if(id==IDC_BATCH_AUDIT || id==IDC_BATCH_REFRESH ||
+           id==IDC_BATCH_HELP || id==IDCANCEL) continue;
+        if(GetWindowLongPtrW(child,GWL_STYLE)&WS_VISIBLE) hidden.push_back(child);
+    }
+    if(!SetWindowTextW(state.plan_review,report.c_str()) ||
+       GetWindowTextLengthW(state.plan_review)!=static_cast<int>(report.size())) {
+        SetWindowTextW(state.plan_review,L"");
+        throw std::runtime_error("Cannot display complete normalization rule inventory.");
+    }
+    if(!fence.current() || !rule_inventory_context_current(state)) {
+        if(!state.retired) SetWindowTextW(state.plan_review,L"");
+        return;
+    }
+    native_workspace_pop_tooltips(state.help_tooltips,
+        {state.metadata_track_list,state.metadata_list,state.musicbrainz_details,state.list});
+    state.plan_review_hidden_controls=std::move(hidden);
+    state.rule_inventory_visible=true;
+    state.plan_review_visible=true;
+    for(const HWND child:state.plan_review_hidden_controls) ShowWindow(child,SW_HIDE);
+    SetDlgItemTextW(dialog,IDC_BATCH_AUDIT,L"Back to Review");
+    EnableWindow(GetDlgItem(dialog,IDC_BATCH_AUDIT),TRUE);
+    ShowWindow(GetDlgItem(dialog,IDC_BATCH_AUDIT),SW_SHOW);
+    ShowWindow(state.plan_review,SW_SHOW);
+    SendMessageW(state.plan_review,EM_SETSEL,0,0);
+    SendMessageW(state.plan_review,EM_SCROLLCARET,0,0);
+    SetFocus(state.plan_review);
 }
 
 HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=false,
@@ -10157,6 +10212,10 @@ HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=fal
     }
     if(menu && !AppendMenuW(menu,MF_STRING|(inventory_allowed?MF_ENABLED:MF_GRAYED),
                             kNativeRuleInventoryCommand,L"Copy normalization rule inventory (read-only)")) {
+        DestroyMenu(menu); return nullptr;
+    }
+    if(menu && !AppendMenuW(menu,MF_STRING|(inventory_allowed?MF_ENABLED:MF_GRAYED),
+                            kNativeRuleInventoryViewCommand,L"View normalization rules (read-only)")) {
         DestroyMenu(menu); return nullptr;
     }
     return menu;
@@ -11813,7 +11872,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                             "For one Manual scalar correction, Create rule from my correction copies a disabled REVIEW draft with per-source original/active/draft values and exclusion reasons; never installs rules. "
                             "Copy correction rule JSON transfers one disabled rule in the shared schema; never installs it or replaces active rules. "
                             "Copy impact of clipboard rule draft reads one disabled JSON rule and replaces the clipboard with fresh batch impact; no local Manual decision or installation. "
-                            "Copy normalization rule inventory lists the captured rules, enabled state, priority, scope and safety without changing them. "
+                            "View normalization rules displays the captured rules in Studio; Copy normalization rule inventory copies the same read-only evidence. "
                             "Ctrl+A selects visible proposals for this track, excluding group headers and collapsed values. "
                             "Ctrl+C or right-click copies "
                             "normalization review evidence. Copy never accepts or writes metadata.");
@@ -11997,7 +12056,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             if(command==kNativeReviewReceiptCommand || command==kNativeReviewSelectVisibleCommand ||
                command==kNativeReviewPendingFilterCommand || command==kNativeCorrectionRuleDraftCommand ||
                command==kNativeCorrectionRuleJsonCommand || command==kNativeClipboardRuleImpactCommand ||
-               command==kNativeRuleInventoryCommand)
+               command==kNativeRuleInventoryCommand || command==kNativeRuleInventoryViewCommand)
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
             return TRUE;
         }
@@ -12309,6 +12368,18 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
          HIWORD(wp)==BN_CLICKED))) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
         return TRUE;
+    }
+    if(state->rule_inventory_visible) {
+        if(id==IDC_BATCH_AUDIT && HIWORD(wp)==BN_CLICKED) {
+            hide_plan_review(*state);
+            SetFocus(state->metadata_list);
+            return TRUE;
+        }
+        // Never dispatch an action from a hidden Review control. Explicit
+        // navigation and Refresh/Help/Close keep the ordinary lifecycle.
+        if(id!=IDC_BATCH_REFRESH && id!=IDC_BATCH_HELP && id!=IDCANCEL)
+            return TRUE;
+        hide_plan_review(*state);
     }
     if(cue_inspection_navigation && g_cue_target_job) {
         if(state->cue_target_job==g_cue_target_job)
@@ -13460,8 +13531,11 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
             return TRUE;
         }
-        if(id==kNativeRuleInventoryCommand) {
-            try { copy_rule_inventory(dialog,*state); }
+        if(id==kNativeRuleInventoryCommand || id==kNativeRuleInventoryViewCommand) {
+            try {
+                if(id==kNativeRuleInventoryViewCommand) show_rule_inventory(dialog,*state);
+                else copy_rule_inventory(dialog,*state);
+            }
             catch(const std::exception& error) {
                 if(!state->retired) {
                     const auto hint=L"Rule inventory blocked: "+from_utf8(error.what());
