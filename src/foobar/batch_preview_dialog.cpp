@@ -246,6 +246,7 @@ struct PreviewState {
 #endif
     bool checking_snapshot = false;
     bool provider_completion_deferred=false;
+    bool provider_completion_active=false;
     bool cue_completion_posted=false;
     std::optional<DeferredCueTargetCompletion> deferred_cue_completion;
     int validation_tab=-1; // original native tab during a synchronous source check
@@ -437,6 +438,7 @@ bool g_qa_destroy_during_source_check=false;
 bool g_qa_rebuild_during_undo_check=false;
 bool g_qa_rebuild_during_online_field_check=false;
 bool g_qa_destroy_during_online_check=false;
+std::function<void(PreviewState&)> g_qa_provider_completion_hook;
 bool g_qa_destroy_during_cue_completion=false;
 bool g_qa_cue_retirement_observed=false;
 #endif
@@ -446,7 +448,9 @@ std::shared_ptr<std::stop_source> g_cue_target_job;
 
 bool online_context_current(const PreviewState& state,std::uint64_t version) noexcept {
     return !state.retired && !state.stale && !state.refreshing &&
-        state.online_context_version.matches(version);
+        state.online_context_version.matches(version) &&
+        (!state.provider_completion_active ||
+         (!state.discogs_request && !state.musicbrainz_request && !state.beatport_public_request));
 }
 void require_online_context_current(const PreviewState& state,std::uint64_t version) {
     if(!online_context_current(state,version))
@@ -7415,7 +7419,7 @@ void verify_online_source_snapshot(PreviewState& state, const PreviewEntry& entr
 // retry. No polling, second transport, or synchronous result publication.
 void repost_deferred_workspace_completions(PreviewState& state) noexcept {
     if(state.retired || state.checking_snapshot) return;
-    if(state.provider_completion_deferred &&
+    if(!state.provider_completion_active && state.provider_completion_deferred &&
        PostMessageW(state.dialog,kReadOnlyNetworkDoneMessage,0,0))
         state.provider_completion_deferred=false;
     if(state.deferred_cue_completion && !state.cue_completion_posted)
@@ -8059,6 +8063,10 @@ void consume_beatport_public_network(HWND dialog,PreviewState& state) {
     auto ctx=std::move(state.beatport_public_context);
     state.beatport_public_request.reset();
     state.beatport_public_context.reset();
+    const auto completion_version=state.online_context_version.current();
+    const auto completion_current=[&] {
+        return online_context_current(state,completion_version);
+    };
     const bool cancelled=state.online_user_cancel_requested;
     state.online_user_cancel_requested=false;
     if(state.online_close_requested) {
@@ -8067,9 +8075,17 @@ void consume_beatport_public_network(HWND dialog,PreviewState& state) {
     }
     try {
         update_live_provider_controls(state);
-        if(state.retired) return;
+#ifdef MMS_DIALOG_DISPATCH_QA
+        if(g_qa_provider_completion_hook) {
+            auto hook=std::move(g_qa_provider_completion_hook);
+            g_qa_provider_completion_hook={};
+            hook(state);
+        }
+#endif
+        if(!completion_current()) return;
         if(cancelled) {
             update_metadata_table(state);
+            if(!completion_current()) return;
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,
                 L"Lookup cancelled. Existing comparisons and review decisions "
                 L"were preserved; no files changed.");
@@ -8147,10 +8163,11 @@ void consume_beatport_public_network(HWND dialog,PreviewState& state) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,
             state.search_attempt_notice.c_str());
     } catch(const std::exception& error) {
-        if(state.stale || (ctx && !state.online_context_version.matches(ctx->context_version))) return;
+        if(!completion_current() || (ctx && !state.online_context_version.matches(ctx->context_version))) return;
         state.search_attempt_notice=L"Beatport public HTML: "+
             from_utf8(error.what())+L" No metadata or files were changed.";
         update_metadata_table(state);
+        if(!completion_current()) return;
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,
             state.search_attempt_notice.c_str());
     }
@@ -8769,6 +8786,7 @@ void publish_discogs_release(HWND dialog, PreviewState& state,
     state.musicbrainz_detail_groups=std::move(grouped.detail);
     state.musicbrainz_release_loaded=true;
     update_live_provider_controls(state); // no paging after exact edition
+    if(!online_context_current(state,request.context_version)) return;
     state.search_attempt_notice=L"Exact Discogs edition "+
         std::to_wstring(request.release_id)+
         L" loaded. Unverified track fields remain blocked. Read-only.";
@@ -8840,6 +8858,7 @@ void publish_discogs_master_year(
     const auto candidate=parse_master_year(json,ctx.master_id);
     if(!candidate) {
         update_metadata_table(state);
+        if(!online_context_current(state,ctx.context_version)) return;
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,
             L"Discogs master year unavailable. Existing tags unchanged; "
             L"the edition's separate date remains selectable.");
@@ -8895,6 +8914,7 @@ void publish_discogs_master_year(
     state.musicbrainz_detail_groups.push_back(
         std::move(grouped.detail.front()));
     update_metadata_table(state);
+    if(!online_context_current(state,ctx.context_version)) return;
     SetDlgItemTextW(dialog,IDC_BATCH_HINT,
         L"Master year and exact edition date are separate. "
         L"Select a destination tag for each (preview only, no writes).");
@@ -8907,6 +8927,10 @@ void consume_discogs_network(HWND dialog, PreviewState& state) {
     auto context=std::move(state.discogs_context);
     state.discogs_request.reset();
     state.discogs_context.reset();
+    const auto completion_version=state.online_context_version.current();
+    const auto completion_current=[&] {
+        return online_context_current(state,completion_version);
+    };
     const bool cancelled=state.online_user_cancel_requested;
     state.online_user_cancel_requested=false;
     if(state.online_close_requested) {
@@ -8917,10 +8941,17 @@ void consume_discogs_network(HWND dialog, PreviewState& state) {
                  native_workspace_action_ready(state.stale,true)?TRUE:FALSE);
     try {
         update_live_provider_controls(state);
-        if(state.retired) return;
+#ifdef MMS_DIALOG_DISPATCH_QA
+        if(g_qa_provider_completion_hook) {
+            auto hook=std::move(g_qa_provider_completion_hook);
+            g_qa_provider_completion_hook={};
+            hook(state);
+        }
+#endif
+        if(!completion_current()) return;
         if(cancelled) {
             update_metadata_table(state);
-            if(state.retired) return;
+            if(!completion_current()) return;
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,
                 L"Lookup cancelled. Existing comparisons and review decisions "
                 L"were preserved; no files changed.");
@@ -8944,12 +8975,14 @@ void consume_discogs_network(HWND dialog, PreviewState& state) {
                 djmeta::online::discogs::parse_release(
                     job->response,context->release_id));
     } catch(const std::exception& error) {
-        if(state.stale) return; // Preserve disabled controls and stale warning.
+        if(!completion_current()) return; // Preserve newer requests and stale warning.
         if(context && !state.online_context_version.matches(context->context_version)) return;
         state.search_attempt_notice=L"Discogs read-only lookup failed: "+
             from_utf8(error.what())+L" No changes were made.";
         update_metadata_table(state);
+        if(!completion_current()) return;
         update_live_provider_controls(state); // restore gated paging on recoverable error
+        if(!completion_current()) return;
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,state.search_attempt_notice.c_str());
     }
 }
@@ -9085,6 +9118,7 @@ void publish_musicbrainz_search(
     state.updating_musicbrainz_selection=true;
     ListView_SetItemState(state.metadata_list,-1,0,LVIS_SELECTED);
     state.updating_musicbrainz_selection=false;
+    if(!online_context_current(state,request.context_version)) return;
     state.cue_inspection_mode=false;
     state.cue_candidate_comparison_mode=false;
     state.search_attempt_index=request.attempt_index;
@@ -9311,6 +9345,10 @@ void consume_musicbrainz_network(HWND dialog, PreviewState& state) {
     auto request=std::move(state.musicbrainz_context);
     state.musicbrainz_request.reset();
     state.musicbrainz_context.reset();
+    const auto completion_version=state.online_context_version.current();
+    const auto completion_current=[&] {
+        return online_context_current(state,completion_version);
+    };
     const bool cancelled=state.online_user_cancel_requested;
     state.online_user_cancel_requested=false;
     if(state.online_close_requested) {
@@ -9321,10 +9359,17 @@ void consume_musicbrainz_network(HWND dialog, PreviewState& state) {
                  native_workspace_action_ready(state.stale,true)?TRUE:FALSE);
     try {
         update_live_provider_controls(state);
-        if(state.retired) return;
+#ifdef MMS_DIALOG_DISPATCH_QA
+        if(g_qa_provider_completion_hook) {
+            auto hook=std::move(g_qa_provider_completion_hook);
+            g_qa_provider_completion_hook={};
+            hook(state);
+        }
+#endif
+        if(!completion_current()) return;
         if(cancelled) {
             update_metadata_table(state);
-            if(state.retired) return;
+            if(!completion_current()) return;
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,
                 L"Lookup cancelled. Existing comparisons and review decisions "
                 L"were preserved; no files changed.");
@@ -9351,7 +9396,7 @@ void consume_musicbrainz_network(HWND dialog, PreviewState& state) {
                 state.selected_track_index==request->source_index &&
                 state.candidate_source_index==request->source_index &&
                 state.online_context_version.matches(request->context_version) &&
-                !state.musicbrainz_request && !state.discogs_request;
+                !state.musicbrainz_request && !state.discogs_request && !state.beatport_public_request;
             if(request->page==1 &&
                djmeta::online::musicbrainz::continue_empty_search_plan(
                     request->attempt_index,request->total,
@@ -9364,11 +9409,12 @@ void consume_musicbrainz_network(HWND dialog, PreviewState& state) {
             publish_musicbrainz_release(state,*request,job->response);
         }
     } catch(const std::exception& error) {
-        if(state.stale) return; // Never re-enable actions after file replacement.
+        if(!completion_current()) return; // Preserve newer requests and stale warning.
         if(request && !state.online_context_version.matches(request->context_version)) return;
         state.search_attempt_notice=L"MusicBrainz read-only lookup failed: "+
             from_utf8(error.what())+L" No files were changed.";
         update_metadata_table(state);
+        if(!completion_current()) return;
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,state.search_attempt_notice.c_str());
     }
 }
@@ -10592,13 +10638,23 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         return TRUE;
     }
     if (message == kReadOnlyNetworkDoneMessage) {
-        if(state->checking_snapshot) {
+        if(state->checking_snapshot || state->provider_completion_active) {
             // Coalesce any number of duplicate notifications. The original
             // job/context remain owned by this workspace until real dispatch.
             state->provider_completion_deferred=true;
             return TRUE;
         }
         state->provider_completion_deferred=false;
+        state->provider_completion_active=true;
+        struct ProviderCompletionScope {
+            PreviewState& state;
+            ~ProviderCompletionScope() {
+                state.provider_completion_active=false;
+                if(!state.discogs_request && !state.musicbrainz_request && !state.beatport_public_request)
+                    state.provider_completion_deferred=false;
+                repost_deferred_workspace_completions(state);
+            }
+        } completion_scope{*state};
         // One active official provider worker at a time. A completion may
         // destroy the HWND when Close was requested: never touch state after.
         if(state->discogs_request &&

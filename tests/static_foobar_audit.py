@@ -471,7 +471,10 @@ assert batch_table_dialog.count("if(state->retired) return TRUE;") >= 9
 # Completion messages are coalesced during source verification; the
 # original context checks and SDK worker ownership remain authoritative.
 completion_guard = batch_table_dialog.split("if (message == kReadOnlyNetworkDoneMessage)",1)[1]
-assert completion_guard.index("if(state->checking_snapshot)") < completion_guard.index("consume_discogs_network(dialog,*state)")
+assert completion_guard.index("if(state->checking_snapshot || state->provider_completion_active)") < completion_guard.index("consume_discogs_network(dialog,*state)")
+assert "ProviderCompletionScope" in completion_guard
+assert "state.provider_completion_active=false;" in completion_guard
+assert "!state.provider_completion_active && state.provider_completion_deferred" in batch_table_dialog
 assert "state->provider_completion_deferred=true;" in completion_guard
 assert "PostMessageW(state.dialog,kReadOnlyNetworkDoneMessage,0,0)" in batch_table_dialog
 assert "PostMessageW(state.dialog,kDeferredCueTargetDoneMessage,0,0)" in batch_table_dialog
@@ -1386,11 +1389,23 @@ for token in (
     "if(current()) mark_stale_workspace(state);",
     "g_qa_destroy_during_online_check",
     "mark_stale_workspace(state);",
-    "if(state.stale) return; // Preserve disabled controls and stale warning.",
-    "if(state.stale) return; // Never re-enable actions after file replacement.",
+    "if(!completion_current()) return; // Preserve newer requests and stale warning.",
+    "return !state.retired && !state.stale && !state.refreshing &&",
+    "state.online_context_version.matches(version) &&",
+    "(!state.provider_completion_active ||",
+    "(!state.discogs_request && !state.musicbrainz_request && !state.beatport_public_request));",
 ):
     if token not in batch_rules_guard:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: missing online file snapshot gate: " + token)
+
+# Each consumer must independently reject stale or superseded completion
+# before reporting failure; the shared predicate still checks stale sources.
+for consumer in ("consume_discogs_network", "consume_musicbrainz_network",
+                 "consume_beatport_public_network"):
+    body = batch_rules_guard.split("void " + consumer + "(", 1)[1]
+    handler = body.split("} catch(const std::exception& error) {", 1)[1].split("\n    }\n}", 1)[0]
+    assert "if(!completion_current()" in handler, consumer + ": stale failure publication"
+    assert "return online_context_current(state,completion_version);" in body.split("} catch(const std::exception& error) {", 1)[0]
 
 for function in (
     "publish_discogs_search", "publish_discogs_release",
