@@ -271,7 +271,7 @@ assert "restore_protected_master_marks(*state,first,last," in batch_rules_guard
 assert "native_restore_online_master_marks(" in batch_rules_guard
 rule_inventory_check=batch_rules_guard.split("std::wstring checked_rule_inventory(",1)[1].split("void copy_rule_inventory(",1)[0]
 assert rule_inventory_check.count("verify_rules_snapshot(captured)")==2
-assert rule_inventory_check.index("fence.require_current()") < rule_inventory_check.index("capture_rule_inventory(state,filter)")
+assert rule_inventory_check.index("fence.require_current()") < rule_inventory_check.index("capture_rule_inventory(state,filter,query,selected_id)")
 assert "rules_snapshot_matches(captured,state.captured_rules.json" in rule_inventory_check
 rule_inventory_dispatch=batch_rules_guard.split("void copy_rule_inventory(",1)[1].split("void show_rule_inventory(",1)[0]
 assert rule_inventory_dispatch.index("checked_rule_inventory(state)") < rule_inventory_dispatch.index("fence.require_current()") < rule_inventory_dispatch.index("native_copy_audit_text_to_clipboard(dialog,report)")
@@ -300,6 +300,17 @@ assert editor_update.index("if(result!=capture())") < editor_update.index("nativ
 assert "state.rule_editor.reset()" in batch_rules_guard
 assert "command==kNativeCorrectionRuleEditCommand || command==kNativeClipboardRuleEditCommand" in batch_rules_guard
 assert "invalidate_rule_editor_report(*state)" in batch_rules_guard
+browser_populate=batch_rules_guard.split("void populate_rule_browser(",1)[1].split("void select_rule_browser_detail(",1)[0]
+assert browser_populate.index("checked_rule_inventory(state,browser_filter,query)") < browser_populate.index("ListView_InsertItem(")
+assert "native_rule_inventory_order(rules)" in browser_populate
+assert "native_rule_browser_matches(*rule,browser_filter,query,wide)" in browser_populate
+browser_select=batch_rules_guard.split("void select_rule_browser_detail(",1)[1].split("void show_rule_browser(",1)[0]
+assert browser_select.index("if(!current_row())") < browser_select.index("checked_rule_inventory(state,browser_filter,query,selected_id)")
+assert "item.lParam==static_cast<LPARAM>(row+1)" in browser_select
+assert "state.rule_browser.reset()" in batch_rules_guard
+assert "invalidate_rule_browser(*state)" in batch_rules_guard
+assert "command==kNativeRuleBrowserCommand" in batch_rules_guard
+assert "native_copy_audit_text_to_clipboard(" not in browser_populate+browser_select
 precision_entry_dispatch=batch_rules_guard.split("if (id == IDC_METADATA_GENERATE_CUE && HIWORD(wp) == BN_CLICKED)",1)[1].split("if (id == IDC_BATCH_REFRESH",1)[0]
 assert precision_entry_dispatch.count("probe_host_file_readonly(entry.input.source_path)")==1
 assert "deny_entry(L\"BLOCKED: \"+from_utf8(error.what()));\n                return TRUE;" in precision_entry_dispatch
