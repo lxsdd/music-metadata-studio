@@ -287,7 +287,7 @@ struct PreviewState {
     std::vector<HWND> precision_hidden_controls;
     // Explicit, session-only review surface in the existing File plan tab.
     bool plan_review_visible=false;
-    bool rule_inventory_visible=false;
+    bool rule_report_visible=false;
     HWND plan_review=nullptr;
     std::vector<HWND> plan_review_hidden_controls;
     HWND list = nullptr;
@@ -463,8 +463,8 @@ void require_online_context_current(const PreviewState& state,std::uint64_t vers
 void hide_plan_review(PreviewState& state) {
     if(!state.plan_review_visible) return;
     state.plan_review_visible=false;
-    const bool was_rule_inventory=state.rule_inventory_visible;
-    state.rule_inventory_visible=false;
+    const bool was_rule_report=state.rule_report_visible;
+    state.rule_report_visible=false;
     auto controls=std::move(state.plan_review_hidden_controls);
     state.plan_review_hidden_controls.clear();
     if(IsWindow(state.plan_review)) {
@@ -475,7 +475,7 @@ void hide_plan_review(PreviewState& state) {
         if(IsWindow(control)) ShowWindow(control,SW_SHOW);
     if(IsWindow(state.dialog)) {
         SetDlgItemTextW(state.dialog,IDC_BATCH_AUDIT,L"Audit batch");
-        if(was_rule_inventory)
+        if(was_rule_report)
             ShowWindow(GetDlgItem(state.dialog,IDC_BATCH_AUDIT),SW_HIDE);
     }
 }
@@ -10031,7 +10031,13 @@ std::wstring capture_correction_rule_report(const PreviewState& state) {
     return capture_correction_rule_impact_report(state,draft,false);
 }
 
-void copy_correction_rule_draft(HWND dialog,PreviewState& state,bool json_transfer=false) {
+void show_rule_report(HWND dialog,PreviewState& state,const std::wstring& report,
+    const NativeWorkflowAuditFence& fence);
+
+void copy_correction_rule_draft(HWND dialog,PreviewState& state,bool json_transfer=false,
+    bool view=false) {
+    const NativeWorkflowAuditFence view_fence(state);
+    if(view) view_fence.require_current();
     // Reject invalid selection before any expensive source work or clipboard mutation.
     (void)capture_correction_rule(state,{});
     const auto generation=state.workspace_generation;
@@ -10053,6 +10059,11 @@ void copy_correction_rule_draft(HWND dialog,PreviewState& state,bool json_transf
        (json_transfer && transfer!=djmeta::serialize_correction_rule_draft(capture_correction_rule(
             state,djmeta::parse_ruleset_json(state.captured_rules.json).rules))))
         throw std::invalid_argument("Correction, selection or impact scope changed during recheck.");
+    if(view) {
+        view_fence.require_current();
+        show_rule_report(dialog,state,report,view_fence);
+        return;
+    }
     native_copy_audit_text_to_clipboard(dialog,json_transfer?from_utf8(transfer):report);
     console::print(json_transfer
         ? "Music Metadata Studio: disabled REVIEW correction rule JSON copied; active rules and media unchanged."
@@ -10062,7 +10073,9 @@ void copy_correction_rule_draft(HWND dialog,PreviewState& state,bool json_transf
         : L"Disabled REVIEW rule draft and captured-batch impact copied. No rule installed; active rules and decisions unchanged.");
 }
 
-void copy_clipboard_rule_impact(HWND dialog,PreviewState& state) {
+void copy_clipboard_rule_impact(HWND dialog,PreviewState& state,bool view=false) {
+    const NativeWorkflowAuditFence view_fence(state);
+    if(view) view_fence.require_current();
     // This scope is the captured batch, independent of proposal selection or
     // Manual decisions. The clipboard is read only after an explicit command.
     (void)current_normalization_review_analysis(state);
@@ -10086,6 +10099,11 @@ void copy_clipboard_rule_impact(HWND dialog,PreviewState& state) {
        report!=capture_correction_rule_impact_report(state,draft,true) ||
        input!=read_manual_clipboard_text(dialog,65536))
         throw std::invalid_argument("Clipboard draft, review context or captured sources changed during recheck.");
+    if(view) {
+        view_fence.require_current();
+        show_rule_report(dialog,state,report,view_fence);
+        return;
+    }
     native_copy_audit_text_to_clipboard(dialog,report,std::wstring_view(expected_text));
     console::print("Music Metadata Studio: clipboard draft impact copied; no rule installed, active rules and media unchanged.");
     SetDlgItemTextW(dialog,IDC_BATCH_HINT,
@@ -10138,13 +10156,14 @@ void copy_rule_inventory(HWND dialog,PreviewState& state) {
 
 // Reuse the existing modeless, resizable, read-only report pane. The
 // underlying Review grids, selection, decisions and rules stay unchanged.
-void show_rule_inventory(HWND dialog,PreviewState& state) {
+void show_rule_report(HWND dialog,PreviewState& state,const std::wstring& report,
+    const NativeWorkflowAuditFence& fence) {
+    fence.require_current();
     if(dialog!=state.dialog || !IsWindow(state.plan_review) ||
        state.plan_review_visible || !rule_inventory_context_current(state))
         throw std::invalid_argument("Open current Review before viewing its rules.");
-    const NativeWorkflowAuditFence fence(state);
-    const auto report=checked_rule_inventory(state);
-    fence.require_current();
+    if(report.empty() || report.size()>256u*1024u)
+        throw std::invalid_argument("Rule report is empty or too large.");
     std::vector<HWND> hidden;
     for(HWND child=GetWindow(dialog,GW_CHILD);child;
         child=GetWindow(child,GW_HWNDNEXT)) {
@@ -10157,7 +10176,7 @@ void show_rule_inventory(HWND dialog,PreviewState& state) {
     if(!SetWindowTextW(state.plan_review,report.c_str()) ||
        GetWindowTextLengthW(state.plan_review)!=static_cast<int>(report.size())) {
         SetWindowTextW(state.plan_review,L"");
-        throw std::runtime_error("Cannot display complete normalization rule inventory.");
+        throw std::runtime_error("Cannot display complete normalization rule report.");
     }
     if(!fence.current() || !rule_inventory_context_current(state)) {
         if(!state.retired) SetWindowTextW(state.plan_review,L"");
@@ -10166,7 +10185,7 @@ void show_rule_inventory(HWND dialog,PreviewState& state) {
     native_workspace_pop_tooltips(state.help_tooltips,
         {state.metadata_track_list,state.metadata_list,state.musicbrainz_details,state.list});
     state.plan_review_hidden_controls=std::move(hidden);
-    state.rule_inventory_visible=true;
+    state.rule_report_visible=true;
     state.plan_review_visible=true;
     for(const HWND child:state.plan_review_hidden_controls) ShowWindow(child,SW_HIDE);
     SetDlgItemTextW(dialog,IDC_BATCH_AUDIT,L"Back to Review");
@@ -10176,6 +10195,12 @@ void show_rule_inventory(HWND dialog,PreviewState& state) {
     SendMessageW(state.plan_review,EM_SETSEL,0,0);
     SendMessageW(state.plan_review,EM_SCROLLCARET,0,0);
     SetFocus(state.plan_review);
+}
+
+void show_rule_inventory(HWND dialog,PreviewState& state) {
+    const NativeWorkflowAuditFence fence(state);
+    const auto report=checked_rule_inventory(state);
+    show_rule_report(dialog,state,report,fence);
 }
 
 HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=false,
@@ -10216,6 +10241,14 @@ HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=fal
     }
     if(menu && !AppendMenuW(menu,MF_STRING|(inventory_allowed?MF_ENABLED:MF_GRAYED),
                             kNativeRuleInventoryViewCommand,L"View normalization rules (read-only)")) {
+        DestroyMenu(menu); return nullptr;
+    }
+    if(menu && !AppendMenuW(menu,MF_STRING|(draft_allowed?MF_ENABLED:MF_GRAYED),
+                            kNativeCorrectionRuleViewCommand,L"Preview my correction rule impact (read-only)")) {
+        DestroyMenu(menu); return nullptr;
+    }
+    if(menu && !AppendMenuW(menu,MF_STRING|(clipboard_impact_allowed?MF_ENABLED:MF_GRAYED),
+                            kNativeClipboardRuleViewCommand,L"Preview clipboard rule impact (keeps JSON)")) {
         DestroyMenu(menu); return nullptr;
     }
     return menu;
@@ -11871,6 +11904,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                             "\nRight-click Show pending proposals only to hide decided fields; track/batch action scopes still include all their proposals. "
                             "For one Manual scalar correction, Create rule from my correction copies a disabled REVIEW draft with per-source original/active/draft values and exclusion reasons; never installs rules. "
                             "Copy correction rule JSON transfers one disabled rule in the shared schema; never installs it or replaces active rules. "
+                            "Preview my correction rule impact or Preview clipboard rule impact displays the fresh batch comparison without changing the clipboard. "
                             "Copy impact of clipboard rule draft reads one disabled JSON rule and replaces the clipboard with fresh batch impact; no local Manual decision or installation. "
                             "View normalization rules displays the captured rules in Studio; Copy normalization rule inventory copies the same read-only evidence. "
                             "Ctrl+A selects visible proposals for this track, excluding group headers and collapsed values. "
@@ -12056,7 +12090,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             if(command==kNativeReviewReceiptCommand || command==kNativeReviewSelectVisibleCommand ||
                command==kNativeReviewPendingFilterCommand || command==kNativeCorrectionRuleDraftCommand ||
                command==kNativeCorrectionRuleJsonCommand || command==kNativeClipboardRuleImpactCommand ||
-               command==kNativeRuleInventoryCommand || command==kNativeRuleInventoryViewCommand)
+               command==kNativeRuleInventoryCommand || command==kNativeRuleInventoryViewCommand ||
+               command==kNativeCorrectionRuleViewCommand || command==kNativeClipboardRuleViewCommand)
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
             return TRUE;
         }
@@ -12369,7 +12404,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
         return TRUE;
     }
-    if(state->rule_inventory_visible) {
+    if(state->rule_report_visible) {
         if(id==IDC_BATCH_AUDIT && HIWORD(wp)==BN_CLICKED) {
             hide_plan_review(*state);
             SetFocus(state->metadata_list);
@@ -13544,8 +13579,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
             return TRUE;
         }
-        if(id==kNativeClipboardRuleImpactCommand) {
-            try { copy_clipboard_rule_impact(dialog,*state); }
+        if(id==kNativeClipboardRuleImpactCommand || id==kNativeClipboardRuleViewCommand) {
+            try { copy_clipboard_rule_impact(dialog,*state,id==kNativeClipboardRuleViewCommand); }
             catch(const std::exception& error) {
                 console::print("Music Metadata Studio: clipboard rule impact failed or blocked; no rule installed or media written.");
                 const auto hint=L"Clipboard rule impact blocked: "+from_utf8(error.what());
@@ -13553,8 +13588,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
             return TRUE;
         }
-        if(id==kNativeCorrectionRuleDraftCommand || id==kNativeCorrectionRuleJsonCommand) {
-            try { copy_correction_rule_draft(dialog,*state,id==kNativeCorrectionRuleJsonCommand); }
+        if(id==kNativeCorrectionRuleDraftCommand || id==kNativeCorrectionRuleJsonCommand ||
+           id==kNativeCorrectionRuleViewCommand) {
+            try { copy_correction_rule_draft(dialog,*state,id==kNativeCorrectionRuleJsonCommand,
+                    id==kNativeCorrectionRuleViewCommand); }
             catch(const std::exception& error) {
                 console::print("Music Metadata Studio: correction rule draft blocked; active rules and media unchanged.");
                 const auto hint=L"Correction rule draft blocked: "+from_utf8(error.what());

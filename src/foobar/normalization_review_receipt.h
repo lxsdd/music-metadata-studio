@@ -15,6 +15,8 @@ inline constexpr unsigned kNativeCorrectionRuleJsonCommand=41548u;
 inline constexpr unsigned kNativeClipboardRuleImpactCommand=41549u;
 inline constexpr unsigned kNativeRuleInventoryCommand=41550u;
 inline constexpr unsigned kNativeRuleInventoryViewCommand=41551u;
+inline constexpr unsigned kNativeCorrectionRuleViewCommand=41552u;
+inline constexpr unsigned kNativeClipboardRuleViewCommand=41553u;
 
 // Present the captured canonical ruleset, including disabled rules, in the
 // engine's priority/ID order. No source track, rules file path or decision
