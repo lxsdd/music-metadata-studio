@@ -1,6 +1,7 @@
 #include "djmeta/review_decisions.h"
 #include "djmeta/review_confirmation.h"
 #include "djmeta/correction_rule_draft.h"
+#include "djmeta/rule_profile_preview.h"
 #include "djmeta/review_display.h"
 #include "../src/foobar/original_tag_receipt.h"
 
@@ -123,6 +124,119 @@ int main() {
     check(serialize_correction_rule_draft(alias_draft)==edit_before_json &&
           alias_manual[0].manual_value=="Artist Ω",
           "failed edits preserve captured draft and manual review");
+    // Temporary profile comparison reuses the full engine and exact ordered
+    // vectors; an unchanged value does not imply unchanged rule evidence.
+    const std::string profile_json=R"JSON({
+      "schema_version":1,"ruleset_id":"qa.profile","revision":"profile-r1",
+      "rules":[
+        {"id":"qa.profile.alpha","enabled":true,"priority":10,"fields":["ARTIST"],
+         "match":{"kind":"exact","value":"Alias ","case_sensitive":true},
+         "transform":{"kind":"replace_with","replacement":"Canonical"},
+         "safety":"REVIEW","source":{"kind":"user_correction","rationale":"First","reference":"QA"}},
+        {"id":"qa.profile.beta","enabled":true,"priority":20,"fields":["ARTIST"],
+         "match":{"kind":"exact","value":"Alias ","case_sensitive":true},
+         "transform":{"kind":"replace_with","replacement":"Canonical"},
+         "safety":"CONFIDENT","source":{"kind":"user_correction","rationale":"Second","reference":"QA"}},
+        {"id":"qa.profile.other","enabled":false,"priority":30,"fields":["ARTIST"],
+         "match":{"kind":"exact","value":"Canonical","case_sensitive":true},
+         "transform":{"kind":"replace_with","replacement":"Other"},
+         "safety":"REVIEW","source":{"kind":"user_correction","rationale":"Third","reference":"QA"}},
+        {"id":"qa.profile.cue","enabled":false,"priority":40,"fields":["CUESHEET"],
+         "match":{"kind":"always"},"transform":{"kind":"replace_with","replacement":"Never"},
+         "safety":"REVIEW","source":{"kind":"user_correction","rationale":"Protected","reference":"QA"}}
+      ]
+    })JSON";
+    const MetadataDocument profile_original{{{"ARTIST",{"Alias ","Keep","Alias "}},
+        {"CUSTOM",{"first","second"}},{"CUESHEET",{"FILE sample.mp3 MP3\r\nTRACK 01 AUDIO"}}}};
+    const std::vector<CorrectionRuleSample> profile_samples{{profile_original,true},
+        {profile_original,false}, {{{{"TITLE",{"Unchanged"}}}},true}};
+    using ProfileStatus=RuleProfileImpactStatus;
+    const auto profile_noop=preview_rule_profile_impact(profile_json,"profile-r1",
+        {{"qa.profile.alpha",true,10,true,10}},profile_samples);
+    check(profile_noop.changed_rules==0 && profile_noop.examined==2 &&
+          profile_noop.excluded==1 && profile_noop.changed_sources==0 &&
+          profile_noop.evidence_only_sources==0 &&
+          profile_noop.rows[0].status==ProfileStatus::Unchanged &&
+          profile_noop.rows[1].status==ProfileStatus::UnqualifiedSource &&
+          !profile_noop.rows[1].original && !profile_noop.rows[1].active &&
+          !profile_noop.rows[1].simulated &&
+          profile_noop.rows[2].status==ProfileStatus::Unchanged,
+          "exact no-op and unqualified source have explicit distinct profile outcomes");
+    const auto profile_reorder=preview_rule_profile_impact(profile_json,"profile-r1",
+        {{"qa.profile.alpha",true,10,true,25}},profile_samples);
+    check(profile_reorder.changed_rules==1 && profile_reorder.changed_sources==0 &&
+          profile_reorder.evidence_only_sources==1 &&
+          profile_reorder.rows[0].status==ProfileStatus::EvidenceOnly &&
+          profile_reorder.rows[0].changed_values==0 &&
+          profile_reorder.rows[0].active->canonical_preview==profile_reorder.rows[0].simulated->canonical_preview &&
+          profile_reorder.rows[0].active->proposals[0].rule_ids==std::vector<std::string>{"qa.profile.alpha"} &&
+          profile_reorder.rows[0].simulated->proposals[0].rule_ids==std::vector<std::string>{"qa.profile.beta"} &&
+          profile_reorder.rows[0].active->proposals[0].safety==SafetyClass::Review &&
+          profile_reorder.rows[0].simulated->proposals[0].safety==SafetyClass::Confident,
+          "priority-only edit with equal values exposes changed provenance and safety");
+    const auto profile_toggle=preview_rule_profile_impact(profile_json,"profile-r1",
+        {{"qa.profile.other",false,30,true,30},{"qa.profile.cue",false,40,true,40}},profile_samples);
+    check(profile_toggle.configured_rules==4 && profile_toggle.changed_rules==2 &&
+          profile_toggle.changed_sources==1 && profile_toggle.changed_values==2 &&
+          profile_toggle.rows[0].status==ProfileStatus::ValuesChanged &&
+          profile_toggle.rows[0].original==std::optional<MetadataDocument>(profile_original) &&
+          profile_toggle.rows[0].active->canonical_preview.fields[0].values==
+              std::vector<std::string>{"Canonical","Keep","Canonical"} &&
+          profile_toggle.rows[0].simulated->canonical_preview.fields[0].values==
+              std::vector<std::string>{"Other","Keep","Other"} &&
+          profile_toggle.rows[0].simulated->canonical_preview.fields[1]==profile_original.fields[1] &&
+          profile_toggle.rows[0].simulated->canonical_preview.fields[2]==profile_original.fields[2] &&
+          profile_toggle.rows[0].active->ruleset_revision=="profile-r1" &&
+          profile_toggle.rows[0].simulated->ruleset_revision=="detached-rule-profile-preview",
+          "temporary activation preserves ordered multivalues, custom and protected CUE metadata");
+    const auto profile_disable=preview_rule_profile_impact(profile_json,"profile-r1",
+        {{"qa.profile.alpha",true,10,false,10},{"qa.profile.beta",true,20,false,20}},profile_samples);
+    check(profile_disable.changed_sources==1 && profile_disable.changed_values==2 &&
+          profile_disable.rows[0].simulated->canonical_preview==profile_original &&
+          profile_disable.rows[0].simulated->proposals.empty(),
+          "disabling all matching rules explains removal of proposals without changing originals");
+    const auto profile_tie=preview_rule_profile_impact(profile_json,"profile-r1",
+        {{"qa.profile.beta",true,20,true,10}},profile_samples);
+    check(profile_tie.changed_rules==1 && profile_tie.changed_sources==0 &&
+          profile_tie.evidence_only_sources==0 &&
+          profile_tie.rows[0].active->changes==profile_tie.rows[0].simulated->changes,
+          "equal priorities keep canonical ID tie-break and do not invent impact");
+    for(const auto& bad_overrides:std::vector<std::vector<RuleProfileOverride>>{
+            {{"qa.profile.missing",true,10,false,10}},
+            {{"qa.profile.alpha",false,10,false,10}},
+            {{"qa.profile.alpha",true,11,false,10}},
+            {{"qa.profile.alpha",true,10,true,10},{"qa.profile.alpha",true,10,false,10}}})
+        should_reject([&]{(void)preview_rule_profile_impact(profile_json,"profile-r1",
+            bad_overrides,profile_samples);},"unknown, stale or duplicate override refuses the complete comparison");
+    should_reject([&]{(void)preview_rule_profile_impact(profile_json,"old",{},profile_samples);},
+                  "stale captured profile revision refuses comparison");
+    should_reject([&]{(void)preview_rule_profile_impact("{}", "profile-r1",{},profile_samples);},
+                  "invalid rule JSON is refused by the canonical parser");
+    auto profile_large_sample=profile_samples[0];
+    profile_large_sample.original.fields[0].values[0]=std::string(4097,'x');
+    const auto profile_excluded=preview_rule_profile_impact(profile_json,"profile-r1",{}, {profile_large_sample});
+    check(profile_excluded.examined==0 && profile_excluded.excluded==1 &&
+          profile_excluded.rows[0].status==ProfileStatus::OversizedSource &&
+          !profile_excluded.rows[0].original && !profile_excluded.rows[0].active,
+          "oversized source is explicitly excluded, never truncated");
+    profile_large_sample.original.fields[0].values.assign(256,std::string(4096,'x'));
+    const auto profile_oversized=preview_rule_profile_impact(profile_json,"profile-r1",{}, {profile_large_sample});
+    check(profile_oversized.excluded==1 && profile_oversized.rows[0].status==ProfileStatus::OversizedSource,
+          "oversized per-source vector is explicitly excluded");
+    auto profile_budget_sample=profile_samples[0];
+    profile_budget_sample.original.fields[0].values.assign(128,std::string(512,'x'));
+    should_reject([&]{(void)preview_rule_profile_impact(profile_json,"profile-r1",{},
+        std::vector<CorrectionRuleSample>(4,profile_budget_sample));},
+        "aggregate budget refuses complete profile preview instead of silently sampling a subset");
+    should_reject([&]{(void)preview_rule_profile_impact(profile_json,"profile-r1",{},
+        std::vector<CorrectionRuleSample>(129,profile_samples[0]));},
+        "profile preview requires bounded captured source count");
+    const auto profile_baseline=parse_ruleset_json(profile_json);
+    check(profile_baseline.rules[0].enabled && profile_baseline.rules[0].priority==10 &&
+          !profile_baseline.rules[2].enabled &&
+          profile_samples[0].original==profile_original &&
+          alias_manual[0].manual_value=="Artist Ω",
+          "all simulations preserve the captured profile, source vectors and explicit review decisions");
     const auto ordered_draft=draft_rule_from_correction(alias_original,alias_analysis,alias_manual,0,alias_rules);
     const auto shadowed=preview_correction_rule_impact(ordered_draft,alias_rules,alias_samples);
     check(shadowed.exact_matches==2 && shadowed.effective_changes==0 && shadowed.shadowed==2,
