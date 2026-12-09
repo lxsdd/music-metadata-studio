@@ -879,6 +879,20 @@ inline std::vector<std::size_t> selected_native_proposal_ids(
     return ids;
 }
 
+// Display only: use the same ordinal as the native review scope combo and
+// apply_review_action. Never infer the action target from the detail source.
+inline constexpr const wchar_t* native_review_action_scope_hint(int scope) noexcept {
+    switch(scope) {
+    case 0: return L"Action: selected proposals.";
+    case 1: return L"Action: marked tracks (all their proposals).";
+    case 2: return L"Action: ALL captured tracks, including hidden.";
+    case 3: return L"Action: visible tracks (all their proposals).";
+    case 4: return L"Action: selected field on visible physical tracks.";
+    case 5: return L"Action: selected field on all physical tracks, including hidden.";
+    default: return L"Choose a review action scope.";
+    }
+}
+
 // The detail grid always shows ONE current source even when the master grid
 // marks many sources for a later scoped review action. Keep that distinction
 // visible without scanning a 54k-row selection on each LVN_ITEMCHANGED.

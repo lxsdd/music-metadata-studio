@@ -2507,6 +2507,32 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 });
             };
             bulk_baseline();
+            // Whole captured scope now uses the same exact preimage consent.
+            const auto select_review_scope=[&](int scope) {
+                SendDlgItemMessageW(dialog,IDC_METADATA_REVIEW_SCOPE,CB_SETCURSEL,scope,0);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_REVIEW_SCOPE,CBN_SELCHANGE),
+                    reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_METADATA_REVIEW_SCOPE)));
+            };
+            select_review_scope(2);
+            const auto all_scope_before=state->review_decisions;
+            const auto all_scope_history=state->preview_history.events().size();
+            require(read_control(dialog,IDC_BATCH_HINT).find(
+                L"Action: ALL captured tracks, including hidden.")!=std::wstring::npos);
+            modal_bulk_review(IDNO,[] {});
+            require(state->review_decisions==all_scope_before &&
+                state->preview_history.events().size()==all_scope_history);
+            bool all_scope_changed=false;
+            try {modal_bulk_review(IDYES,[&] {select_review_scope(3);});}
+            catch(const std::invalid_argument&) {all_scope_changed=true;}
+            require(all_scope_changed && state->review_decisions==all_scope_before &&
+                state->preview_history.events().size()==all_scope_history);
+            select_review_scope(2);
+            modal_bulk_review(IDYES,[] {});
+            require(state->review_decisions[0][0].action==djmeta::ReviewAction::Accept &&
+                state->review_decisions[0][1].action==djmeta::ReviewAction::Accept &&
+                metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
+            bulk_baseline();
+            select_review_scope(3);
             // The real Next issue button must expose exactly one pending
             // proposal and never create a marked master batch scope.
             update_table(*state);
@@ -2524,6 +2550,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
             const int guided_row=ListView_GetNextItem(state->metadata_list,-1,LVNI_SELECTED);
             require(!state->stale && TabCtrl_GetCurSel(state->tabs)==1 &&
                 state->selected_track_index==0 && guided_row>=0 &&
+                SendDlgItemMessageW(dialog,IDC_METADATA_REVIEW_SCOPE,CB_GETCURSEL,0,0)==0 &&
+                read_control(dialog,IDC_BATCH_HINT).find(L"Scope: selected changes.")!=std::wstring::npos &&
                 ListView_GetSelectedCount(state->metadata_track_list)==0 &&
                 ListView_GetSelectedCount(state->metadata_list)==1 &&
                 state->focused_metadata_rows.at(state->metadata_view_order.at(
