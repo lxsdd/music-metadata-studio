@@ -1618,36 +1618,36 @@ void run_studio_original_dialog_qa(HWND dialog) {
             DestroyMenu(clipboard_impact_menu);
             // Rule inventory is independent of selected proposals and Manual
             // decisions. Original Review WM_COMMAND, clipboard and menu.
-            const auto inventory_expected=capture_rule_inventory(*state);
-            const auto inventory_decisions=state->review_decisions;
-            const auto inventory_history=state->preview_history.events().size();
-            const auto inventory_command=[&] {
+            const auto rule_inventory_expected=capture_rule_inventory(*state);
+            const auto rule_inventory_decisions=state->review_decisions;
+            const auto rule_inventory_history=state->preview_history.events().size();
+            const auto rule_inventory_command=[&] {
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeRuleInventoryCommand,0),0);
             };
-            inventory_command();
-            require(from_utf8(read_manual_clipboard_text(dialog))==inventory_expected &&
-                inventory_expected.find(L"captured normalization rule inventory")!=std::wstring::npos &&
-                inventory_expected.find(L"Revision: "+from_utf8(
+            rule_inventory_command();
+            require(from_utf8(read_manual_clipboard_text(dialog))==rule_inventory_expected &&
+                rule_inventory_expected.find(L"captured normalization rule inventory")!=std::wstring::npos &&
+                rule_inventory_expected.find(L"Revision: "+from_utf8(
                     djmeta::parse_ruleset_json(correction_rules_before).revision))!=std::wstring::npos &&
                 read_control(dialog,IDC_BATCH_HINT).find(L"Captured normalization rules copied")==0 &&
                 state->captured_rules.json==correction_rules_before &&
-                state->review_decisions==inventory_decisions &&
-                state->preview_history.events().size()==inventory_history);
-            const HMENU inventory_menu=create_normalization_review_copy_menu(
+                state->review_decisions==rule_inventory_decisions &&
+                state->preview_history.events().size()==rule_inventory_history);
+            const HMENU rule_inventory_menu=create_normalization_review_copy_menu(
                 false,false,false,false,false,false,true);
-            require(inventory_menu && GetMenuItemCount(inventory_menu)==7 &&
-                GetMenuItemID(inventory_menu,6)==kNativeRuleInventoryCommand &&
-                (GetMenuState(inventory_menu,6,MF_BYPOSITION)&MF_GRAYED)==0);
-            DestroyMenu(inventory_menu);
-            const auto inventory_tab=TabCtrl_GetCurSel(state->tabs);
+            require(rule_inventory_menu && GetMenuItemCount(rule_inventory_menu)==7 &&
+                GetMenuItemID(rule_inventory_menu,6)==kNativeRuleInventoryCommand &&
+                (GetMenuState(rule_inventory_menu,6,MF_BYPOSITION)&MF_GRAYED)==0);
+            DestroyMenu(rule_inventory_menu);
+            const auto rule_inventory_tab=TabCtrl_GetCurSel(state->tabs);
             TabCtrl_SetCurSel(state->tabs,0);
-            inventory_command();
-            require(from_utf8(read_manual_clipboard_text(dialog))==inventory_expected &&
+            rule_inventory_command();
+            require(from_utf8(read_manual_clipboard_text(dialog))==rule_inventory_expected &&
                 read_control(dialog,IDC_BATCH_HINT).find(L"Rule inventory blocked:")==0);
-            TabCtrl_SetCurSel(state->tabs,inventory_tab);
+            TabCtrl_SetCurSel(state->tabs,rule_inventory_tab);
             state->stale=true;
-            inventory_command();
-            require(from_utf8(read_manual_clipboard_text(dialog))==inventory_expected);
+            rule_inventory_command();
+            require(from_utf8(read_manual_clipboard_text(dialog))==rule_inventory_expected);
             state->stale=false;
             const auto clipboard_impact_blocked=[&](const std::wstring& input) {
                 native_copy_audit_text_to_clipboard(dialog,input);
