@@ -564,8 +564,8 @@ std::string to_utf8(std::wstring_view text) {
 }
 
 std::string read_manual_clipboard_text(HWND dialog, SIZE_T max_bytes=131074) {
-    if (!OpenClipboard(dialog))
-        throw std::runtime_error("Cannot open clipboard.");
+    if (!native_open_clipboard_bounded(dialog))
+        throw std::runtime_error("Cannot open clipboard; retry the explicit action.");
     struct CloseClipboardGuard {
         ~CloseClipboardGuard() { CloseClipboard(); }
     } closer;
