@@ -13,12 +13,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <system_error>
 
 using namespace djmeta::online;
 namespace fs=std::filesystem;
+static HANDLE locked_backup=INVALID_HANDLE_VALUE;
 
 static void check(bool condition,const char* why) {
     if (!condition) throw std::runtime_error(why);
@@ -100,8 +102,10 @@ int main() {
             path.wstring(),key,original,preflight(original,original));
         check(noop.status==ExternalCueCommitStatus::ExactNoop,
               "exact unchanged CUE must not write");
-        check(read_file(path)==original && fs::last_write_time(path)==mtime,
-              "no-op changed source bytes or timestamp");
+        check(read_file(path)==original && fs::last_write_time(path)==mtime &&
+              physical_key(path)==key,"no-op changed source bytes, timestamp or identity");
+        check(std::distance(fs::directory_iterator(root),fs::directory_iterator{})==1,
+              "no-op created a staging or backup file");
         const auto wrong_id=commit_preflighted_external_cue_windows(
             path.wstring(),"win-file-v1:wrong",original,
             preflight(original,updated));
@@ -139,12 +143,97 @@ int main() {
             path.wstring(),key,original,preflight(original,updated));
         check(replay.status==ExternalCueCommitStatus::Refused,
               "replayed old physical identity accepted");
+        // Five synthetic native recovery cases, always in unique test directories.
+        for (int scenario=0;scenario<5;++scenario) {
+            const auto isolated=root/("recovery-"+std::to_string(scenario));
+            check(fs::create_directory(isolated),"create recovery fixture");
+            const auto target=isolated/"album.cue";
+            write_file(target,original);
+            const auto original_key=physical_key(target);
+            if (scenario==0) {
+                set_cue_transaction_test_hook(+[](bool after,const std::wstring&,
+                                                  const std::wstring& backup) {
+                    if (!after) write_file(backup,"foreign backup");
+                });
+            } else if (scenario==1) {
+                set_cue_transaction_test_hook(+[](bool after,const std::wstring&,
+                                                  const std::wstring& backup) {
+                    if (after) {
+                        fs::rename(backup,backup+L".original");
+                        write_file(backup,"foreign backup");
+                    }
+                });
+            } else if (scenario==2) {
+                set_cue_transaction_test_hook(+[](bool after,const std::wstring&,
+                                                  const std::wstring&) {
+                    if (after) throw std::runtime_error("synthetic post-replace failure");
+                });
+            } else if (scenario==3) {
+                set_cue_transaction_test_hook(+[](bool after,const std::wstring&,
+                                                  const std::wstring& backup) {
+                    if (after) write_file(backup,"changed original backup bytes");
+                });
+            } else {
+                set_cue_transaction_test_hook(+[](bool after,const std::wstring&,
+                                                  const std::wstring& backup) {
+                    if (after) {
+                        locked_backup=CreateFileW(backup.c_str(),GENERIC_READ,0,
+                            nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+                        check(locked_backup!=INVALID_HANDLE_VALUE,"lock backup fixture");
+                    }
+                });
+            }
+            const auto outcome=commit_preflighted_external_cue_windows(
+                target.wstring(),original_key,original,preflight(original,updated));
+            set_cue_transaction_test_hook(nullptr);
+            if (locked_backup!=INVALID_HANDLE_VALUE) {
+                CloseHandle(locked_backup);
+                locked_backup=INVALID_HANDLE_VALUE;
+            }
+            if (scenario==0) {
+                check(outcome.status==ExternalCueCommitStatus::Refused &&
+                      outcome.retained_backup.empty() && read_file(target)==original &&
+                      physical_key(target)==original_key,
+                      "foreign backup collision was not refused");
+            } else {
+                check(outcome.status==ExternalCueCommitStatus::OutcomeUncertain &&
+                      read_file(target)==updated,"ambiguous replacement misreported");
+                if (scenario==2)
+                    check(!outcome.retained_backup.empty() &&
+                          physical_key(outcome.retained_backup)==original_key &&
+                          read_file(outcome.retained_backup)==original,
+                          "verified recovery backup not retained");
+                else
+                    check(outcome.retained_backup.empty(),
+                          "unverified backup claimed as owned");
+            }
+            std::size_t backups=0;
+            bool original_renamed=false;
+            for (const auto& entry:fs::directory_iterator(isolated)) {
+                if (entry.path().extension()==L".bak") {
+                    ++backups;
+                    const auto expected=scenario<2 ? std::string("foreign backup") :
+                        scenario==3 ? std::string("changed original backup bytes") : original;
+                    check(read_file(entry.path())==expected,"backup evidence changed");
+                } else if (entry.path().extension()==L".original") {
+                    original_renamed=true;
+                    check(physical_key(entry.path())==original_key &&
+                          read_file(entry.path())==original,"original evidence changed");
+                } else {
+                    check(entry.path()==target,"unexpected fixture artifact");
+                }
+            }
+            check(backups==1,"backup evidence removed");
+            check(original_renamed==(scenario==1),"unexpected recovery state");
+        }
         std::cout<<"PASS: native Windows external-CUE exact no-op, identity,"
-                    " stale, readonly and transactional replace\n";
+                    " stale, readonly, transactional replace and recovery cases\n";
         fs::remove_all(root,ec);
         check(!ec,"cleanup isolated CUE sandbox");
         return 0;
     } catch(const std::exception& e) {
+        set_cue_transaction_test_hook(nullptr);
+        if (locked_backup!=INVALID_HANDLE_VALUE) CloseHandle(locked_backup);
         std::cerr<<"FAIL: "<<e.what()<<"\n";
         if(!root.empty()) {
             std::error_code ec;

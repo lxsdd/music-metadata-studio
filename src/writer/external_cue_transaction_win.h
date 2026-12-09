@@ -9,13 +9,19 @@
 
 namespace djmeta::online {
 enum class ExternalCueCommitStatus {
-    Refused, ExactNoop, Committed, BackupRetained
+    Refused, ExactNoop, Committed, BackupRetained, OutcomeUncertain
 };
 struct ExternalCueCommitResult {
     ExternalCueCommitStatus status = ExternalCueCommitStatus::Refused;
     std::string reason;
     std::wstring retained_backup;
 };
+#ifdef MMS_CUE_TRANSACTION_TEST
+// Synthetic Windows fixtures only; not compiled into the foobar component.
+using CueTransactionTestHook = void (*)(bool after_replace,
+    const std::wstring& target,const std::wstring& backup);
+void set_cue_transaction_test_hook(CueTransactionTestHook hook) noexcept;
+#endif
 ExternalCueCommitResult commit_preflighted_external_cue_windows(
     const std::wstring& native_path,
     std::string_view expected_physical_key,
