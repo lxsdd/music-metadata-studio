@@ -889,10 +889,30 @@ int main() {
         inventory->find(L"Reason: reason[CR][LF]Enabled: fake")!=std::wstring::npos &&
         inventory->find(L"not an importable ruleset or approval")!=std::wstring::npos,
         "captured rules inventory is ordered, scoped, escaped and non-authorizing");
+    using RuleInventoryFilter=djmeta_foobar::NativeRuleInventoryFilter;
+    const auto enabled_inventory=djmeta_foobar::native_render_rule_inventory(inventory_rules,ascii_wide,RuleInventoryFilter::Enabled);
+    const auto disabled_inventory=djmeta_foobar::native_render_rule_inventory(inventory_rules,ascii_wide,RuleInventoryFilter::Disabled);
+    const auto safe_inventory=djmeta_foobar::native_render_rule_inventory(inventory_rules,ascii_wide,RuleInventoryFilter::Safe);
+    check(enabled_inventory && enabled_inventory->find(L"Shown rules: 2")!=std::wstring::npos &&
+        enabled_inventory->find(L"ID: b-rule")==std::wstring::npos &&
+        enabled_inventory->find(L"Rule #3\r\nID: z-rule")!=std::wstring::npos &&
+        enabled_inventory->find(L"Execution order: 2")!=std::wstring::npos &&
+        disabled_inventory && disabled_inventory->find(L"Configured rules: 3")!=std::wstring::npos &&
+        disabled_inventory->find(L"Shown rules: 1")!=std::wstring::npos &&
+        disabled_inventory->find(L"Rule #2\r\nID: b-rule")!=std::wstring::npos &&
+        disabled_inventory->find(L"Execution order:")==std::wstring::npos &&
+        safe_inventory && safe_inventory->find(L"Shown rules: 0")!=std::wstring::npos &&
+        safe_inventory->find(L"No configured rules match")!=std::wstring::npos,
+        "inventory filter preserves canonical positions, full counts and empty state");
+    check(!djmeta_foobar::native_render_rule_inventory(inventory_rules,ascii_wide,static_cast<RuleInventoryFilter>(99)) &&
+        !djmeta_foobar::native_rule_inventory_view_filter(0u),
+        "unknown inventory filter or command fails closed");
     auto bad_inventory=inventory_rules;
     bad_inventory.rules[0].safety=static_cast<djmeta::SafetyClass>(99);
     check(!djmeta_foobar::native_render_rule_inventory(bad_inventory,ascii_wide),
           "unknown rule safety is refused");
+    check(!djmeta_foobar::native_render_rule_inventory(bad_inventory,ascii_wide,RuleInventoryFilter::Disabled),
+          "filtered-out invalid rule safety is still refused");
     bad_inventory=inventory_rules;
     bad_inventory.rules[0].rationale=std::string(16385,'x');
     check(!djmeta_foobar::native_render_rule_inventory(bad_inventory,ascii_wide),

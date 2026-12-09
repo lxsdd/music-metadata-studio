@@ -271,12 +271,12 @@ assert "restore_protected_master_marks(*state,first,last," in batch_rules_guard
 assert "native_restore_online_master_marks(" in batch_rules_guard
 rule_inventory_check=batch_rules_guard.split("std::wstring checked_rule_inventory(",1)[1].split("void copy_rule_inventory(",1)[0]
 assert rule_inventory_check.count("verify_rules_snapshot(captured)")==2
-assert rule_inventory_check.index("fence.require_current()") < rule_inventory_check.index("capture_rule_inventory(state)")
+assert rule_inventory_check.index("fence.require_current()") < rule_inventory_check.index("capture_rule_inventory(state,filter)")
 assert "rules_snapshot_matches(captured,state.captured_rules.json" in rule_inventory_check
 rule_inventory_dispatch=batch_rules_guard.split("void copy_rule_inventory(",1)[1].split("void show_rule_inventory(",1)[0]
 assert rule_inventory_dispatch.index("checked_rule_inventory(state)") < rule_inventory_dispatch.index("fence.require_current()") < rule_inventory_dispatch.index("native_copy_audit_text_to_clipboard(dialog,report)")
 rule_report_view=batch_rules_guard.split("void show_rule_report(HWND dialog,PreviewState& state,const std::wstring& report,\n    const NativeWorkflowAuditFence& fence) {",1)[1].split("HMENU create_normalization_review_copy_menu",1)[0]
-for token in ("checked_rule_inventory(state)", "fence.require_current()", "SetWindowTextW(state.plan_review,report.c_str())", "state.rule_report_visible=true", "state.plan_review_visible=true", "Back to Review", "SetFocus(state.plan_review)"):
+for token in ("checked_rule_inventory(state,filter)", "fence.require_current()", "SetWindowTextW(state.plan_review,report.c_str())", "state.rule_report_visible=true", "state.plan_review_visible=true", "Back to Review", "SetFocus(state.plan_review)"):
     assert token in rule_report_view
 assert "native_copy_audit_text_to_clipboard(" not in rule_report_view
 for function,next_function in (("copy_correction_rule_draft","copy_clipboard_rule_impact"),("copy_clipboard_rule_impact","rule_inventory_context_current")):
@@ -284,8 +284,10 @@ for function,next_function in (("copy_correction_rule_draft","copy_clipboard_rul
     assert body.index("revalidate_workspace(state,true)") < body.index("show_rule_report(dialog,state,report,view_fence)") < body.index("native_copy_audit_text_to_clipboard(")
     assert "view_fence.require_current()" in body
 assert "command==kNativeCorrectionRuleViewCommand || command==kNativeClipboardRuleViewCommand" in batch_rules_guard
-assert "if(id==kNativeRuleInventoryCommand || id==kNativeRuleInventoryViewCommand)" in batch_rules_guard
-assert "command==kNativeRuleInventoryViewCommand" in batch_rules_guard
+assert "if(id==kNativeRuleInventoryCommand || inventory_filter)" in batch_rules_guard
+assert "native_rule_inventory_view_filter(command)" in batch_rules_guard
+assert "show_rule_inventory(dialog,*state,*inventory_filter)" in batch_rules_guard
+assert "View rules by filter (read-only)" in batch_rules_guard
 precision_entry_dispatch=batch_rules_guard.split("if (id == IDC_METADATA_GENERATE_CUE && HIWORD(wp) == BN_CLICKED)",1)[1].split("if (id == IDC_BATCH_REFRESH",1)[0]
 assert precision_entry_dispatch.count("probe_host_file_readonly(entry.input.source_path)")==1
 assert "deny_entry(L\"BLOCKED: \"+from_utf8(error.what()));\n                return TRUE;" in precision_entry_dispatch

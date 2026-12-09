@@ -10116,17 +10116,19 @@ bool rule_inventory_context_current(const PreviewState& state) {
         !state.show_candidate && !state.existing_tags_view;
 }
 
-std::wstring capture_rule_inventory(const PreviewState& state) {
+std::wstring capture_rule_inventory(const PreviewState& state,
+    NativeRuleInventoryFilter filter=NativeRuleInventoryFilter::All) {
     if(!rule_inventory_context_current(state))
         throw std::invalid_argument("Open current Review before inspecting its rules.");
     const auto rules=djmeta::parse_ruleset_json(state.captured_rules.json);
     const auto inventory=native_render_rule_inventory(rules,
-        [](const std::string& value) { return from_utf8(value); });
+        [](const std::string& value) { return from_utf8(value); },filter);
     if(!inventory) throw std::invalid_argument("Ruleset inventory is invalid or too large.");
     return *inventory;
 }
 
-std::wstring checked_rule_inventory(PreviewState& state) {
+std::wstring checked_rule_inventory(PreviewState& state,
+    NativeRuleInventoryFilter filter=NativeRuleInventoryFilter::All) {
     if(!rule_inventory_context_current(state))
         throw std::invalid_argument("Open current Review before inspecting its rules.");
     const NativeWorkflowAuditFence fence(state);
@@ -10134,7 +10136,7 @@ std::wstring checked_rule_inventory(PreviewState& state) {
     const auto captured=state.captured_rules;
     verify_rules_snapshot(captured);
     fence.require_current();
-    const auto report=capture_rule_inventory(state);
+    const auto report=capture_rule_inventory(state,filter);
     verify_rules_snapshot(captured);
     fence.require_current();
     if(!rule_inventory_context_current(state) ||
@@ -10197,10 +10199,24 @@ void show_rule_report(HWND dialog,PreviewState& state,const std::wstring& report
     SetFocus(state.plan_review);
 }
 
-void show_rule_inventory(HWND dialog,PreviewState& state) {
+void show_rule_inventory(HWND dialog,PreviewState& state,NativeRuleInventoryFilter filter) {
     const NativeWorkflowAuditFence fence(state);
-    const auto report=checked_rule_inventory(state);
+    const auto report=checked_rule_inventory(state,filter);
     show_rule_report(dialog,state,report,fence);
+}
+
+HMENU create_rule_inventory_filter_menu() {
+    const HMENU menu=CreatePopupMenu();
+    if(!menu) return nullptr;
+    for(const unsigned id:{kNativeRuleEnabledViewCommand,kNativeRuleDisabledViewCommand,
+                           kNativeRuleSafeViewCommand,kNativeRuleConfidentViewCommand,
+                           kNativeRuleReviewViewCommand}) {
+        const auto filter=native_rule_inventory_view_filter(id);
+        if(!filter || !AppendMenuW(menu,MF_STRING,id,native_rule_inventory_filter_label(*filter))) {
+            DestroyMenu(menu); return nullptr;
+        }
+    }
+    return menu;
 }
 
 HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=false,
@@ -10249,6 +10265,13 @@ HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=fal
     }
     if(menu && !AppendMenuW(menu,MF_STRING|(clipboard_impact_allowed?MF_ENABLED:MF_GRAYED),
                             kNativeClipboardRuleViewCommand,L"Preview clipboard rule impact (keeps JSON)")) {
+        DestroyMenu(menu); return nullptr;
+    }
+    if(!menu) return nullptr;
+    const HMENU filters=create_rule_inventory_filter_menu();
+    if(!filters || !AppendMenuW(menu,MF_POPUP|(inventory_allowed?MF_ENABLED:MF_GRAYED),
+                               reinterpret_cast<UINT_PTR>(filters),L"View rules by filter (read-only)")) {
+        if(filters) DestroyMenu(filters);
         DestroyMenu(menu); return nullptr;
     }
     return menu;
@@ -12090,7 +12113,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             if(command==kNativeReviewReceiptCommand || command==kNativeReviewSelectVisibleCommand ||
                command==kNativeReviewPendingFilterCommand || command==kNativeCorrectionRuleDraftCommand ||
                command==kNativeCorrectionRuleJsonCommand || command==kNativeClipboardRuleImpactCommand ||
-               command==kNativeRuleInventoryCommand || command==kNativeRuleInventoryViewCommand ||
+               command==kNativeRuleInventoryCommand || native_rule_inventory_view_filter(command) ||
                command==kNativeCorrectionRuleViewCommand || command==kNativeClipboardRuleViewCommand)
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
             return TRUE;
@@ -13566,9 +13589,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
             return TRUE;
         }
-        if(id==kNativeRuleInventoryCommand || id==kNativeRuleInventoryViewCommand) {
+        const auto inventory_filter=native_rule_inventory_view_filter(id);
+        if(id==kNativeRuleInventoryCommand || inventory_filter) {
             try {
-                if(id==kNativeRuleInventoryViewCommand) show_rule_inventory(dialog,*state);
+                if(inventory_filter) show_rule_inventory(dialog,*state,*inventory_filter);
                 else copy_rule_inventory(dialog,*state);
             }
             catch(const std::exception& error) {
