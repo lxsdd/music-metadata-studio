@@ -1751,12 +1751,19 @@ void run_studio_original_dialog_qa(HWND dialog) {
             const auto browser_apply=[&] {
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_SEARCH,BN_CLICKED),0);
             };
+            const auto browser_expected_count=djmeta::parse_ruleset_json(correction_rules_before).rules.size();
+            require(browser_expected_count>0);
             browser_open();
-            require(state->rule_browser && state->rule_browser->applied &&
-                rule_view_style(browser_list) && rule_view_style(browser_detail) &&
-                !rule_view_style(state->plan_review) && GetFocus()==browser_list &&
-                ListView_GetItemCount(browser_list)>0 &&
-                read_control(dialog,IDC_RULE_BROWSER_DETAIL)==rule_inventory_expected);
+            if(!state->rule_browser) throw std::runtime_error(
+                "Rule browser failed to open: "+to_utf8(read_control(dialog,IDC_BATCH_HINT)));
+            require(state->rule_browser->applied);
+            require(rule_view_style(browser_list) && rule_view_style(browser_detail));
+            require(!rule_view_style(state->plan_review));
+            require(GetFocus()==browser_query);
+            require(ListView_GetSelectedCount(browser_list)==0);
+            require(static_cast<std::size_t>(ListView_GetItemCount(browser_list))==browser_expected_count);
+            require(state->rule_browser->ids.size()==browser_expected_count);
+            require(read_control(dialog,IDC_RULE_BROWSER_DETAIL)==rule_inventory_expected);
             const auto browser_rule_id=state->rule_browser->ids.front();
             ListView_SetItemState(browser_list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
             require(read_control(dialog,IDC_RULE_BROWSER_DETAIL)==

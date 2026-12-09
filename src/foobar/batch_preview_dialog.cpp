@@ -10538,13 +10538,33 @@ void show_rule_browser(HWND dialog,PreviewState& state) {
         populate_rule_browser(state);
         fence.require_current();
         if(!rule_browser_current(state)) return;
-        ShowWindow(state.plan_review,SW_HIDE);
-        for(const int browser_id:{IDC_RULE_BROWSER_FILTER_LABEL,IDC_RULE_BROWSER_FILTER,
-                IDC_RULE_BROWSER_QUERY_LABEL,IDC_RULE_BROWSER_QUERY,IDC_RULE_BROWSER_SEARCH,
-                IDC_RULE_BROWSER_LIST,IDC_RULE_BROWSER_DETAIL})
-            ShowWindow(GetDlgItem(dialog,browser_id),SW_SHOW);
-        layout_rule_browser(state);
-        SetFocus(GetDlgItem(dialog,IDC_RULE_BROWSER_LIST));
+        // Publish the overview as one transition. Focusing a native
+        // single-selection list may select a row implicitly; opening the
+        // browser must instead leave the overview visible until explicit
+        // list interaction. Suppress intermediate native notifications.
+        {
+            RuleBrowserBusy busy(state.rule_browser_busy);
+            for(const int browser_id:{IDC_RULE_BROWSER_FILTER_LABEL,IDC_RULE_BROWSER_FILTER,
+                    IDC_RULE_BROWSER_QUERY_LABEL,IDC_RULE_BROWSER_QUERY,IDC_RULE_BROWSER_SEARCH,
+                    IDC_RULE_BROWSER_LIST,IDC_RULE_BROWSER_DETAIL}) {
+                if(!rule_browser_current(state)) return;
+                ShowWindow(GetDlgItem(dialog,browser_id),SW_SHOW);
+            }
+            if(!rule_browser_current(state)) return;
+            layout_rule_browser(state);
+            SetFocus(GetDlgItem(dialog,IDC_RULE_BROWSER_QUERY));
+            if(!rule_browser_current(state)) return;
+            ShowWindow(state.plan_review,SW_HIDE);
+            const HWND list=GetDlgItem(dialog,IDC_RULE_BROWSER_LIST);
+            ListView_SetItemState(list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+            if(!rule_browser_current(state)) return;
+            set_rule_browser_detail(state,report);
+            fence.require_current();
+            if(!rule_browser_current(state) || !state.rule_browser->applied ||
+               ListView_GetSelectedCount(list)!=0 ||
+               ListView_GetItemCount(list)!=static_cast<int>(state.rule_browser->ids.size()))
+                throw std::runtime_error("Incomplete native rule browser publication.");
+        }
     } catch(...) {
         if(!state.retired) hide_plan_review(state);
         throw;

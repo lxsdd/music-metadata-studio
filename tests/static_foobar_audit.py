@@ -311,6 +311,9 @@ assert "state.rule_browser.reset()" in batch_rules_guard
 assert "invalidate_rule_browser(*state)" in batch_rules_guard
 assert "command==kNativeRuleBrowserCommand" in batch_rules_guard
 assert "native_copy_audit_text_to_clipboard(" not in browser_populate+browser_select
+browser_open=batch_rules_guard.split("void show_rule_browser(",1)[1].split("HMENU create_rule_inventory_filter_menu(",1)[0]
+assert browser_open.index("RuleBrowserBusy busy(state.rule_browser_busy)") < browser_open.index("SetFocus(GetDlgItem(dialog,IDC_RULE_BROWSER_QUERY))") < browser_open.index("ListView_SetItemState(list,-1,0,LVIS_SELECTED|LVIS_FOCUSED)") < browser_open.index("set_rule_browser_detail(state,report)")
+assert "ListView_GetSelectedCount(list)!=0" in browser_open
 precision_entry_dispatch=batch_rules_guard.split("if (id == IDC_METADATA_GENERATE_CUE && HIWORD(wp) == BN_CLICKED)",1)[1].split("if (id == IDC_BATCH_REFRESH",1)[0]
 assert precision_entry_dispatch.count("probe_host_file_readonly(entry.input.source_path)")==1
 assert "deny_entry(L\"BLOCKED: \"+from_utf8(error.what()));\n                return TRUE;" in precision_entry_dispatch
