@@ -1793,6 +1793,31 @@ int main() {
           !djmeta_foobar::native_audit_clipboard_text_is_safe(
               std::wstring(16u*1024u*1024u+1u,L'A')),
           "native complete-audit copy has a visible action and bounded payload");
+    // Deterministic acquisition regression; no actual clipboard ownership
+    // or desktop timing is mocked by the original HWND suite.
+    using ClipboardOpenResult=djmeta_foobar::NativeClipboardOpenResult;
+    const auto clipboard_retry_case=[](const std::vector<ClipboardOpenResult>& sequence,
+        bool expected,std::size_t expected_attempts,std::size_t expected_waits) {
+        std::size_t attempts=0,waits=0;
+        const bool opened=djmeta_foobar::native_clipboard_open_with_contention_retry([&] {
+            check(attempts<sequence.size(),"clipboard retry never exceeds supplied attempts");
+            return sequence[attempts++];
+        },[&](unsigned delay) {
+            check(delay==10u,"clipboard retry has fixed short delay");
+            ++waits;
+        });
+        check(opened==expected && attempts==expected_attempts && waits==expected_waits,
+              "clipboard acquisition retries only bounded contention, stops on success or hard failure");
+    };
+    clipboard_retry_case({ClipboardOpenResult::Opened},true,1,0);
+    clipboard_retry_case({ClipboardOpenResult::Busy,ClipboardOpenResult::Busy,
+        ClipboardOpenResult::Opened},true,3,2);
+    clipboard_retry_case({ClipboardOpenResult::Busy,ClipboardOpenResult::Busy,
+        ClipboardOpenResult::Busy,ClipboardOpenResult::Busy},false,4,3);
+    clipboard_retry_case({ClipboardOpenResult::Failed},false,1,0);
+    clipboard_retry_case({ClipboardOpenResult::Busy,ClipboardOpenResult::Failed},false,2,1);
+    check(!djmeta_foobar::native_open_clipboard_bounded(nullptr),
+          "invalid owner never acquires the clipboard");
     GetWindowTextW(copy_issues,caption,96);
     check(std::wcscmp(caption,L"Copy issues")==0,
           "native attention-only audit has a visible distinct command");

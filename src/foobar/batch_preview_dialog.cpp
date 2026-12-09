@@ -581,8 +581,8 @@ std::string to_utf8(std::wstring_view text) {
 }
 
 std::string read_manual_clipboard_text(HWND dialog, SIZE_T max_bytes=131074) {
-    if (!OpenClipboard(dialog))
-        throw std::runtime_error("Cannot open clipboard.");
+    if (!native_open_clipboard_bounded(dialog))
+        throw std::runtime_error("Cannot open clipboard; retry the explicit action.");
     struct CloseClipboardGuard {
         ~CloseClipboardGuard() { CloseClipboard(); }
     } closer;
@@ -8016,8 +8016,8 @@ void begin_discogs_network(HWND dialog, PreviewState& state,
 void copy_crates_search_text(HWND dialog,std::wstring_view query) {
     if(query.empty() || query.size()>200)
         throw std::invalid_argument("Crates clipboard query is invalid");
-    if(!OpenClipboard(dialog))
-        throw std::runtime_error("Could not open Windows clipboard for Crates search");
+    if(!native_open_clipboard_bounded(dialog))
+        throw std::runtime_error("Clipboard is busy; retry the Crates search copy.");
     struct Close { ~Close(){CloseClipboard();} } closer;
     const auto bytes=(query.size()+1)*sizeof(wchar_t);
     HGLOBAL handle=GlobalAlloc(GMEM_MOVEABLE,bytes);

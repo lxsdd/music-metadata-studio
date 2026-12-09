@@ -666,6 +666,33 @@ inline constexpr NativeWorkspaceCheckScope native_workspace_command_check_scope(
     }
 }
 
+// OpenClipboard is exclusive and can transiently fail while another
+// application is reading the desktop clipboard. Never retry a mutation,
+// never pump messages, and never retry an unknown failure. Only acquisition
+// has a small bounded contention budget.
+enum class NativeClipboardOpenResult { Opened, Busy, Failed };
+template<typename TryOpen,typename Wait>
+bool native_clipboard_open_with_contention_retry(TryOpen&& try_open,Wait&& wait) {
+    constexpr unsigned max_attempts=4;
+    for(unsigned attempt=0;attempt<max_attempts;++attempt) {
+        const auto result=try_open();
+        if(result==NativeClipboardOpenResult::Opened) return true;
+        if(result!=NativeClipboardOpenResult::Busy || attempt+1==max_attempts)
+            return false;
+        wait(10u);
+    }
+    return false;
+}
+inline bool native_open_clipboard_bounded(HWND owner) {
+    return native_clipboard_open_with_contention_retry([&] {
+        if(!IsWindow(owner)) return NativeClipboardOpenResult::Failed;
+        SetLastError(ERROR_SUCCESS);
+        if(OpenClipboard(owner)) return NativeClipboardOpenResult::Opened;
+        return GetLastError()==ERROR_ACCESS_DENIED
+            ? NativeClipboardOpenResult::Busy : NativeClipboardOpenResult::Failed;
+    },[](DWORD milliseconds) { Sleep(milliseconds); });
+}
+
 // Bounded read-only text exports; content depends on the explicit caller.
 inline bool native_audit_clipboard_text_is_safe(std::wstring_view text) noexcept {
     return !text.empty() && text.size()<=16u*1024u*1024u &&
@@ -676,8 +703,8 @@ inline void native_copy_audit_text_to_clipboard(HWND owner,
     if(!native_audit_clipboard_text_is_safe(text) ||
        (expected && !native_audit_clipboard_text_is_safe(*expected)))
         throw std::invalid_argument("Audit clipboard payload invalid or too large");
-    if(!OpenClipboard(owner))
-        throw std::runtime_error("Cannot open clipboard for batch audit");
+    if(!native_open_clipboard_bounded(owner))
+        throw std::runtime_error("Cannot open clipboard for batch audit; retry the copy.");
     struct Close { ~Close(){CloseClipboard();} } closer;
     if(expected) {
         // Compare and replace under one Windows clipboard lock, so another
