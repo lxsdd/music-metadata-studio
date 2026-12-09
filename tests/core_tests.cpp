@@ -531,6 +531,91 @@ void test_readonly_title_version_suffix_diagnostic() {
             "missing TITLE never fabricates a mix");
 }
 
+// Independent reference of the former complete-ledger aggregation. Keep
+// exact order, net-noop suppression, structural identities and safety ranks.
+std::vector<djmeta::Proposal> reference_full_trace_proposals(
+    const djmeta::MetadataDocument& source,const djmeta::AnalysisResult& result) {
+    std::vector<djmeta::Proposal> proposals;
+    for(std::size_t f=0;f<source.fields.size();++f) {
+        const auto& before=source.fields[f];
+        const auto& after=result.canonical_preview.fields[f];
+        for(std::size_t v=0;v<before.values.size();++v) {
+            if(before.values[v]==after.values[v]) continue;
+            djmeta::Proposal p;
+            p.field_index=f;
+            p.value_index=v;
+            p.field=after.name;
+            p.original_value=before.values[v];
+            p.proposed_value=after.values[v];
+            p.safety=djmeta::SafetyClass::Safe;
+            for(const auto& change:result.changes) {
+                if(change.field_index!=f || change.value_index!=v) continue;
+                p.rule_ids.push_back(change.rule_id);
+                p.rationales.push_back(change.rationale);
+                if(change.safety==djmeta::SafetyClass::Review ||
+                   (change.safety==djmeta::SafetyClass::Confident &&
+                    p.safety==djmeta::SafetyClass::Safe))
+                    p.safety=change.safety;
+            }
+            proposals.push_back(std::move(p));
+        }
+    }
+    return proposals;
+}
+
+void test_contiguous_trace_aggregation() {
+    using namespace djmeta;
+    const auto exact=[](std::string id,int priority,std::string before,
+                        std::string after,SafetyClass safety) {
+        return Rule{std::move(id),true,priority,{"TITLE","ARTIST"},
+            MatchKind::Exact,std::move(before),true,TransformKind::ReplaceWith,
+            std::move(after),safety,"exact fixture rationale","fixture",""};
+    };
+    const std::vector<Rule> rules={
+        exact("return",40,"temporary","Return",SafetyClass::Review),
+        exact("alias",30,"Alias","Canonical",SafetyClass::Confident),
+        exact("leave",25,"Return","temporary",SafetyClass::Review),
+        collapse_rule(),trim_rule(),unicode_whitespace_rule(),
+        exact("review",50,"Canonical","Reviewed",SafetyClass::Review)
+    };
+    const MetadataDocument source{{
+        {"TITLE",{"  Alias  ","Return","unchanged","   "}},
+        {"ARTIST",{"  A   B  ","Alias","Return"}},
+        {"title",{"Alias","Reviewed"}},
+        {"CUESHEET",{"  Alias  "}},
+        {"LYRICS",{"line  one\nline two"}},
+        {"CUSTOM",{std::string("\x80",1)+"  "}}
+    }};
+    const auto saved=source;
+    const auto result=Engine{}.analyze(source,rules,"trace-fixture");
+    require(result.proposals==reference_full_trace_proposals(source,result),
+            "contiguous trace differs from complete-ledger aggregation");
+    require(source==saved && result.input_fingerprint==fingerprint(saved),
+            "trace optimization mutated source");
+    require(result.canonical_preview.fields[0].values[1]=="Return" &&
+            result.changes.size()>result.proposals.size(),
+            "net-noop must retain the intermediate trace");
+    for(const auto& proposal:result.proposals)
+        require(!(proposal.field_index==0 && proposal.value_index==1),
+                "net-noop produced a proposal");
+
+    MetadataDocument wide;
+    for(std::size_t f=0;f<32;++f) {
+        MetadataField field{"ARTIST",{}};
+        for(std::size_t v=0;v<64;++v)
+            field.values.push_back(v%4==0?"Return":v%4==1?"  Alias  ":
+                                   v%4==2?"  A   B  ":"unchanged");
+        wide.fields.push_back(std::move(field));
+    }
+    const auto batch=Engine{}.analyze(wide,rules,"trace-wide");
+    require(batch.proposals.size()==1024 && batch.changes.size()==3584,
+            "wide trace fixture counts changed");
+    require(batch.proposals==reference_full_trace_proposals(wide,batch),
+            "wide trace order or provenance differs from reference");
+    require(batch.canonical_preview==Engine{}.analyze(wide,rules,"trace-wide").canonical_preview,
+            "wide trace is not deterministic");
+}
+
 void test_fingerprint_contract() {
     const djmeta::MetadataDocument a{{{"ARTIST", {"A", "B"}}, {"TITLE", {"Track"}}}};
     const djmeta::MetadataDocument b = a;
@@ -565,6 +650,7 @@ int main() {
     test_bridge_metadata_vector_loader();
     test_persisted_ruleset_loader();
     test_fingerprint_contract();
+    test_contiguous_trace_aggregation();
     test_readonly_title_version_suffix_diagnostic();
     test_disabled_semantic_candidates_are_opt_in();
     std::cout << "PASS: djmeta core deterministic preview tests\n";
