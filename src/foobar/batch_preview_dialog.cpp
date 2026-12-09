@@ -288,6 +288,15 @@ struct PreviewState {
     // Explicit, session-only review surface in the existing File plan tab.
     bool plan_review_visible=false;
     bool rule_report_visible=false;
+    struct DetachedRuleEditor {
+        djmeta::Rule baseline;
+        bool imported=false;
+        std::uint64_t generation=0,revision=0,context=0;
+        std::size_t source=0;
+        std::optional<std::string> validated_replacement;
+    };
+    std::optional<DetachedRuleEditor> rule_editor;
+    bool rule_editor_busy=false;
     HWND plan_review=nullptr;
     std::vector<HWND> plan_review_hidden_controls;
     HWND list = nullptr;
@@ -465,6 +474,13 @@ void hide_plan_review(PreviewState& state) {
     state.plan_review_visible=false;
     const bool was_rule_report=state.rule_report_visible;
     state.rule_report_visible=false;
+    state.rule_editor.reset();
+    if(IsWindow(state.dialog)) {
+        for(const int editor_id:{IDC_RULE_DRAFT_REPLACEMENT_LABEL,IDC_RULE_DRAFT_REPLACEMENT,
+                IDC_RULE_DRAFT_PREVIEW,IDC_RULE_DRAFT_RESET,IDC_RULE_DRAFT_COPY})
+            ShowWindow(GetDlgItem(state.dialog,editor_id),SW_HIDE);
+        SetDlgItemTextW(state.dialog,IDC_RULE_DRAFT_REPLACEMENT,L"");
+    }
     auto controls=std::move(state.plan_review_hidden_controls);
     state.plan_review_hidden_controls.clear();
     if(IsWindow(state.plan_review)) {
@@ -10034,8 +10050,11 @@ std::wstring capture_correction_rule_report(const PreviewState& state) {
 void show_rule_report(HWND dialog,PreviewState& state,const std::wstring& report,
     const NativeWorkflowAuditFence& fence);
 
+void show_rule_editor(HWND dialog,PreviewState& state,const djmeta::Rule& draft,
+    bool imported,const std::wstring& report,const NativeWorkflowAuditFence& fence);
+
 void copy_correction_rule_draft(HWND dialog,PreviewState& state,bool json_transfer=false,
-    bool view=false) {
+    bool view=false,bool edit=false) {
     const NativeWorkflowAuditFence view_fence(state);
     if(view) view_fence.require_current();
     // Reject invalid selection before any expensive source work or clipboard mutation.
@@ -10061,7 +10080,11 @@ void copy_correction_rule_draft(HWND dialog,PreviewState& state,bool json_transf
         throw std::invalid_argument("Correction, selection or impact scope changed during recheck.");
     if(view) {
         view_fence.require_current();
-        show_rule_report(dialog,state,report,view_fence);
+        if(edit) {
+            const auto draft=capture_correction_rule(state,
+                djmeta::parse_ruleset_json(state.captured_rules.json).rules);
+            show_rule_editor(dialog,state,draft,false,report,view_fence);
+        } else show_rule_report(dialog,state,report,view_fence);
         return;
     }
     native_copy_audit_text_to_clipboard(dialog,json_transfer?from_utf8(transfer):report);
@@ -10073,7 +10096,7 @@ void copy_correction_rule_draft(HWND dialog,PreviewState& state,bool json_transf
         : L"Disabled REVIEW rule draft and captured-batch impact copied. No rule installed; active rules and decisions unchanged.");
 }
 
-void copy_clipboard_rule_impact(HWND dialog,PreviewState& state,bool view=false) {
+void copy_clipboard_rule_impact(HWND dialog,PreviewState& state,bool view=false,bool edit=false) {
     const NativeWorkflowAuditFence view_fence(state);
     if(view) view_fence.require_current();
     // This scope is the captured batch, independent of proposal selection or
@@ -10101,7 +10124,8 @@ void copy_clipboard_rule_impact(HWND dialog,PreviewState& state,bool view=false)
         throw std::invalid_argument("Clipboard draft, review context or captured sources changed during recheck.");
     if(view) {
         view_fence.require_current();
-        show_rule_report(dialog,state,report,view_fence);
+        if(edit) show_rule_editor(dialog,state,draft,true,report,view_fence);
+        else show_rule_report(dialog,state,report,view_fence);
         return;
     }
     native_copy_audit_text_to_clipboard(dialog,report,std::wstring_view(expected_text));
@@ -10199,6 +10223,110 @@ void show_rule_report(HWND dialog,PreviewState& state,const std::wstring& report
     SetFocus(state.plan_review);
 }
 
+bool rule_editor_current(const PreviewState& state) {
+    return state.rule_editor && state.rule_report_visible && state.plan_review_visible &&
+        rule_inventory_context_current(state) &&
+        state.workspace_generation==state.rule_editor->generation &&
+        state.workflow_revision==state.rule_editor->revision &&
+        state.online_context_version.matches(state.rule_editor->context) &&
+        state.selected_track_index==state.rule_editor->source;
+}
+
+void invalidate_rule_editor_report(PreviewState& state) {
+    if(!state.rule_editor) return;
+    state.rule_editor->validated_replacement.reset();
+    EnableWindow(GetDlgItem(state.dialog,IDC_RULE_DRAFT_COPY),FALSE);
+    SetWindowTextW(state.plan_review,
+        L"Detached rule draft: replacement changed. Preview impact before copying JSON.\r\n"
+        L"Field, original match, priority and REVIEW/disabled status remain fixed.");
+}
+
+void show_rule_editor(HWND dialog,PreviewState& state,const djmeta::Rule& draft,
+    bool imported,const std::wstring& report,const NativeWorkflowAuditFence& fence) {
+    fence.require_current();
+    if(state.rule_editor_busy || state.rule_editor)
+        throw std::invalid_argument("Finish the current detached draft first.");
+    const auto rules=djmeta::parse_ruleset_json(state.captured_rules.json);
+    (void)djmeta::revise_detached_correction_rule(draft,draft.replacement,rules.rules);
+    show_rule_report(dialog,state,report,fence);
+    if(!fence.current() || !state.rule_report_visible || !state.plan_review_visible) {
+        if(!state.retired) hide_plan_review(state);
+        return;
+    }
+    const auto text=from_utf8(draft.replacement);
+    if(!SetDlgItemTextW(dialog,IDC_RULE_DRAFT_REPLACEMENT,text.c_str()) ||
+       read_control(dialog,IDC_RULE_DRAFT_REPLACEMENT)!=text) {
+        hide_plan_review(state);
+        throw std::runtime_error("Cannot display complete detached replacement.");
+    }
+    if(!fence.current() || !state.rule_report_visible || !state.plan_review_visible) {
+        if(!state.retired) hide_plan_review(state);
+        return;
+    }
+    PreviewState::DetachedRuleEditor session;
+    session.baseline=draft; session.imported=imported;
+    session.generation=state.workspace_generation;
+    session.revision=state.workflow_revision;
+    session.context=state.online_context_version.current();
+    session.source=state.selected_track_index;
+    session.validated_replacement=draft.replacement;
+    state.rule_editor=std::move(session);
+    for(const int editor_id:{IDC_RULE_DRAFT_REPLACEMENT_LABEL,IDC_RULE_DRAFT_REPLACEMENT,
+            IDC_RULE_DRAFT_PREVIEW,IDC_RULE_DRAFT_RESET,IDC_RULE_DRAFT_COPY}) {
+        if(!rule_editor_current(state)) return;
+        ShowWindow(GetDlgItem(dialog,editor_id),SW_SHOW);
+    }
+    if(!rule_editor_current(state)) return;
+    EnableWindow(GetDlgItem(dialog,IDC_RULE_DRAFT_COPY),TRUE);
+    SetFocus(GetDlgItem(dialog,IDC_RULE_DRAFT_REPLACEMENT));
+}
+
+// Recheck the whole source batch and exact input before displaying/exporting.
+void update_rule_editor(HWND dialog,PreviewState& state,bool copy_json) {
+    const NativeWorkflowAuditFence fence(state);
+    fence.require_current();
+    if(!rule_editor_current(state) || state.rule_editor_busy)
+        throw std::invalid_argument("Detached rule context changed; reopen the draft.");
+    struct EditorBusyScope {
+        bool& active;
+        explicit EditorBusyScope(bool& value):active(value) { active=true; }
+        ~EditorBusyScope() { active=false; }
+    } busy(state.rule_editor_busy);
+    const auto session=*state.rule_editor;
+    const auto input=to_utf8(read_control(dialog,IDC_RULE_DRAFT_REPLACEMENT));
+    if(copy_json && session.validated_replacement!=std::optional<std::string>(input))
+        throw std::invalid_argument("Preview the current replacement before copying JSON.");
+    const auto require_current=[&] {
+        fence.require_current();
+        if(!rule_editor_current(state) ||
+           state.rule_editor->baseline.id!=session.baseline.id ||
+           to_utf8(read_control(dialog,IDC_RULE_DRAFT_REPLACEMENT))!=input)
+            throw std::invalid_argument("Detached rule or replacement changed during validation.");
+    };
+    const auto capture=[&] {
+        require_current();
+        const auto rules=djmeta::parse_ruleset_json(state.captured_rules.json);
+        const auto revised=djmeta::revise_detached_correction_rule(session.baseline,input,rules.rules);
+        return std::pair{capture_correction_rule_impact_report(state,revised,session.imported),
+                         djmeta::serialize_correction_rule_draft(revised)};
+    };
+    revalidate_workspace(state,true);
+    const auto result=capture();
+    revalidate_workspace(state,true);
+    if(result!=capture()) throw std::invalid_argument("Detached rule impact changed during validation.");
+    require_current();
+    if(!SetWindowTextW(state.plan_review,result.first.c_str()) ||
+       GetWindowTextLengthW(state.plan_review)!=static_cast<int>(result.first.size()))
+        throw std::runtime_error("Cannot display complete detached rule impact.");
+    require_current();
+    state.rule_editor->validated_replacement=input;
+    EnableWindow(GetDlgItem(dialog,IDC_RULE_DRAFT_COPY),TRUE);
+    if(copy_json) {
+        require_current();
+        native_copy_audit_text_to_clipboard(dialog,from_utf8(result.second));
+    }
+}
+
 void show_rule_inventory(HWND dialog,PreviewState& state,NativeRuleInventoryFilter filter) {
     const NativeWorkflowAuditFence fence(state);
     const auto report=checked_rule_inventory(state,filter);
@@ -10272,6 +10400,12 @@ HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=fal
     if(!filters || !AppendMenuW(menu,MF_POPUP|(inventory_allowed?MF_ENABLED:MF_GRAYED),
                                reinterpret_cast<UINT_PTR>(filters),L"View rules by filter (read-only)")) {
         if(filters) DestroyMenu(filters);
+        DestroyMenu(menu); return nullptr;
+    }
+    if(!AppendMenuW(menu,MF_STRING|(draft_allowed?MF_ENABLED:MF_GRAYED),
+                    kNativeCorrectionRuleEditCommand,L"Edit my correction rule draft (preview only)") ||
+       !AppendMenuW(menu,MF_STRING|(clipboard_impact_allowed?MF_ENABLED:MF_GRAYED),
+                    kNativeClipboardRuleEditCommand,L"Edit clipboard rule draft (preview only)")) {
         DestroyMenu(menu); return nullptr;
     }
     return menu;
@@ -10496,6 +10630,13 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
            !(GetWindowLongPtrW(state->plan_review,GWL_STYLE)&ES_READONLY))
             throw std::runtime_error("Required read-only plan review missing.");
         ShowWindow(state->plan_review,SW_HIDE);
+        for(const int editor_id:{IDC_RULE_DRAFT_REPLACEMENT_LABEL,IDC_RULE_DRAFT_REPLACEMENT,
+                IDC_RULE_DRAFT_PREVIEW,IDC_RULE_DRAFT_RESET,IDC_RULE_DRAFT_COPY}) {
+            if(!GetDlgItem(dialog,editor_id))
+                throw std::runtime_error("Required detached rule editor control missing.");
+            ShowWindow(GetDlgItem(dialog,editor_id),SW_HIDE);
+        }
+        SendDlgItemMessageW(dialog,IDC_RULE_DRAFT_REPLACEMENT,EM_SETLIMITTEXT,512,0);
         state->history_list = GetDlgItem(dialog, IDC_BATCH_HISTORY_LIST);
         state->metadata_list = GetDlgItem(dialog, IDC_METADATA_LIST);
         state->musicbrainz_details = GetDlgItem(dialog, IDC_METADATA_MB_DETAILS);
@@ -12114,7 +12255,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                command==kNativeReviewPendingFilterCommand || command==kNativeCorrectionRuleDraftCommand ||
                command==kNativeCorrectionRuleJsonCommand || command==kNativeClipboardRuleImpactCommand ||
                command==kNativeRuleInventoryCommand || native_rule_inventory_view_filter(command) ||
-               command==kNativeCorrectionRuleViewCommand || command==kNativeClipboardRuleViewCommand)
+               command==kNativeCorrectionRuleViewCommand || command==kNativeClipboardRuleViewCommand ||
+               command==kNativeCorrectionRuleEditCommand || command==kNativeClipboardRuleEditCommand)
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
             return TRUE;
         }
@@ -12425,6 +12567,37 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         ((id==IDC_METADATA_GENERATE_CUE || id==IDC_BATCH_REFRESH) &&
          HIWORD(wp)==BN_CLICKED))) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
+        return TRUE;
+    }
+    if(id==IDC_RULE_DRAFT_REPLACEMENT || id==IDC_RULE_DRAFT_PREVIEW ||
+       id==IDC_RULE_DRAFT_RESET || id==IDC_RULE_DRAFT_COPY) {
+        // Hidden/retired controls never acquire authority through a queued command.
+        if(!state->rule_editor || state->rule_editor_busy || state->checking_snapshot)
+            return TRUE;
+        if(!rule_editor_current(*state)) {
+            hide_plan_review(*state);
+            return TRUE;
+        }
+        try {
+            if(id==IDC_RULE_DRAFT_REPLACEMENT && HIWORD(wp)==EN_CHANGE) {
+                invalidate_rule_editor_report(*state);
+            } else if(HIWORD(wp)==BN_CLICKED && id!=IDC_RULE_DRAFT_REPLACEMENT) {
+                if(id==IDC_RULE_DRAFT_RESET) {
+                    const auto baseline_text=from_utf8(state->rule_editor->baseline.replacement);
+                    if(!SetDlgItemTextW(dialog,IDC_RULE_DRAFT_REPLACEMENT,baseline_text.c_str()))
+                        throw std::runtime_error("Cannot reset detached replacement.");
+                    invalidate_rule_editor_report(*state);
+                }
+                update_rule_editor(dialog,*state,id==IDC_RULE_DRAFT_COPY);
+            }
+        } catch(const std::exception& error) {
+            if(rule_editor_current(*state)) {
+                state->rule_editor->validated_replacement.reset();
+                EnableWindow(GetDlgItem(dialog,IDC_RULE_DRAFT_COPY),FALSE);
+                const auto message_text=L"Detached draft blocked: "+from_utf8(error.what());
+                SetWindowTextW(state->plan_review,message_text.c_str());
+            } else if(!state->retired) hide_plan_review(*state);
+        }
         return TRUE;
     }
     if(state->rule_report_visible) {
@@ -13603,8 +13776,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
             return TRUE;
         }
-        if(id==kNativeClipboardRuleImpactCommand || id==kNativeClipboardRuleViewCommand) {
-            try { copy_clipboard_rule_impact(dialog,*state,id==kNativeClipboardRuleViewCommand); }
+        if(id==kNativeClipboardRuleImpactCommand || id==kNativeClipboardRuleViewCommand ||
+           id==kNativeClipboardRuleEditCommand) {
+            try { copy_clipboard_rule_impact(dialog,*state,
+                    id!=kNativeClipboardRuleImpactCommand,id==kNativeClipboardRuleEditCommand); }
             catch(const std::exception& error) {
                 console::print("Music Metadata Studio: clipboard rule impact failed or blocked; no rule installed or media written.");
                 const auto hint=L"Clipboard rule impact blocked: "+from_utf8(error.what());
@@ -13613,9 +13788,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             return TRUE;
         }
         if(id==kNativeCorrectionRuleDraftCommand || id==kNativeCorrectionRuleJsonCommand ||
-           id==kNativeCorrectionRuleViewCommand) {
+           id==kNativeCorrectionRuleViewCommand || id==kNativeCorrectionRuleEditCommand) {
             try { copy_correction_rule_draft(dialog,*state,id==kNativeCorrectionRuleJsonCommand,
-                    id==kNativeCorrectionRuleViewCommand); }
+                    id==kNativeCorrectionRuleViewCommand || id==kNativeCorrectionRuleEditCommand,
+                    id==kNativeCorrectionRuleEditCommand); }
             catch(const std::exception& error) {
                 console::print("Music Metadata Studio: correction rule draft blocked; active rules and media unchanged.");
                 const auto hint=L"Correction rule draft blocked: "+from_utf8(error.what());

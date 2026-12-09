@@ -1593,7 +1593,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 state->preview_history.events().size()==draft_view_history &&
                 state->captured_rules.json==correction_rules_before);
             const HMENU correction_menu=create_normalization_review_copy_menu(false,false,false,false,true);
-            require(correction_menu && GetMenuItemCount(correction_menu)==11 &&
+            require(correction_menu && GetMenuItemCount(correction_menu)==13 &&
                     GetMenuItemID(correction_menu,3)==kNativeCorrectionRuleDraftCommand &&
                     (GetMenuState(correction_menu,3,MF_BYPOSITION)&MF_GRAYED)==0);
             require(GetMenuItemID(correction_menu,4)==kNativeCorrectionRuleJsonCommand &&
@@ -1601,6 +1601,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(GetMenuItemID(correction_menu,8)==kNativeCorrectionRuleViewCommand &&
                 (GetMenuState(correction_menu,8,MF_BYPOSITION)&MF_GRAYED)==0 &&
                 (GetMenuState(correction_menu,9,MF_BYPOSITION)&MF_GRAYED)!=0);
+            require(GetMenuItemID(correction_menu,11)==kNativeCorrectionRuleEditCommand &&
+                (GetMenuState(correction_menu,11,MF_BYPOSITION)&MF_GRAYED)==0 &&
+                (GetMenuState(correction_menu,12,MF_BYPOSITION)&MF_GRAYED)!=0);
             DestroyMenu(correction_menu);
             const auto correction_transfer_expected=djmeta::serialize_correction_rule_draft(capture_correction_rule(
                 *state,djmeta::parse_ruleset_json(state->captured_rules.json).rules));
@@ -1645,13 +1648,16 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(!state->rule_report_visible && !state->plan_review_visible &&
                 read_manual_clipboard_text(dialog)=="Not a correction draft");
             const HMENU clipboard_impact_menu=create_normalization_review_copy_menu(false,false,true,false,false,true);
-            require(clipboard_impact_menu && GetMenuItemCount(clipboard_impact_menu)==11 &&
+            require(clipboard_impact_menu && GetMenuItemCount(clipboard_impact_menu)==13 &&
                     GetMenuItemID(clipboard_impact_menu,5)==kNativeClipboardRuleImpactCommand &&
                     (GetMenuState(clipboard_impact_menu,5,MF_BYPOSITION)&MF_GRAYED)==0 &&
                     (GetMenuState(clipboard_impact_menu,3,MF_BYPOSITION)&MF_GRAYED)!=0);
             require(GetMenuItemID(clipboard_impact_menu,9)==kNativeClipboardRuleViewCommand &&
                 (GetMenuState(clipboard_impact_menu,9,MF_BYPOSITION)&MF_GRAYED)==0 &&
                 (GetMenuState(clipboard_impact_menu,8,MF_BYPOSITION)&MF_GRAYED)!=0);
+            require(GetMenuItemID(clipboard_impact_menu,12)==kNativeClipboardRuleEditCommand &&
+                (GetMenuState(clipboard_impact_menu,12,MF_BYPOSITION)&MF_GRAYED)==0 &&
+                (GetMenuState(clipboard_impact_menu,11,MF_BYPOSITION)&MF_GRAYED)!=0);
             DestroyMenu(clipboard_impact_menu);
             // Rule inventory is independent of selected proposals and Manual
             // decisions. Original Review WM_COMMAND, clipboard and menu.
@@ -1672,7 +1678,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 state->preview_history.events().size()==rule_inventory_history);
             const HMENU rule_inventory_menu=create_normalization_review_copy_menu(
                 false,false,false,false,false,false,true);
-            require(rule_inventory_menu && GetMenuItemCount(rule_inventory_menu)==11 &&
+            require(rule_inventory_menu && GetMenuItemCount(rule_inventory_menu)==13 &&
                 GetMenuItemID(rule_inventory_menu,6)==kNativeRuleInventoryCommand &&
                 (GetMenuState(rule_inventory_menu,6,MF_BYPOSITION)&MF_GRAYED)==0 &&
                 GetMenuItemID(rule_inventory_menu,7)==kNativeRuleInventoryViewCommand &&
@@ -1815,6 +1821,72 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->analyses[0].proposals==correction_proposals_before &&
                     state->review_decisions[0][0].action==djmeta::ReviewAction::ManualValue &&
                     state->review_decisions[0][0].manual_value=="Manual Ω value");
+            // Original resource-backed detached editor: real input, preview,
+            // reset, export, hidden Review isolation and stale refusal.
+            const auto editor_decisions_before=state->review_decisions;
+            const auto editor_history_before=state->preview_history.events().size();
+            const auto editor_send=[&](int editor_id) {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(editor_id,BN_CLICKED),0);
+            };
+            const auto editor_input=GetDlgItem(dialog,IDC_RULE_DRAFT_REPLACEMENT);
+            const auto editor_copy_button=GetDlgItem(dialog,IDC_RULE_DRAFT_COPY);
+            native_copy_audit_text_to_clipboard(dialog,L"Keep editor clipboard");
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeCorrectionRuleEditCommand,0),0);
+            require(state->rule_editor && state->rule_report_visible &&
+                rule_view_style(editor_input) && GetFocus()==editor_input &&
+                read_control(dialog,IDC_RULE_DRAFT_REPLACEMENT)==L"Manual Ω value" &&
+                read_manual_clipboard_text(dialog)=="Keep editor clipboard");
+            SetWindowTextW(editor_input,L"Edited Ω value");
+            require(!IsWindowEnabled(editor_copy_button) &&
+                read_control(dialog,IDC_BATCH_PLAN_REVIEW).find(L"Preview impact before copying JSON")!=std::wstring::npos);
+            editor_send(IDC_RULE_DRAFT_COPY);
+            require(read_manual_clipboard_text(dialog)=="Keep editor clipboard" &&
+                !IsWindowEnabled(editor_copy_button));
+            editor_send(IDC_RULE_DRAFT_PREVIEW);
+            require(IsWindowEnabled(editor_copy_button) &&
+                read_control(dialog,IDC_BATCH_PLAN_REVIEW).find(L"With draft: Edited Ω value")!=std::wstring::npos);
+            editor_send(IDC_RULE_DRAFT_COPY);
+            const auto editor_export=djmeta::parse_correction_rule_draft_transfer(read_manual_clipboard_text(dialog));
+            require(!editor_export.enabled && editor_export.safety==djmeta::SafetyClass::Review &&
+                editor_export.replacement=="Edited Ω value" &&
+                editor_export.id!=state->rule_editor->baseline.id &&
+                editor_export.match_value==state->rule_editor->baseline.match_value);
+            SetWindowTextW(editor_input,L"");
+            editor_send(IDC_RULE_DRAFT_PREVIEW);
+            require(!IsWindowEnabled(editor_copy_button) &&
+                read_control(dialog,IDC_BATCH_PLAN_REVIEW).find(L"Detached draft blocked:")==0);
+            editor_send(IDC_RULE_DRAFT_RESET);
+            require(IsWindowEnabled(editor_copy_button) &&
+                read_control(dialog,IDC_RULE_DRAFT_REPLACEMENT)==L"Manual Ω value" &&
+                read_control(dialog,IDC_BATCH_PLAN_REVIEW)==correction_report);
+            editor_send(IDC_METADATA_ACCEPT);
+            require(state->review_decisions==editor_decisions_before);
+            editor_send(IDC_BATCH_AUDIT);
+            require(!state->rule_editor && !state->rule_report_visible &&
+                !rule_view_style(editor_input) && GetWindowTextLengthW(editor_input)==0 &&
+                ListView_GetSelectedCount(state->metadata_list)==1 &&
+                state->review_decisions==editor_decisions_before);
+            // Imported editor is independent of proposal selection and keeps
+            // original JSON until an explicit, fresh Copy JSON action.
+            native_copy_audit_text_to_clipboard(dialog,clipboard_valid_json);
+            ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeClipboardRuleEditCommand,0),0);
+            require(state->rule_editor && state->rule_editor->imported &&
+                read_manual_clipboard_text(dialog)==correction_transfer_expected &&
+                read_control(dialog,IDC_BATCH_PLAN_REVIEW)==clipboard_impact_report);
+            SetWindowTextW(editor_input,L"Imported edit Ω");
+            state->stale=true;
+            editor_send(IDC_RULE_DRAFT_PREVIEW);
+            require(!state->rule_editor && !state->rule_report_visible &&
+                read_manual_clipboard_text(dialog)==correction_transfer_expected);
+            state->stale=false;
+            editor_send(IDC_RULE_DRAFT_COPY);
+            require(read_manual_clipboard_text(dialog)==correction_transfer_expected &&
+                state->review_decisions==editor_decisions_before &&
+                state->preview_history.events().size()==editor_history_before &&
+                state->captured_rules.json==correction_rules_before &&
+                state->entries[0].staged==correction_staged_before &&
+                state->analyses[0].proposals==correction_proposals_before);
             select_copy_proposals();
             const auto copy_expected=capture_normalization_review_receipt(*state);
             const auto copy_proposals_before=state->analyses[0].proposals;
@@ -1859,7 +1931,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
             require(read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
             const HMENU copy_probe_menu=create_normalization_review_copy_menu(true);
-            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==11 &&
+            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==13 &&
                     GetMenuItemID(copy_probe_menu,0)==kNativeReviewReceiptCommand &&
                     GetMenuItemID(copy_probe_menu,1)==kNativeReviewSelectVisibleCommand);
             DestroyMenu(copy_probe_menu);
@@ -1957,7 +2029,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&foreign_select));
             require(select_rows_read()==selection_before);
             const HMENU select_menu=create_normalization_review_copy_menu(false,true);
-            require(select_menu && GetMenuItemCount(select_menu)==11 &&
+            require(select_menu && GetMenuItemCount(select_menu)==13 &&
                     GetMenuItemID(select_menu,1)==kNativeReviewSelectVisibleCommand &&
                     (GetMenuState(select_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0 &&
                     (GetMenuState(select_menu,1,MF_BYPOSITION)&MF_GRAYED)==0);
@@ -1982,7 +2054,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->review_decisions[0][0].manual_value=="Manual Ω value");
             require(read_control(dialog,IDC_BATCH_HINT).find(L"Pending only (display)")==0);
             const HMENU pending_empty_menu=create_normalization_review_copy_menu(false,false,true,true);
-            require(pending_empty_menu && GetMenuItemCount(pending_empty_menu)==11 &&
+            require(pending_empty_menu && GetMenuItemCount(pending_empty_menu)==13 &&
                     GetMenuItemID(pending_empty_menu,2)==kNativeReviewPendingFilterCommand &&
                     (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_CHECKED)!=0 &&
                     (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_GRAYED)==0);
