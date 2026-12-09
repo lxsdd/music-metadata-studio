@@ -5537,6 +5537,29 @@ std::wstring precision_cue_recheck_source_blocker(
     return {};
 }
 
+// One parent workflow revision must survive BOTH SDK boundaries. A valid
+// final audit alone cannot prove that the preceding source checks belonged
+// to the same plan. In particular do not start a second host call after
+// the first one retired the workspace or rebuilt its review/route state.
+constexpr wchar_t kPrecisionParentChangedDuringValidation[]=
+    L"BLOCKED: Studio context or file plan changed during source validation; reopen Precision CUE.";
+
+template <typename Verify, typename Observe>
+std::wstring precision_cue_validate_captured_source(
+    const NativeWorkflowAuditFence& fence,const PreviewEntry& entry,
+    Verify&& verify,Observe&& observe) {
+    if(!fence.current()) return kPrecisionParentChangedDuringValidation;
+    try { verify(); }
+    catch (...) {
+        return L"BLOCKED: selected physical MP3 snapshot could not be verified; refresh and reopen Precision CUE.";
+    }
+    if(!fence.current()) return kPrecisionParentChangedDuringValidation;
+    const auto blocker=precision_cue_recheck_source_blocker(entry,
+        std::forward<Observe>(observe));
+    if(!fence.current()) return kPrecisionParentChangedDuringValidation;
+    return blocker;
+}
+
 // A native selection/decision callback must never let an unexpected SDK or
 // owner-data exception escape into Precision CUE's review/dispatch path.
 template <typename Check>
@@ -12408,29 +12431,27 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 const auto* live=get_live();
                 if(!live || live->stale || live->refreshing)
                     return L"BLOCKED: source snapshot stale; refresh.";
-                const auto context=live->online_context_version.current();
+                const NativeWorkflowAuditFence fence(*live);
                 const auto decision=current_unified_preview_decision(*live,source_ids.size());
                 if(!decision.preview_allowed) return decision.reason;
+                if(!fence.current()) return kPrecisionParentChangedDuringValidation;
                 const auto selection_blocker=precision_cue_marked_identity_blocker(
                     *live,source_ids,selected);
                 if(!selection_blocker.empty()) return selection_blocker;
+                if(!fence.current()) return kPrecisionParentChangedDuringValidation;
                 std::vector<PreviewEntry> captured;
                 captured.reserve(source_ids.size());
                 for(const auto source:source_ids) captured.push_back(live->entries.at(source));
                 for(const auto& entry:captured) {
                     // Owned input survives a reentrant SDK callback. Never
                     // retain a reference into a possibly replaced live vector.
-                    try { verify_snapshot(entry); }
-                    catch (...) {
-                        return L"BLOCKED: selected physical MP3 snapshot could not be verified; refresh and reopen Precision CUE.";
-                    }
-                    const auto blocker=precision_cue_recheck_source_blocker(
-                        entry,[&] { return probe_host_file_readonly(entry.input.source_path); });
+                    const auto blocker=precision_cue_validate_captured_source(
+                        fence,entry,[&] { verify_snapshot(entry); },
+                        [&] { return probe_host_file_readonly(entry.input.source_path); });
                     if(!blocker.empty()) return blocker;
                     live=get_live();
-                    if(!live || live->stale || live->refreshing ||
-                       !live->online_context_version.matches(context))
-                        return L"BLOCKED: Studio context changed during source validation; reopen Precision CUE.";
+                    if(!live || !fence.current())
+                        return kPrecisionParentChangedDuringValidation;
                 }
                 const auto final_selection=precision_cue_marked_identity_blocker(
                     *live,source_ids,selected);
@@ -12445,6 +12466,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                         return L"BLOCKED: selected MP3 evidence changed during validation; reopen Precision CUE.";
                 }
                 const auto final_decision=current_unified_preview_decision(*live,source_ids.size());
+                if(!fence.current()) return kPrecisionParentChangedDuringValidation;
                 return final_decision.preview_allowed?std::wstring{}:final_decision.reason;
                 });
             };
