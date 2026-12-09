@@ -1713,9 +1713,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 state->review_decisions==rule_inventory_decisions);
             for(const unsigned command:{kNativeRuleEnabledViewCommand,kNativeRuleDisabledViewCommand,
                     kNativeRuleSafeViewCommand,kNativeRuleConfidentViewCommand,kNativeRuleReviewViewCommand}) {
-                const auto filter=native_rule_inventory_view_filter(command);
-                require(filter.has_value());
-                const auto filtered=capture_rule_inventory(*state,*filter);
+                const auto inventory_view_filter=native_rule_inventory_view_filter(command);
+                require(inventory_view_filter.has_value());
+                const auto filtered=capture_rule_inventory(*state,*inventory_view_filter);
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
                 require(state->rule_report_visible && state->plan_review_visible &&
                     read_control(dialog,IDC_BATCH_PLAN_REVIEW)==filtered &&
