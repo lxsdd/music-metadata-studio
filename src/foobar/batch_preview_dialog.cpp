@@ -10460,10 +10460,23 @@ void populate_rule_browser(PreviewState& state) {
             rule->safety==djmeta::SafetyClass::Confident?L"CONFIDENT":L"REVIEW";
         const wchar_t* cells[]{priority.c_str(),rule->enabled?L"Enabled":L"Disabled",safety};
         for(int column=1;column<=3;++column) {
-            LVITEMW cell{}; cell.iSubItem=column; cell.pszText=const_cast<LPWSTR>(cells[column-1]);
-            if(!SendMessageW(list,LVM_SETITEMTEXTW,static_cast<WPARAM>(ordinal),
-                            reinterpret_cast<LPARAM>(&cell)))
-                throw std::runtime_error("Cannot display complete rule table cell.");
+            LVITEMW cell{};
+            cell.mask=LVIF_TEXT; cell.iItem=ordinal; cell.iSubItem=column;
+            cell.pszText=const_cast<LPWSTR>(cells[column-1]);
+            // Use the ordinary stored-item contract, not the owner-data
+            // callback path used by the main Review table.
+            if(!SendMessageW(list,LVM_SETITEMW,0,reinterpret_cast<LPARAM>(&cell)))
+                throw std::runtime_error("Cannot set rule table cell "+std::to_string(column)+
+                    " at row "+std::to_string(ordinal)+".");
+            wchar_t actual[64]{};
+            LVITEMW readback{}; readback.iSubItem=column;
+            readback.pszText=actual; readback.cchTextMax=64;
+            const auto copied=SendMessageW(list,LVM_GETITEMTEXTW,
+                static_cast<WPARAM>(ordinal),reinterpret_cast<LPARAM>(&readback));
+            if(copied<0 || static_cast<std::size_t>(copied)!=std::wstring_view(cells[column-1]).size() ||
+               std::wstring_view(actual)!=cells[column-1])
+                throw std::runtime_error("Rule table cell readback differs at column "+
+                    std::to_string(column)+".");
         }
         if(!rule_browser_current(state)) return;
         state.rule_browser->ids.push_back(rule->id);
@@ -10892,6 +10905,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 throw std::runtime_error("Cannot populate rule browser filters.");
         }
         const HWND rule_list=GetDlgItem(dialog,IDC_RULE_BROWSER_LIST);
+        const auto rule_list_style=GetWindowLongPtrW(rule_list,GWL_STYLE);
+        if((rule_list_style&LVS_TYPEMASK)!=LVS_REPORT || (rule_list_style&LVS_OWNERDATA))
+            throw std::runtime_error("Rule browser requires a stored-item report list.");
+        SendMessageW(rule_list,CCM_SETUNICODEFORMAT,TRUE,0);
         ListView_SetExtendedListViewStyle(rule_list,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);
         add_column(rule_list,0,L"Rule ID",220);
         add_column(rule_list,1,L"Priority",65);
@@ -11431,6 +11448,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                     }
                 }
             }
+            // A dialog procedure handles WM_NOTIFY via DWLP_MSGRESULT.
+            // Zero explicitly permits stored-item changes (LVN_ITEMCHANGING);
+            // never leave a previous notification's veto/result in this slot.
+            SetWindowLongPtrW(dialog,DWLP_MSGRESULT,0);
             return TRUE;
         }
         // Keep owner-data display/tooltip callbacks live, but do not allow

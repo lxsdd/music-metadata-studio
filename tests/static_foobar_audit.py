@@ -304,6 +304,9 @@ browser_populate=batch_rules_guard.split("void populate_rule_browser(",1)[1].spl
 assert browser_populate.index("checked_rule_inventory(state,browser_filter,query)") < browser_populate.index("ListView_InsertItem(")
 assert "native_rule_inventory_order(rules)" in browser_populate
 assert "native_rule_browser_matches(*rule,browser_filter,query,wide)" in browser_populate
+assert "cell.mask=LVIF_TEXT; cell.iItem=ordinal; cell.iSubItem=column" in browser_populate
+assert browser_populate.index("LVM_SETITEMW") < browser_populate.index("LVM_GETITEMTEXTW") < browser_populate.index("state.rule_browser->ids.push_back(rule->id)")
+assert "SetWindowLongPtrW(dialog,DWLP_MSGRESULT,0)" in batch_rules_guard
 browser_select=batch_rules_guard.split("void select_rule_browser_detail(",1)[1].split("void show_rule_browser(",1)[0]
 assert browser_select.index("if(!current_row())") < browser_select.index("checked_rule_inventory(state,browser_filter,query,selected_id)")
 assert "item.lParam==static_cast<LPARAM>(row+1)" in browser_select

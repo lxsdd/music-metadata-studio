@@ -1765,6 +1765,29 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(state->rule_browser->ids.size()==browser_expected_count);
             require(read_control(dialog,IDC_RULE_BROWSER_DETAIL)==rule_inventory_expected);
             const auto browser_rule_id=state->rule_browser->ids.front();
+            const auto browser_rules=djmeta::parse_ruleset_json(correction_rules_before);
+            const auto browser_order=native_rule_inventory_order(browser_rules);
+            for(std::size_t browser_row=0;browser_row<browser_order.size();++browser_row) {
+                const auto* browser_rule=browser_order[browser_row];
+                require(state->rule_browser->ids[browser_row]==browser_rule->id);
+                const std::wstring browser_expected_cells[]{
+                    native_evidence_receipt_escape(from_utf8(browser_rule->id)),
+                    std::to_wstring(browser_rule->priority),
+                    browser_rule->enabled?L"Enabled":L"Disabled",
+                    from_utf8(djmeta::to_string(browser_rule->safety))};
+                for(int browser_column=0;browser_column<4;++browser_column) {
+                    std::wstring browser_cell(browser_expected_cells[browser_column].size()+2,L'\0');
+                    LVITEMW browser_read{};
+                    browser_read.iSubItem=browser_column;
+                    browser_read.pszText=browser_cell.data();
+                    browser_read.cchTextMax=static_cast<int>(browser_cell.size());
+                    const auto browser_length=SendMessageW(browser_list,LVM_GETITEMTEXTW,
+                        static_cast<WPARAM>(browser_row),reinterpret_cast<LPARAM>(&browser_read));
+                    require(browser_length>=0 &&
+                        static_cast<std::size_t>(browser_length)==browser_expected_cells[browser_column].size() &&
+                        std::wstring_view(browser_cell.c_str())==browser_expected_cells[browser_column]);
+                }
+            }
             ListView_SetItemState(browser_list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
             require(read_control(dialog,IDC_RULE_BROWSER_DETAIL)==
                 capture_rule_inventory(*state,NativeRuleInventoryFilter::All,L"",browser_rule_id));
