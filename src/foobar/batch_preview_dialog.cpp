@@ -10086,9 +10086,46 @@ void copy_clipboard_rule_impact(HWND dialog,PreviewState& state) {
         L"Clipboard draft impact copied. Input JSON replaced by a read-only batch report; no rule installed or decisions changed.");
 }
 
+bool rule_inventory_context_current(const PreviewState& state) {
+    return !state.retired && !state.stale && !state.refreshing && !state.checking_snapshot &&
+        state.tabs && TabCtrl_GetCurSel(state.tabs)==1 && state.show_metadata &&
+        !state.show_candidate && !state.existing_tags_view;
+}
+
+std::wstring capture_rule_inventory(const PreviewState& state) {
+    if(!rule_inventory_context_current(state))
+        throw std::invalid_argument("Open current Review before inspecting its rules.");
+    const auto rules=djmeta::parse_ruleset_json(state.captured_rules.json);
+    const auto inventory=native_render_rule_inventory(rules,
+        [](const std::string& value) { return from_utf8(value); });
+    if(!inventory) throw std::invalid_argument("Ruleset inventory is invalid or too large.");
+    return *inventory;
+}
+
+void copy_rule_inventory(HWND dialog,PreviewState& state) {
+    if(!rule_inventory_context_current(state))
+        throw std::invalid_argument("Open current Review before inspecting its rules.");
+    const NativeWorkflowAuditFence fence(state);
+    fence.require_current();
+    const auto captured=state.captured_rules;
+    verify_rules_snapshot(captured);
+    fence.require_current();
+    const auto report=capture_rule_inventory(state);
+    verify_rules_snapshot(captured);
+    fence.require_current();
+    if(!rule_inventory_context_current(state) ||
+       !djmeta::rules_snapshot_matches(captured,state.captured_rules.json,
+                                      state.captured_rules.source_label))
+        throw std::invalid_argument("Ruleset or Review context changed; refresh.");
+    native_copy_audit_text_to_clipboard(dialog,report);
+    if(fence.current() && rule_inventory_context_current(state))
+        SetDlgItemTextW(dialog,IDC_BATCH_HINT,
+            L"Captured normalization rules copied in execution order. No rule or review decision changed.");
+}
+
 HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=false,
     bool pending_allowed=false,bool pending_only=false,bool draft_allowed=false,
-    bool clipboard_impact_allowed=false) {
+    bool clipboard_impact_allowed=false,bool inventory_allowed=false) {
     const HMENU menu=CreatePopupMenu();
     if(menu && !AppendMenuW(menu,MF_STRING|(allowed?MF_ENABLED:MF_GRAYED),kNativeReviewReceiptCommand,
                             L"Copy selected normalization review (Ctrl+C, read-only)")) {
@@ -10116,6 +10153,10 @@ HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=fal
     if(menu && !AppendMenuW(menu,MF_STRING|(clipboard_impact_allowed?MF_ENABLED:MF_GRAYED),
                             kNativeClipboardRuleImpactCommand,
                             L"Copy impact of clipboard rule draft (replaces clipboard; read-only)")) {
+        DestroyMenu(menu); return nullptr;
+    }
+    if(menu && !AppendMenuW(menu,MF_STRING|(inventory_allowed?MF_ENABLED:MF_GRAYED),
+                            kNativeRuleInventoryCommand,L"Copy normalization rule inventory (read-only)")) {
         DestroyMenu(menu); return nullptr;
     }
     return menu;
@@ -11772,6 +11813,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                             "For one Manual scalar correction, Create rule from my correction copies a disabled REVIEW draft with per-source original/active/draft values and exclusion reasons; never installs rules. "
                             "Copy correction rule JSON transfers one disabled rule in the shared schema; never installs it or replaces active rules. "
                             "Copy impact of clipboard rule draft reads one disabled JSON rule and replaces the clipboard with fresh batch impact; no local Manual decision or installation. "
+                            "Copy normalization rule inventory lists the captured rules, enabled state, priority, scope and safety without changing them. "
                             "Ctrl+A selects visible proposals for this track, excluding group headers and collapsed values. "
                             "Ctrl+C or right-click copies "
                             "normalization review evidence. Copy never accepts or writes metadata.");
@@ -11942,7 +11984,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             try { (void)capture_correction_rule(*state,{}); draft_allowed=true; } catch(...) {}
             const HMENU menu=create_normalization_review_copy_menu(allowed,select_allowed,
                 pending_allowed,state->review_pending_only,draft_allowed,
-                pending_allowed && !state->entries.empty() && state->entries.size()<=128);
+                pending_allowed && !state->entries.empty() && state->entries.size()<=128,
+                rule_inventory_context_current(*state));
             if(!menu) return TRUE;
             POINT point{};
             if(lp==static_cast<LPARAM>(-1)) {
@@ -11953,7 +11996,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             DestroyMenu(menu);
             if(command==kNativeReviewReceiptCommand || command==kNativeReviewSelectVisibleCommand ||
                command==kNativeReviewPendingFilterCommand || command==kNativeCorrectionRuleDraftCommand ||
-               command==kNativeCorrectionRuleJsonCommand || command==kNativeClipboardRuleImpactCommand)
+               command==kNativeCorrectionRuleJsonCommand || command==kNativeClipboardRuleImpactCommand ||
+               command==kNativeRuleInventoryCommand)
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
             return TRUE;
         }
@@ -13413,6 +13457,16 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             } catch(const std::exception& error) {
                 const auto hint=L"Original tag action blocked: "+from_utf8(error.what());
                 SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+            }
+            return TRUE;
+        }
+        if(id==kNativeRuleInventoryCommand) {
+            try { copy_rule_inventory(dialog,*state); }
+            catch(const std::exception& error) {
+                if(!state->retired) {
+                    const auto hint=L"Rule inventory blocked: "+from_utf8(error.what());
+                    SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+                }
             }
             return TRUE;
         }

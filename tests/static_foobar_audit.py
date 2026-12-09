@@ -269,6 +269,13 @@ assert "header->code==LVN_ODSTATECHANGED" in batch_rules_guard
 assert "restore_protected_master_marks(*state,changed->iFrom,changed->iTo," in batch_rules_guard
 assert "restore_protected_master_marks(*state,first,last," in batch_rules_guard
 assert "native_restore_online_master_marks(" in batch_rules_guard
+rule_inventory_dispatch=batch_rules_guard.split("void copy_rule_inventory(",1)[1].split("HMENU create_normalization_review_copy_menu",1)[0]
+assert rule_inventory_dispatch.count("verify_rules_snapshot(captured)")==2
+assert rule_inventory_dispatch.index("fence.require_current()") < rule_inventory_dispatch.index("capture_rule_inventory(state)")
+assert rule_inventory_dispatch.rindex("fence.require_current()") < rule_inventory_dispatch.index("native_copy_audit_text_to_clipboard(dialog,report)")
+assert "rules_snapshot_matches(captured,state.captured_rules.json" in rule_inventory_dispatch
+assert "if(id==kNativeRuleInventoryCommand)" in batch_rules_guard
+assert "command==kNativeRuleInventoryCommand" in batch_rules_guard
 precision_entry_dispatch=batch_rules_guard.split("if (id == IDC_METADATA_GENERATE_CUE && HIWORD(wp) == BN_CLICKED)",1)[1].split("if (id == IDC_BATCH_REFRESH",1)[0]
 assert precision_entry_dispatch.count("probe_host_file_readonly(entry.input.source_path)")==1
 assert "deny_entry(L\"BLOCKED: \"+from_utf8(error.what()));\n                return TRUE;" in precision_entry_dispatch
