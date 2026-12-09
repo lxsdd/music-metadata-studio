@@ -1674,8 +1674,8 @@ void copy_reviewed_disc_cue(Workspace& state) {
     buffer[wide.size()]=L'\0';
     GlobalUnlock(clipboard.memory);
     if(!current()) return;
-    if(!OpenClipboard(dialog))
-        throw std::runtime_error("Clipboard is busy; nothing was copied");
+    if(!native_open_clipboard_bounded(dialog))
+        throw std::runtime_error("Clipboard is busy; nothing was copied. Retry the copy.");
     clipboard.opened=true;
     if(!current()) return;
     // EmptyClipboard synchronously notifies its previous owner. A nested

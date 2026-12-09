@@ -1027,6 +1027,10 @@ void run_studio_original_dialog_qa(HWND dialog) {
         update_table(*state);
         require(state->view_order.empty() && ListView_GetSelectedCount(state->list)==0);
         file_scope_buttons(false,false,true);
+        const auto empty_filter_hint=read_control(dialog,IDC_BATCH_HINT);
+        require(empty_filter_hint.find(L"File plan: 0/"+
+            std::to_wstring(state->table.rows.size())+L" visible;")==0 &&
+            empty_filter_hint.find(L"Audit batch: all tracks. No writes.")!=std::wstring::npos);
         state->location_queue=djmeta::BatchLocationQueue::All;
         update_table(*state);
         file_scope_buttons(false,true,true); // no synthetic mark after filter
@@ -1089,6 +1093,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
             read_control(dialog,IDC_BATCH_HINT).find(L"close again")!=std::wstring::npos);
         update_workflow_audit_hint(*state);
         assert_display(checking_decision);
+        require(read_control(dialog,IDC_BATCH_HINT)==
+            checking_decision.reason+L" No writes.");
         state->validation_tab=-1;
         state->checking_snapshot=false;
         update_workflow_audit_hint(*state);
@@ -1108,12 +1114,14 @@ void run_studio_original_dialog_qa(HWND dialog) {
         require(!stale.preview_allowed && stale.reason.find(L"file plan stale")!=std::wstring::npos);
         update_workflow_audit_hint(*state);
         assert_display(stale);
+        require(read_control(dialog,IDC_BATCH_HINT)==stale.reason+L" No writes.");
         file_scope_buttons(false,false,false);
         TabCtrl_SetCurSel(state->tabs,1);
         show_preview_page(dialog,*state,true,false);
         assert_display(stale);
         update_metadata_table(*state);
         assert_display(stale);
+        require(read_control(dialog,IDC_BATCH_HINT)==stale.reason+L" No writes.");
         bool denied=false;
         try { require_precision_cue_entry_review(stale.reason); }
         catch(const std::invalid_argument& error) {

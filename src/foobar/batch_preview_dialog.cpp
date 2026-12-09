@@ -983,48 +983,44 @@ void publish_file_preview_gate(PreviewState& state,bool allowed) {
     update_file_preview_scope_controls(state);
 }
 
+// One compact blocked-state presentation for both parent pages.
+std::wstring joint_preview_blocked_hint(const NativeUnifiedPreviewDecision& gate) {
+    return gate.reason+L" No writes.";
+}
+
 void update_workflow_audit_hint(PreviewState& state) {
     if(!state.dialog || state.show_metadata) return;
-    // A stale synthetic or live file plan may make the raw audit throw.
-    // Render the SAME fail-closed joint decision used by dispatch first;
-    // never let the diagnostic display path abort the original HWND.
     const auto gate=current_unified_preview_decision(
         state,state.entries.size());
     publish_file_preview_gate(state,gate.preview_allowed);
     if(!gate.preview_allowed) {
-        const std::wstring blocked=L"Unified review/file/CUE: "+gate.reason+
-            L" No writes.";
+        const auto blocked=joint_preview_blocked_hint(gate);
         SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
             native_workspace_display_hint(state.stale,blocked.c_str()));
         return;
     }
     const auto audit=djmeta::audit_workflow_preview(
         state.table,state.analyses,state.review_decisions);
-    const std::wstring hint=L"File queue "+std::to_wstring(state.view_order.size())+
-        L"/"+std::to_wstring(state.table.rows.size())+
-        L" visible (whole batch audited). Batch "+std::to_wstring(audit.tracks)+
-        L": local explicit changes "+std::to_wstring(audit.explicit_changed_values)+
-        L" in "+std::to_wstring(audit.normalizer_changed_tracks)+
-        L" tracks; "+std::to_wstring(audit.normalizer_unchanged_tracks)+
-        L" without staged changes; pending tracks "+
-        std::to_wstring(audit.tracks_with_pending)+
-        L" (SAFE "+std::to_wstring(audit.pending_safe_values)+
-        L", semantic "+std::to_wstring(audit.pending_semantic_values)+
-        L"); raw collisions "+std::to_wstring(audit.raw_collision_tracks)+
-        L", FileOps unqualified "+std::to_wstring(audit.file_plan_blocked_tracks)+
-        L". Action-stage filters show BLOCKED / RAW ONLY / SKIP from the "
-        L"complete action ledger; Preview all and Audit still cover hidden "
-        L"rows. No writes.";
-    const auto decision_hint=L" Unified review/file/CUE: "+gate.reason;
+    // Keep the 18-DLU footer short. Audit batch / Copy audit retain the
+    // complete per-track and per-action ledger, including filtered rows.
+    std::wstring hint=L"File plan: "+std::to_wstring(state.view_order.size())+
+        L"/"+std::to_wstring(state.table.rows.size())+L" visible; "+
+        std::to_wstring(audit.tracks_with_pending)+L" tracks pending; "+
+        std::to_wstring(audit.raw_collision_tracks)+L" collisions. ";
     const auto cue_ids=captured_cue_carriers(state);
-    const auto cue_summary=state.cue_inspections.plan.size()==state.entries.size()
-        ? state.cue_inspections.counts(cue_ids) : djmeta::CueQueueCounts{};
-    const auto detailed=hint+decision_hint+(cue_ids.empty() ? std::wstring{} :
-        L" CUE carriers "+std::to_wstring(cue_ids.size())+
-        L", needing inspection "+std::to_wstring(
-            cue_summary.missing+cue_summary.stale+cue_summary.blocked)+L".");
+    if(!cue_ids.empty()) {
+        if(state.cue_inspections.plan.size()!=state.entries.size()) {
+            hint+=L"CUE queue unavailable. ";
+        } else {
+            const auto counts=state.cue_inspections.counts(cue_ids);
+            hint+=L"CUE attention "+std::to_wstring(
+                counts.missing+counts.stale+counts.blocked)+L"/"+
+                std::to_wstring(cue_ids.size())+L". ";
+        }
+    }
+    hint+=gate.reason+L" Audit batch: all tracks. No writes.";
     SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
-        native_workspace_display_hint(state.stale,detailed.c_str()));
+        native_workspace_display_hint(state.stale,hint.c_str()));
 }
 
 std::vector<djmeta::BatchPreviewInputRow> current_batch_route_inputs(
@@ -3293,8 +3289,10 @@ std::wstring master_detail_filter_notice(const PreviewState& state) {
 // Accept/Reject/Reset and Undo; a tab-switch-only suffix goes stale.
 void set_joint_preview_hint(PreviewState& state, const std::wstring& detail) {
     const auto decision=current_unified_preview_decision(state,state.entries.size());
-    const auto hint=detail+master_detail_filter_notice(state)+
-        L" Unified review/file/CUE: "+decision.reason;
+    // Prioritize the exact dispatch blocker over optional track details.
+    const auto hint=decision.preview_allowed
+        ? detail+master_detail_filter_notice(state)+L" "+decision.reason
+        : joint_preview_blocked_hint(decision);
     SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
         native_workspace_display_hint(state.stale,hint.c_str()));
 }
@@ -7966,8 +7964,8 @@ void begin_discogs_network(HWND dialog, PreviewState& state,
 void copy_crates_search_text(HWND dialog,std::wstring_view query) {
     if(query.empty() || query.size()>200)
         throw std::invalid_argument("Crates clipboard query is invalid");
-    if(!OpenClipboard(dialog))
-        throw std::runtime_error("Could not open Windows clipboard for Crates search");
+    if(!native_open_clipboard_bounded(dialog))
+        throw std::runtime_error("Clipboard is busy; retry the Crates search copy.");
     struct Close { ~Close(){CloseClipboard();} } closer;
     const auto bytes=(query.size()+1)*sizeof(wchar_t);
     HGLOBAL handle=GlobalAlloc(GMEM_MOVEABLE,bytes);

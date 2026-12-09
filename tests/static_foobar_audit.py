@@ -3226,3 +3226,7 @@ assert "BLOCKED: target file unqualified." in sdk_sample_pass
 assert "probe_host_file_readonly(path,cancel)" not in cue_literal_targets
 assert "probe_host_file_readonly(path,cancel)" not in cue_shared_pass
 print("PASS: native local-only SDK filename comparison remains advisory; SDK and CUE share parent-first target observation")
+
+# All explicit production clipboard acquisition uses the common bounded helper.
+assert "OpenClipboard(" not in batch_rules_guard
+assert "native_open_clipboard_bounded(dialog)" in batch_rules_guard
