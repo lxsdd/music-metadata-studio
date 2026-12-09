@@ -890,6 +890,54 @@ void run_studio_original_dialog_qa(HWND dialog) {
         require(precision_cue_recheck_source_blocker(
             entry,[&] { return observed; }).empty());
     }
+    // Exercise the production two-boundary validator on the original live
+    // parent HWND with synthetic host observations (no physical file I/O).
+    // Same-context workflow revisions can change without changing marks.
+    {
+        const auto entry=state->entries.at(0);
+        HostFileObservation observed;
+        observed.state=HostFileState::ExistingFile;
+        observed.host_physical_key=entry.observed_physical_key;
+        observed.source_guard=entry.observed_source_guard;
+        const auto revision=state->workflow_revision;
+        const auto context=state->online_context_version.current();
+        struct RestoreRevision {
+            PreviewState& state;
+            std::uint64_t revision;
+            ~RestoreRevision() { state.workflow_revision=revision; }
+        } restore_revision{*state,revision};
+        const NativeWorkflowAuditFence fence(*state);
+        require(fence.current());
+        int verified=0,probed=0;
+        const auto verify=[&] { ++verified; };
+        const auto observe=[&] { ++probed; return observed; };
+        require(precision_cue_validate_captured_source(fence,entry,verify,observe).empty());
+        require(verified==1 && probed==1);
+        // A valid source and unchanged online generation do not permit a
+        // new host probe if the local review/file plan was rebuilt.
+        require(precision_cue_validate_captured_source(fence,entry,[&] {
+            ++verified;
+            ++state->workflow_revision;
+        },observe)==kPrecisionParentChangedDuringValidation);
+        require(verified==2 && probed==1 &&
+            state->online_context_version.matches(context));
+        require(precision_cue_validate_captured_source(fence,entry,verify,observe)
+            ==kPrecisionParentChangedDuringValidation);
+        require(verified==2 && probed==1);
+        state->workflow_revision=revision;
+        const NativeWorkflowAuditFence next(*state);
+        require(precision_cue_validate_captured_source(next,entry,verify,[&] {
+            ++probed;
+            ++state->workflow_revision;
+            return observed;
+        })==kPrecisionParentChangedDuringValidation);
+        require(verified==3 && probed==2 &&
+            state->online_context_version.matches(context));
+        state->workflow_revision=revision;
+        const NativeWorkflowAuditFence restored(*state);
+        require(precision_cue_validate_captured_source(restored,entry,verify,observe).empty());
+        require(verified==4 && probed==3);
+    }
     // The actual Studio callback wrapper must accept a valid decision and
     // convert unexpected selection/owner-data failures into a dispatch blocker.
     require(precision_cue_review_callback_blocker([] { return std::wstring{}; }).empty());

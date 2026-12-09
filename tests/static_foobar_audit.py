@@ -276,9 +276,15 @@ assert "if(get_live()) deny_entry(blocker);\n                return TRUE;" in pr
 assert precision_entry_dispatch.index("if(get_live()) deny_entry(blocker);") < precision_entry_dispatch.index("open_studio_precision_cue_generator(")
 assert precision_entry_dispatch.index("current_unified_preview_decision(*live,source_ids.size())") < precision_entry_dispatch.index("probe_host_file_readonly(entry.input.source_path)")
 for marker in ("GetWindowLongPtrW(dialog,GWLP_USERDATA)!=owner", "g_workspace_generation!=generation",
-               "std::vector<PreviewEntry> captured", "live=get_live();", "online_context_version.matches(context)",
-               "final_selection", "final_decision", "if(get_live()) show_precision_page(*state)"):
+               "std::vector<PreviewEntry> captured", "live=get_live();", "const NativeWorkflowAuditFence fence(*live)",
+               "precision_cue_validate_captured_source(", "final_selection", "final_decision", "if(get_live()) show_precision_page(*state)"):
     assert marker in precision_entry_dispatch, "Precision CUE dispatch lifetime/decision gate missing: "+marker
+precision_source_validation=batch_rules_guard.split("std::wstring precision_cue_validate_captured_source(",1)[1].split("// A native selection/decision callback",1)[0]
+assert precision_source_validation.count("if(!fence.current())")==3
+assert precision_source_validation.index("if(!fence.current())") < precision_source_validation.index("try { verify(); }")
+assert precision_source_validation.index("if(!fence.current())",precision_source_validation.index("try { verify(); }")) < precision_source_validation.index("precision_cue_recheck_source_blocker(")
+assert precision_source_validation.rindex("if(!fence.current())") > precision_source_validation.index("precision_cue_recheck_source_blocker(")
+assert precision_entry_dispatch.index("if(!fence.current())",precision_entry_dispatch.index("const auto final_decision=")) > precision_entry_dispatch.index("const auto final_decision=")
 assert "mark_stale_workspace(state);" in refresh_source.split("} catch (...) {",1)[1]
 
 # Search and release completion for BOTH providers must reject context
