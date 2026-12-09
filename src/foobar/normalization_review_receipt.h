@@ -22,6 +22,8 @@ inline constexpr unsigned kNativeRuleDisabledViewCommand=41555u;
 inline constexpr unsigned kNativeRuleSafeViewCommand=41556u;
 inline constexpr unsigned kNativeRuleConfidentViewCommand=41557u;
 inline constexpr unsigned kNativeRuleReviewViewCommand=41558u;
+inline constexpr unsigned kNativeCorrectionRuleEditCommand=41559u;
+inline constexpr unsigned kNativeClipboardRuleEditCommand=41560u;
 
 enum class NativeRuleInventoryFilter { All, Enabled, Disabled, Safe, Confident, Review };
 inline std::optional<NativeRuleInventoryFilter> native_rule_inventory_view_filter(unsigned command) {
