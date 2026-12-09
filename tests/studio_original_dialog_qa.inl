@@ -1577,7 +1577,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     correction_report.find(L"With draft: Manual Ω value")!=std::wstring::npos &&
                     read_control(dialog,IDC_BATCH_HINT).find(L"Disabled REVIEW rule draft")==0);
             const HMENU correction_menu=create_normalization_review_copy_menu(false,false,false,false,true);
-            require(correction_menu && GetMenuItemCount(correction_menu)==7 &&
+            require(correction_menu && GetMenuItemCount(correction_menu)==8 &&
                     GetMenuItemID(correction_menu,3)==kNativeCorrectionRuleDraftCommand &&
                     (GetMenuState(correction_menu,3,MF_BYPOSITION)&MF_GRAYED)==0);
             require(GetMenuItemID(correction_menu,4)==kNativeCorrectionRuleJsonCommand &&
@@ -1611,7 +1611,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->review_decisions[0][0].action==djmeta::ReviewAction::Pending &&
                     state->review_decisions[0][0].manual_value.empty());
             const HMENU clipboard_impact_menu=create_normalization_review_copy_menu(false,false,true,false,false,true);
-            require(clipboard_impact_menu && GetMenuItemCount(clipboard_impact_menu)==7 &&
+            require(clipboard_impact_menu && GetMenuItemCount(clipboard_impact_menu)==8 &&
                     GetMenuItemID(clipboard_impact_menu,5)==kNativeClipboardRuleImpactCommand &&
                     (GetMenuState(clipboard_impact_menu,5,MF_BYPOSITION)&MF_GRAYED)==0 &&
                     (GetMenuState(clipboard_impact_menu,3,MF_BYPOSITION)&MF_GRAYED)!=0);
@@ -1635,10 +1635,45 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 state->preview_history.events().size()==rule_inventory_history);
             const HMENU rule_inventory_menu=create_normalization_review_copy_menu(
                 false,false,false,false,false,false,true);
-            require(rule_inventory_menu && GetMenuItemCount(rule_inventory_menu)==7 &&
+            require(rule_inventory_menu && GetMenuItemCount(rule_inventory_menu)==8 &&
                 GetMenuItemID(rule_inventory_menu,6)==kNativeRuleInventoryCommand &&
-                (GetMenuState(rule_inventory_menu,6,MF_BYPOSITION)&MF_GRAYED)==0);
+                (GetMenuState(rule_inventory_menu,6,MF_BYPOSITION)&MF_GRAYED)==0 &&
+                GetMenuItemID(rule_inventory_menu,7)==kNativeRuleInventoryViewCommand &&
+                (GetMenuState(rule_inventory_menu,7,MF_BYPOSITION)&MF_GRAYED)==0);
             DestroyMenu(rule_inventory_menu);
+            // The original HWND shows the exact same evidence without
+            // clipboard mutation or another window. Hidden commands cannot
+            // accept a proposal while the inventory is covering Review.
+            const auto rule_view_command=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeRuleInventoryViewCommand,0),0);
+            };
+            const auto rule_view_style=[](HWND window) {
+                return (GetWindowLongPtrW(window,GWL_STYLE)&WS_VISIBLE)!=0;
+            };
+            const auto rule_view_back=GetDlgItem(dialog,IDC_BATCH_AUDIT);
+            const auto rule_view_marks=ListView_GetSelectedCount(state->metadata_list);
+            rule_view_command();
+            require(state->rule_inventory_visible && state->plan_review_visible &&
+                rule_view_style(state->plan_review) && rule_view_style(rule_view_back) &&
+                !rule_view_style(state->metadata_list) && rule_view_style(state->tabs) &&
+                read_control(dialog,IDC_BATCH_PLAN_REVIEW)==rule_inventory_expected &&
+                read_control(dialog,IDC_BATCH_AUDIT)==L"Back to Review" &&
+                GetFocus()==state->plan_review);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_ACCEPT,BN_CLICKED),0);
+            require(state->rule_inventory_visible && state->review_decisions==rule_inventory_decisions);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_AUDIT,BN_CLICKED),0);
+            require(!state->rule_inventory_visible && !state->plan_review_visible &&
+                !rule_view_style(state->plan_review) && !rule_view_style(rule_view_back) &&
+                rule_view_style(state->metadata_list) &&
+                GetWindowTextLengthW(state->plan_review)==0 &&
+                ListView_GetSelectedCount(state->metadata_list)==rule_view_marks &&
+                from_utf8(read_manual_clipboard_text(dialog))==rule_inventory_expected &&
+                state->review_decisions==rule_inventory_decisions);
+            rule_view_command();
+            require(state->rule_inventory_visible);
+            hide_plan_review(*state);
+            require(!state->rule_inventory_visible && !state->plan_review_visible &&
+                !rule_view_style(state->plan_review) && rule_view_style(state->metadata_list));
             const auto rule_inventory_tab=TabCtrl_GetCurSel(state->tabs);
             TabCtrl_SetCurSel(state->tabs,0);
             rule_inventory_command();
@@ -1647,7 +1682,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
             TabCtrl_SetCurSel(state->tabs,rule_inventory_tab);
             state->stale=true;
             rule_inventory_command();
-            require(from_utf8(read_manual_clipboard_text(dialog))==rule_inventory_expected);
+            rule_view_command();
+            require(!state->rule_inventory_visible && !state->plan_review_visible &&
+                from_utf8(read_manual_clipboard_text(dialog))==rule_inventory_expected);
             state->stale=false;
             const auto clipboard_impact_blocked=[&](const std::wstring& input) {
                 native_copy_audit_text_to_clipboard(dialog,input);
@@ -1759,7 +1796,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
             require(read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
             const HMENU copy_probe_menu=create_normalization_review_copy_menu(true);
-            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==7 &&
+            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==8 &&
                     GetMenuItemID(copy_probe_menu,0)==kNativeReviewReceiptCommand &&
                     GetMenuItemID(copy_probe_menu,1)==kNativeReviewSelectVisibleCommand);
             DestroyMenu(copy_probe_menu);
@@ -1767,7 +1804,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(copy_disabled_menu && (GetMenuState(copy_disabled_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0);
             require((GetMenuState(copy_disabled_menu,4,MF_BYPOSITION)&MF_GRAYED)!=0 &&
                     (GetMenuState(copy_disabled_menu,5,MF_BYPOSITION)&MF_GRAYED)!=0 &&
-                    (GetMenuState(copy_disabled_menu,6,MF_BYPOSITION)&MF_GRAYED)!=0);
+                    (GetMenuState(copy_disabled_menu,6,MF_BYPOSITION)&MF_GRAYED)!=0 &&
+                    (GetMenuState(copy_disabled_menu,7,MF_BYPOSITION)&MF_GRAYED)!=0);
             DestroyMenu(copy_disabled_menu);
             wchar_t copy_tooltip[2048]{};
             NMLVGETINFOTIPW copy_help{};
@@ -1856,7 +1894,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&foreign_select));
             require(select_rows_read()==selection_before);
             const HMENU select_menu=create_normalization_review_copy_menu(false,true);
-            require(select_menu && GetMenuItemCount(select_menu)==7 &&
+            require(select_menu && GetMenuItemCount(select_menu)==8 &&
                     GetMenuItemID(select_menu,1)==kNativeReviewSelectVisibleCommand &&
                     (GetMenuState(select_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0 &&
                     (GetMenuState(select_menu,1,MF_BYPOSITION)&MF_GRAYED)==0);
@@ -1881,7 +1919,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->review_decisions[0][0].manual_value=="Manual Ω value");
             require(read_control(dialog,IDC_BATCH_HINT).find(L"Pending only (display)")==0);
             const HMENU pending_empty_menu=create_normalization_review_copy_menu(false,false,true,true);
-            require(pending_empty_menu && GetMenuItemCount(pending_empty_menu)==7 &&
+            require(pending_empty_menu && GetMenuItemCount(pending_empty_menu)==8 &&
                     GetMenuItemID(pending_empty_menu,2)==kNativeReviewPendingFilterCommand &&
                     (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_CHECKED)!=0 &&
                     (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_GRAYED)==0);
