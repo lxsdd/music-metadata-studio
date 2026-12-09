@@ -115,6 +115,40 @@ inline Rule parse_correction_rule_draft_transfer(std::string_view json) {
     return parsed.rules[0];
 }
 
+// Shared admission for detached editing and impact: never silently rebase
+// a stale draft's priority or permit a colliding rule identity.
+inline void require_detached_correction_rule_context(const Rule& draft,
+    const std::vector<Rule>& active_rules) {
+    require_detached_correction_rule(draft);
+    if(active_rules.size()>512)
+        throw std::invalid_argument("Oversized detached correction draft context.");
+    for(const auto& active:active_rules)
+        if(active.id==draft.id || active.priority>=draft.priority)
+            throw std::invalid_argument("Correction draft ID or priority conflicts with active rules.");
+}
+
+// Detached editor contract: only the replacement may change. The exact
+// original match, field, priority, provenance and disabled REVIEW status
+// remain fixed. A changed value gets its canonical new content identity.
+// Neither input nor active rules are mutable through this operation.
+inline Rule revise_detached_correction_rule(const Rule& draft,
+    std::string_view replacement,const std::vector<Rule>& active_rules) {
+    require_detached_correction_rule_context(draft,active_rules);
+    if(replacement.size()>512 || !valid_manual_review_value(replacement) ||
+       replacement==draft.match_value)
+        throw std::invalid_argument("A revised correction needs one changed scalar replacement.");
+    // Validate the old envelope even on an exact no-op; an untrusted
+    // detached value must not escape the same canonical transfer contract.
+    (void)serialize_correction_rule_draft(draft);
+    if(replacement==draft.replacement) return draft;
+    auto revised=draft;
+    revised.replacement=replacement;
+    revised.id=correction_rule_draft_id(revised.fields[0],revised.match_value,revised.replacement);
+    require_detached_correction_rule_context(revised,active_rules);
+    (void)serialize_correction_rule_draft(revised);
+    return revised;
+}
+
 struct CorrectionRuleSample { MetadataDocument original; bool physical=false; };
 enum class CorrectionRuleImpactStatus {
     UnqualifiedSource, TooManyFields, MissingField, DuplicateField, NonScalarField,
@@ -152,12 +186,9 @@ struct CorrectionRuleImpact {
 // Every captured source has one ordered explanation; no source is omitted.
 inline CorrectionRuleImpact preview_correction_rule_impact(const Rule& draft,
     const std::vector<Rule>& active_rules,const std::vector<CorrectionRuleSample>& samples) {
-    require_detached_correction_rule(draft);
-    if(samples.empty() || samples.size()>128 || active_rules.size()>512)
+    require_detached_correction_rule_context(draft,active_rules);
+    if(samples.empty() || samples.size()>128)
         throw std::invalid_argument("Oversized detached correction draft preview.");
-    for(const auto& active:active_rules)
-        if(active.id==draft.id || active.priority>=draft.priority)
-            throw std::invalid_argument("Correction draft ID or priority conflicts with active rules.");
     auto simulated=active_rules;
     auto enabled=draft; enabled.enabled=true; simulated.push_back(std::move(enabled));
     CorrectionRuleImpact result;

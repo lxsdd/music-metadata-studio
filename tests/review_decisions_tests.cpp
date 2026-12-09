@@ -76,6 +76,53 @@ int main() {
           alias_original.fields[1].values==std::vector<std::string>{"keep","ordered"} &&
           alias_analysis.ruleset_revision=="unchanged-revision" && !alias_draft.enabled,
           "same engine impact preserves originals, case, source order and excluded multivalues");
+    // A detached editor must preserve scope and all original review state.
+    const auto edit_before_json=serialize_correction_rule_draft(alias_draft);
+    const auto edit_candidate=revise_detached_correction_rule(alias_draft,"Revised Ω",no_alias_rules);
+    check(edit_candidate.id!=alias_draft.id && edit_candidate.id==
+              correction_rule_draft_id(alias_draft.fields[0],alias_draft.match_value,"Revised Ω") &&
+          edit_candidate.replacement=="Revised Ω" && edit_candidate.fields==alias_draft.fields &&
+          edit_candidate.match_value==alias_draft.match_value && edit_candidate.match==alias_draft.match &&
+          edit_candidate.case_sensitive==alias_draft.case_sensitive &&
+          edit_candidate.priority==alias_draft.priority && edit_candidate.transform==alias_draft.transform &&
+          !edit_candidate.enabled && edit_candidate.safety==SafetyClass::Review &&
+          edit_candidate.source_kind==alias_draft.source_kind &&
+          edit_candidate.rationale==alias_draft.rationale &&
+          edit_candidate.source_reference==alias_draft.source_reference &&
+          serialize_correction_rule_draft(alias_draft)==edit_before_json,
+          "replacement edit preserves exact scope and provenance, reidentifies only the detached copy");
+    const auto edit_json=serialize_correction_rule_draft(edit_candidate);
+    check(serialize_correction_rule_draft(parse_correction_rule_draft_transfer(edit_json))==edit_json &&
+          serialize_correction_rule_draft(revise_detached_correction_rule(
+              alias_draft,alias_draft.replacement,no_alias_rules))==edit_before_json,
+          "edited draft canonical round trip and unchanged edit exact no-op");
+    const auto edit_impact=preview_correction_rule_impact(edit_candidate,no_alias_rules,alias_samples);
+    check(edit_impact.exact_matches==alias_impact.exact_matches &&
+          edit_impact.effective_changes==alias_impact.effective_changes &&
+          edit_impact.rows[0].original==alias_impact.rows[0].original &&
+          edit_impact.rows[0].active_preview==alias_impact.rows[0].active_preview &&
+          edit_impact.rows[0].draft_preview==std::optional<std::string>("Revised Ω") &&
+          alias_impact.rows[0].draft_preview==std::optional<std::string>("Artist Ω") &&
+          Engine{}.analyze(alias_original,{edit_candidate},"detached").canonical_preview==alias_original,
+          "revised draft impact uses the same engine; a disabled edited rule is an exact no-op");
+    for(const auto& edit_invalid:std::vector<std::string>{"","Alias ","line\nfeed",
+            std::string(513,'x'),std::string(1,static_cast<char>(0xC2))})
+        should_reject([&]{(void)revise_detached_correction_rule(alias_draft,edit_invalid,no_alias_rules);},
+                      "unsafe, malformed, unchanged-original or oversized edited replacement is refused");
+    auto edit_conflict=edit_candidate;
+    edit_conflict.priority=alias_draft.priority-1;
+    should_reject([&]{(void)revise_detached_correction_rule(alias_draft,"Revised Ω",{edit_conflict});},
+                  "new content identity cannot collide with an existing rule");
+    edit_conflict=alias_draft;
+    edit_conflict.id="qa.edit.priority";
+    should_reject([&]{(void)revise_detached_correction_rule(alias_draft,"Revised Ω",{edit_conflict});},
+                  "edited draft does not silently rebase conflicting priority");
+    auto edit_invalid_draft=alias_draft; edit_invalid_draft.enabled=true;
+    should_reject([&]{(void)revise_detached_correction_rule(edit_invalid_draft,"Revised Ω",no_alias_rules);},
+                  "an enabled rule cannot be smuggled into detached editing");
+    check(serialize_correction_rule_draft(alias_draft)==edit_before_json &&
+          alias_manual[0].manual_value=="Artist Ω",
+          "failed edits preserve captured draft and manual review");
     const auto ordered_draft=draft_rule_from_correction(alias_original,alias_analysis,alias_manual,0,alias_rules);
     const auto shadowed=preview_correction_rule_impact(ordered_draft,alias_rules,alias_samples);
     check(shadowed.exact_matches==2 && shadowed.effective_changes==0 && shadowed.shadowed==2,
