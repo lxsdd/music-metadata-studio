@@ -10,6 +10,7 @@
 
 #include "djmeta/cue_value_batch_adapter.h"
 #include <cstdint>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -31,9 +32,20 @@ struct NativeHandle {
         value = INVALID_HANDLE_VALUE;
     }
 };
+bool delete_owned_file(HANDLE file) noexcept {
+    FILE_DISPOSITION_INFO disposition{};
+    disposition.DeleteFile=TRUE;
+    return SetFileInformationByHandle(file,FileDispositionInfo,
+        &disposition,static_cast<DWORD>(sizeof(disposition)))!=FALSE;
+}
 struct StageCleanup {
     std::wstring path;
-    ~StageCleanup() { if (!path.empty()) DeleteFileW(path.c_str()); }
+    NativeHandle handle;
+    // Only the handle returned by CREATE_NEW authorizes pre-replacement cleanup.
+    // Once closed for ReplaceFileW, preserve any remaining stage as evidence.
+    ~StageCleanup() {
+        if (handle.valid()) (void)delete_owned_file(handle.value);
+    }
 };
 std::uint64_t joined(DWORD hi, DWORD lo) noexcept {
     return (static_cast<std::uint64_t>(hi) << 32) |
@@ -137,7 +149,65 @@ void write_exact(HANDLE file,std::string_view bytes) {
 ExternalCueCommitResult reject(const char* reason) {
     return {ExternalCueCommitStatus::Refused,reason,{}};
 }
+bool matches_owned_file(HANDLE file,std::string_view key,
+                        std::string_view expected) {
+    const auto before=get_info(file);
+    if (!regular_native_file(before) || physical_key(before)!=key ||
+        read_exact(file)!=expected)
+        return false;
+    const auto after=get_info(file);
+    return regular_native_file(after) && same_source(before,after);
+}
+bool verified_backup(const std::wstring& path,std::string_view key,
+                     std::string_view expected) noexcept {
+    if (path.empty()) return false;
+    try {
+        NativeHandle file(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,
+            nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+        return file.valid() && matches_owned_file(file.value,key,expected);
+    } catch (...) { return false; }
+}
+bool backup_absent(const std::wstring& path) noexcept {
+    return GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES &&
+        GetLastError()==ERROR_FILE_NOT_FOUND;
+}
+void require_backup_absent(const std::wstring& path) {
+    if (!backup_absent(path))
+        throw std::runtime_error("CUE_NATIVE_BACKUP_COLLISION_OR_UNAVAILABLE");
+}
+void create_owned_stage(StageCleanup& stage,const std::wstring& dir) {
+    std::random_device random;
+    constexpr wchar_t hex[]=L"0123456789abcdef";
+    for (unsigned attempt=0;attempt<32;++attempt) {
+        auto path=dir+L"mms-";
+        for (unsigned i=0;i<4;++i) {
+            const auto word=static_cast<std::uint32_t>(random());
+            for (int shift=28;shift>=0;shift-=4)
+                path+=hex[(word>>shift)&0xfu];
+        }
+        path+=L".tmp";
+        if (path.size()+4u>=MAX_PATH)
+            throw std::runtime_error("CUE_NATIVE_STAGE_PATH_TOO_LONG");
+        stage.path=std::move(path);
+        stage.handle.value=CreateFileW(stage.path.c_str(),
+            GENERIC_READ | GENERIC_WRITE | DELETE,0,nullptr,CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        if (stage.handle.valid()) return;
+        const auto error=GetLastError();
+        if (error!=ERROR_FILE_EXISTS && error!=ERROR_ALREADY_EXISTS)
+            throw std::runtime_error("CUE_NATIVE_STAGE_CREATE_FAILED");
+    }
+    throw std::runtime_error("CUE_NATIVE_STAGE_COLLISION_LIMIT");
+}
+#ifdef MMS_CUE_TRANSACTION_TEST
+CueTransactionTestHook transaction_test_hook=nullptr;
+#endif
 } // namespace
+#ifdef MMS_CUE_TRANSACTION_TEST
+void set_cue_transaction_test_hook(CueTransactionTestHook hook) noexcept {
+    transaction_test_hook=hook;
+}
+#endif
 
 ExternalCueCommitResult commit_preflighted_external_cue_windows(
     const std::wstring& native_path,
@@ -166,7 +236,7 @@ ExternalCueCommitResult commit_preflighted_external_cue_windows(
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
     if (!source.valid()) return reject("CUE_NATIVE_SOURCE_LOCK_FAILED");
 
-    bool replaced=false;
+    bool replacement_attempted=false;
     std::wstring backup;
     StageCleanup stage;
     try {
@@ -184,25 +254,18 @@ ExternalCueCommitResult commit_preflighted_external_cue_windows(
             return {ExternalCueCommitStatus::ExactNoop,
                     "CUE_NATIVE_EXACT_NOOP_NO_WRITE",{}};
 
-        // GetTempFileNameW creates a unique file on the SAME volume. No
-        // existing destination is overwritten when staging.
-        wchar_t temp_name[MAX_PATH]{};
-        const auto dir=containing_directory(native_path);
-        if (!GetTempFileNameW(dir.c_str(),L"mms",0,temp_name))
-            throw std::runtime_error("CUE_NATIVE_STAGE_CREATE_FAILED");
-        stage.path=temp_name;
+        // CREATE_NEW gives us an exclusively held same-directory stage
+        // without reopening a name created by another API.
+        create_owned_stage(stage,containing_directory(native_path));
         backup=stage.path+L".bak";
-        if (GetFileAttributesW(backup.c_str())!=INVALID_FILE_ATTRIBUTES)
-            throw std::runtime_error("CUE_NATIVE_BACKUP_COLLISION");
-        NativeHandle staged(CreateFileW(stage.path.c_str(),
-            GENERIC_READ | GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,nullptr));
-        if (!staged.valid())
-            throw std::runtime_error("CUE_NATIVE_STAGE_OPEN_FAILED");
-        write_exact(staged.value,preflight.postimage.bytes);
-        if (read_exact(staged.value)!=preflight.postimage.bytes)
+        require_backup_absent(backup);
+        write_exact(stage.handle.value,preflight.postimage.bytes);
+        if (read_exact(stage.handle.value)!=preflight.postimage.bytes)
             throw std::runtime_error("CUE_NATIVE_STAGE_READBACK_MISMATCH");
-        staged.close();
+        const auto staged_info=get_info(stage.handle.value);
+        if (!regular_native_file(staged_info))
+            throw std::runtime_error("CUE_NATIVE_STAGE_IDENTITY_UNQUALIFIED");
+        const auto staged_key=physical_key(staged_info);
 
         // Recheck both the held inode and current pathname before the one
         // filesystem replacement. Failed checks retain the original file.
@@ -218,34 +281,64 @@ ExternalCueCommitResult commit_preflighted_external_cue_windows(
             throw std::runtime_error("CUE_NATIVE_PATH_CHANGED_WHILE_STAGING");
         current.close();
 
-        // ReplaceFileW preserves Windows metadata and keeps the old file at
-        // a separate backup path. Never truncate the user's only CUE copy.
+        // ReplaceFileW can report failure after moving a file. Never infer
+        // the end state from its boolean result alone.
+#ifdef MMS_CUE_TRANSACTION_TEST
+        if (transaction_test_hook) transaction_test_hook(false,native_path,backup);
+#endif
+        require_backup_absent(backup);
+        // ReplaceFileW opens the replacement itself. The name-based OS
+        // transition cannot be held by the exclusive stage handle.
+        stage.handle.close();
+        replacement_attempted=true;
         if (!ReplaceFileW(native_path.c_str(),stage.path.c_str(),
-                          backup.c_str(),0,nullptr,nullptr))
-            throw std::runtime_error("CUE_NATIVE_ATOMIC_REPLACE_FAILED");
-        replaced=true;
-        NativeHandle final_file(CreateFileW(native_path.c_str(),GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr,OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
-        if (!final_file.valid() ||
-            !regular_native_file(get_info(final_file.value)) ||
-            read_exact(final_file.value)!=preflight.postimage.bytes)
-            throw std::runtime_error("CUE_NATIVE_FINAL_READBACK_MISMATCH");
-        final_file.close();
+                          backup.c_str(),0,nullptr,nullptr)) {
+            const auto error=GetLastError();
+            throw std::runtime_error("CUE_NATIVE_ATOMIC_REPLACE_FAILED_"+
+                                     std::to_string(error));
+        }
         source.close();
-        if (!DeleteFileW(backup.c_str()))
+#ifdef MMS_CUE_TRANSACTION_TEST
+        if (transaction_test_hook) transaction_test_hook(true,native_path,backup);
+#endif
+        // Keep both checked handles against writes and renames while deciding
+        // the result. The new target must have the replacement's physical ID.
+        NativeHandle final_file(CreateFileW(native_path.c_str(),GENERIC_READ,
+            FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+        if (!final_file.valid() ||
+            !matches_owned_file(final_file.value,staged_key,preflight.postimage.bytes))
+            throw std::runtime_error("CUE_NATIVE_FINAL_READBACK_MISMATCH");
+        NativeHandle recovery(CreateFileW(backup.c_str(),GENERIC_READ | DELETE,
+            FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+        if (!recovery.valid()) {
+            if (verified_backup(backup,expected_physical_key,reviewed_source_bytes))
+                return {ExternalCueCommitStatus::BackupRetained,
+                        "CUE_NATIVE_SAVED_BUT_VERIFIED_BACKUP_NOT_DELETABLE",backup};
+            throw std::runtime_error("CUE_NATIVE_BACKUP_UNREADABLE");
+        }
+        if (!matches_owned_file(recovery.value,expected_physical_key,
+                                reviewed_source_bytes))
+            throw std::runtime_error("CUE_NATIVE_BACKUP_IDENTITY_OR_BYTES_UNVERIFIED");
+        if (!delete_owned_file(recovery.value))
             return {ExternalCueCommitStatus::BackupRetained,
-                    "CUE_NATIVE_SAVED_BUT_BACKUP_CLEANUP_FAILED",backup};
+                    "CUE_NATIVE_SAVED_BUT_VERIFIED_BACKUP_CLEANUP_FAILED",backup};
+        recovery.close();
+        if (!backup_absent(backup))
+            throw std::runtime_error("CUE_NATIVE_BACKUP_CLEANUP_UNVERIFIED");
         return {ExternalCueCommitStatus::Committed,
                 "CUE_NATIVE_REPLACED_AND_READBACK_VERIFIED",{}};
     } catch (const std::exception& error) {
-        // Never auto-restore over a potentially changed destination. Retain
-        // the backup for explicit recovery if replacement was uncertain.
-        if (replaced ||
-            (!backup.empty() &&
-             GetFileAttributesW(backup.c_str())!=INVALID_FILE_ATTRIBUTES))
-            return {ExternalCueCommitStatus::BackupRetained,error.what(),backup};
+        // Never automatically restore or delete by name after the attempt.
+        // Report a backup only if its ID and original bytes were observed.
+        if (replacement_attempted) {
+            source.close();
+            const auto verified=verified_backup(backup,expected_physical_key,
+                                                reviewed_source_bytes);
+            return {ExternalCueCommitStatus::OutcomeUncertain,error.what(),
+                    verified ? backup : std::wstring{}};
+        }
         return reject(error.what());
     }
 }

@@ -13692,14 +13692,17 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             case djmeta::online::ExternalCueCommitStatus::ExactNoop:
                 result=L"External CUE unchanged; zero file writes. ";break;
             case djmeta::online::ExternalCueCommitStatus::BackupRetained:
-                result=L"CUE result requires inspection; backup retained. ";break;
+                result=L"CUE saved; verified backup retained. ";break;
+            case djmeta::online::ExternalCueCommitStatus::OutcomeUncertain:
+                result=L"CUE outcome uncertain; inspect files before retrying. ";break;
             default:
-                result=L"External CUE write refused; original retained. ";break;
+                result=L"External CUE write refused before replacement. ";break;
             }
             result+=from_utf8(readable_track_name(reviewed.source_path));
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,result.c_str());
             if(report.status==djmeta::online::ExternalCueCommitStatus::Refused ||
-               report.status==djmeta::online::ExternalCueCommitStatus::BackupRetained) {
+               report.status==djmeta::online::ExternalCueCommitStatus::BackupRetained ||
+               report.status==djmeta::online::ExternalCueCommitStatus::OutcomeUncertain) {
                 auto detail=result+L"\n\n"+from_utf8(report.reason);
                 if(!report.retained_backup.empty())
                     detail+=L"\nBackup: "+report.retained_backup;
