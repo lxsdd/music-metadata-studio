@@ -3210,7 +3210,11 @@ for marker in ("request.apple_only_review=!state.deezer_reference.has_value()",
     assert marker in structured_render, "Missing shared native structured review: "+marker
 assert "make_precision_cue(disc)" not in structured_render
 assert "state.structured_review.reset();" in precision.split("void invalidate_cue_copy(",1)[1].split("void bind_precision_release_review(",1)[0]
-assert "studio_precision_cue_audit_summary(state.dialog,&precision_structured)" in batch_rules_guard
+assert "studio_precision_cue_audit_summary(state.dialog,&precision_structured,&precision_sources)" in batch_rules_guard
+assert "std::move(preview_notice),source_ids)" in batch_rules_guard
+assert "source_ids[index]" in precision
+assert "observed.observed_different_cue!=old_targets[disc].observed_different_cue" in precision
+assert "row.source_index>=state.entries.size()" in batch_rules_guard
 assert "if(!precision_structured.empty())" in batch_rules_guard
 print("PASS: shared native generator and current structured Precision CUE evidence wiring")
 print("PASS: Studio stale/confirmed-refresh/close retire the owned CUE preview")

@@ -623,6 +623,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             reset_disc_controls(*state);
             LocalFile physical{};
             physical.basename="Synthetic-history.mp3";
+            physical.studio_source_index=0;
             physical.duration_ms=60000;
             physical.physical_absolute_path=directory/physical.basename;
             { std::ofstream out(physical.physical_absolute_path,std::ios::binary);
@@ -652,6 +653,10 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 return state->history_preview_sequence;
             };
             const auto first_history_sequence=preview_history_report();
+            // The actual parent audit receives a source-bound advisory row
+            // before edition confirmation; it cannot enable Copy or Save.
+            require(audit_qa().find(L"Precision CUE source #1 / disc 1: 1 tracks; REVIEW required; reference not provided 1")!=std::wstring::npos &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
             require(state->structured_review.has_value() &&
                     state->structured_review->state==djmeta::PrecisionCueStudioHandoffState::RowsRequireReview &&
                     state->structured_review->rows.size()==1);
@@ -691,7 +696,9 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             audit_status(ready_audit);
             require(audit_qa().find(L"Precision CUE structured review: 1 track rows, 1 physical sources; REVIEW required")!=std::wstring::npos);
             ++state->files[0].duration_ms;
-            require(audit_qa().find(L"Precision CUE structured review: stale or unavailable")!=std::wstring::npos);
+            const auto stale_structured=audit_qa();
+            require(stale_structured.find(L"Precision CUE structured review: stale or unavailable")!=std::wstring::npos &&
+                    stale_structured.find(L"Precision CUE source #")==std::wstring::npos);
             --state->files[0].duration_ms;
             {
                 // The actual CUE callback reenters the parent File locations
@@ -718,6 +725,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             require(!IsWindowVisible(dialog) && state->reviewed_cues==history_cues);
             file_plan_current=false;
             audit_status(blocked_audit);
+            require(audit_qa().find(L"Precision CUE source #")==std::wstring::npos);
             file_plan_current=true;
             select_tab(4);
             audit_status(ready_audit);
@@ -928,6 +936,14 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                         state->structured_review->rows[0].reference_track_structure->pregap_frames==75 &&
                         state->disc_report_text.find(L"PREGAP: 75 frame(s)")!=std::wstring::npos);
                 require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_CUE)));
+                const auto reference_audit=audit_qa();
+                require(reference_audit.find(L"Precision CUE source #1 / disc 1: 1 tracks; REVIEW required")!=std::wstring::npos &&
+                        reference_audit.find(L"structure review 1")!=std::wstring::npos);
+                // Replace the same sibling with different reference bytes.
+                { std::ofstream out(cue_target,std::ios::binary|std::ios::app); out<<"REM changed\n"; require(out.good()); }
+                const auto changed_reference=audit_qa();
+                require(changed_reference.find(L"Precision CUE structured review: stale or unavailable")!=std::wstring::npos &&
+                        changed_reference.find(L"Precision CUE source #")==std::wstring::npos);
                 require(fs::remove(cue_target));
             }
             const auto third_history_sequence=preview_history_report();
@@ -970,6 +986,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             for(std::size_t i=0;i<names.size();++i) {
                 LocalFile file{};
                 file.basename=names[i];
+                file.studio_source_index=i==0?7:3; // distinct parent ordinals, not sorted slots
                 file.duration_ms=i==0?120000:60000;
                 file.physical_absolute_path=dir /
                     djmeta::precision_cue_external_detail::utf8_path(file.basename);
@@ -1126,6 +1143,20 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                     state->structured_review->rows[1].physical_selection_index==0 &&
                     state->structured_review->rows[0].cue_frame==0 &&
                     state->structured_review->rows[1].cue_frame==0);
+            {
+                std::vector<StudioCueSourceAuditRow> rows;
+                std::wstring structured;
+                (void)studio_precision_cue_audit_summary(studio,&structured,&rows);
+                require(rows.size()==2 && rows[0].source_index==3 && rows[0].disc_number==1 &&
+                        rows[1].source_index==7 && rows[1].disc_number==2 &&
+                        rows[0].tracks==1 && rows[1].tracks==1);
+                for(const std::size_t changed:{3u,9u}) {
+                    state->files[0].studio_source_index=changed;
+                    (void)studio_precision_cue_audit_summary(studio,&structured,&rows);
+                    require(rows.empty() && structured.find(L"stale or unavailable")!=std::wstring::npos);
+                }
+                state->files[0].studio_source_index=7;
+            }
             {
                 // Native EDIT notifications can reenter Preview or retire the
                 // reviewed album during publication of the outer report.

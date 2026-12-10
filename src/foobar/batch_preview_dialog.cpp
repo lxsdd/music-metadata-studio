@@ -1529,10 +1529,34 @@ std::wstring workflow_audit_summary(
         L" exact no-op sources. Raw names remain advisory, not final FileOps targets.";
     report+=L"\n"+cue_inspection_summary(state);
     std::wstring precision_structured;
-    const auto precision_summary=studio_precision_cue_audit_summary(state.dialog,&precision_structured);
+    std::vector<StudioCueSourceAuditRow> precision_sources;
+    const auto precision_summary=studio_precision_cue_audit_summary(state.dialog,&precision_structured,&precision_sources);
     fence.require_current();
     report+=L"\n"+precision_summary;
     if(!precision_structured.empty()) report+=L"\n"+precision_structured;
+    // The full-batch source order is invariant under the list's sort/filter.
+    // Review evidence is advisory and never changes FileOps readiness.
+    std::optional<std::size_t> previous_source;
+    for(const auto& row:precision_sources) {
+        if(row.source_index>=state.entries.size() ||
+           (previous_source && row.source_index<=*previous_source) || !row.tracks ||
+           row.reference_not_provided+row.reference_exact+row.reference_within_one+
+               row.reference_review+row.reference_unqualified!=row.tracks)
+            throw std::invalid_argument("Precision CUE source ledger changed; preview again.");
+        previous_source=row.source_index;
+        report+=L"\nPrecision CUE source #"+std::to_wstring(row.source_index+1)+
+            L" / disc "+std::to_wstring(row.disc_number)+L": "+
+            std::to_wstring(row.tracks)+L" tracks; "+
+            (row.review_required?L"REVIEW required":L"read-only evidence")+
+            L"; reference not provided "+std::to_wstring(row.reference_not_provided)+
+            L", exact frame "+std::to_wstring(row.reference_exact)+
+            L", within one frame "+std::to_wstring(row.reference_within_one)+
+            L", review "+std::to_wstring(row.reference_review)+
+            L", unqualified "+std::to_wstring(row.reference_unqualified)+
+            L"; structure review "+std::to_wstring(row.structure_review)+
+            L", text review "+std::to_wstring(row.text_review)+
+            L". No audio or write qualification.";
+    }
     if(state.cue_value_preview)
         report+=L"\nCUE: independent read-only postimage; not a batch write.";
     std::size_t listed=0;
@@ -13191,7 +13215,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             if(!get_live()) return TRUE;
             auto preview_notice=make_precision_history_recorder(dialog,source_ids,check_review);
             open_studio_precision_cue_generator(dialog,selected,std::move(check_review),
-                                               std::move(preview_notice));
+                                               std::move(preview_notice),source_ids);
             if(get_live()) show_precision_page(*state);
             return TRUE;
         }
