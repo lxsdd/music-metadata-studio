@@ -166,7 +166,7 @@ struct Workspace {
         unsigned flags = 0;
         RECT original{};
     };
-    std::array<ControlAnchor, 20> anchors{};
+    std::array<ControlAnchor, 21> anchors{};
     int initial_client_width = 0;
     int initial_client_height = 0;
     int min_window_width = 0;
@@ -198,6 +198,12 @@ struct Workspace {
     std::vector<std::size_t> track_report_positions; // same order as structured rows
     std::vector<std::size_t> track_view_order; // filtered native rows -> structured rows
     bool track_navigation_busy=false;
+    bool track_table_initialized=false;
+    const char* track_table_stage="not initialized"; // Path-free native diagnostic, static literal.
+    int track_table_diagnostic_row=-1;
+    int track_table_diagnostic_column=-1;
+    int track_sort_column=-1; // -1 uses the existing view/filter order.
+    bool track_sort_descending=false;
     std::vector<std::optional<djmeta::PrecisionCueReviewedExternalCreate>> reviewed_exports;
     std::string lookup_url; // Input bound to the asynchronous provider request.
     std::string search_query;
@@ -236,6 +242,7 @@ bool precision_lookup_current(const Workspace& state,const LookupJob& job) noexc
 // accumulates rounding drift. No SDK objects or media files are touched.
 constexpr unsigned kGrowWidth = 1, kGrowHeight = 2;
 constexpr unsigned kShiftX = 4, kShiftY = 8;
+constexpr unsigned kGrowHalfHeight = 16, kShiftHalfY = 32, kGrowRemainingHeight = 64;
 
 void capture_precision_window_layout(Workspace& state) noexcept {
     RECT client{}, outer{};
@@ -245,7 +252,7 @@ void capture_precision_window_layout(Workspace& state) noexcept {
     state.initial_client_height = client.bottom - client.top;
     state.min_window_width = outer.right - outer.left;
     state.min_window_height = outer.bottom - outer.top;
-    const std::array<std::pair<int, unsigned>, 20> controls{{
+    const std::array<std::pair<int, unsigned>, 21> controls{{
         {IDC_PRECISION_APPLE_LINK, kGrowWidth},
         {IDC_PRECISION_SEARCH, kShiftX},
         {IDC_PRECISION_ALBUM_RESULTS, kGrowWidth},
@@ -256,7 +263,8 @@ void capture_precision_window_layout(Workspace& state) noexcept {
         {IDC_PRECISION_ASSIGN_DISC, kShiftX},
         {IDC_PRECISION_CLEAR_DISC, kShiftX},
         {IDC_PRECISION_TRACK_PICKER, kGrowWidth},
-        {IDC_PRECISION_PREVIEW_TEXT, kGrowWidth | kGrowHeight},
+        {IDC_PRECISION_TRACK_TABLE, kGrowWidth | kGrowHalfHeight},
+        {IDC_PRECISION_PREVIEW_TEXT, kGrowWidth | kShiftHalfY | kGrowRemainingHeight},
         {IDC_PRECISION_EDITION_CONFIRMED, kShiftY},
         {IDC_PRECISION_OPTIONAL_IMPORT, kShiftY},
         {IDC_PRECISION_OPTIONAL_CLEAR, kShiftY},
@@ -293,11 +301,14 @@ void resize_precision_window_controls(Workspace& state) noexcept {
         if (!child || item.original.right <= item.original.left ||
             item.original.bottom <= item.original.top) continue;
         const int x = item.original.left + ((item.flags & kShiftX) ? dx : 0);
-        const int y = item.original.top + ((item.flags & kShiftY) ? dy : 0);
+        const int y = item.original.top + ((item.flags & kShiftY) ? dy : 0) +
+            ((item.flags & kShiftHalfY) ? dy/2 : 0);
         const int width = item.original.right - item.original.left +
             ((item.flags & kGrowWidth) ? dx : 0);
         const int height = item.original.bottom - item.original.top +
-            ((item.flags & kGrowHeight) ? dy : 0);
+            ((item.flags & kGrowHeight) ? dy : 0) +
+            ((item.flags & kGrowHalfHeight) ? dy/2 : 0) +
+            ((item.flags & kGrowRemainingHeight) ? dy-dy/2 : 0);
         if (width > 0 && height > 0)
             SetWindowPos(child, nullptr, x, y, width, height,
                 SWP_NOACTIVATE | SWP_NOZORDER);
@@ -314,7 +325,7 @@ void install_precision_tooltips(Workspace& state) noexcept {
         state.dialog, nullptr, core_api::get_my_instance(), nullptr);
     if (!tip) return;
     SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 360);
-    static constexpr std::array<std::pair<int, const wchar_t*>, 20> hints{{
+    static constexpr std::array<std::pair<int, const wchar_t*>, 21> hints{{
         {IDC_PRECISION_APPLE_LINK, L"Enter an exact Apple/Deezer album URL or artist and album search terms. Enter searches text or looks up a URL; Escape cancels a lookup or returns to Find. IME and modifier chords do not start requests."},
         {IDC_PRECISION_ALBUM_RESULTS, L"Select one exact album edition. Enter on the closed list looks up that candidate; Enter/Escape in the open list only accepts/cancels its selection. No CUE is approved or written."},
         {IDC_PRECISION_SEARCH, L"Search the official Apple album catalog; select the exact edition."},
@@ -327,6 +338,7 @@ void install_precision_tooltips(Workspace& state) noexcept {
         {IDC_PRECISION_CLEAR_DISC, L"Remove only the selected disc-to-MP3 assignment in memory, so that MP3 can be reassigned. Discard the CUE preview and edition confirmation; other assignments and source files stay unchanged. Choose an assigned disc first."},
         {IDC_PRECISION_TRACK_FILTER, L"Filter or order tracks of the selected disc by reference CUE findings. Missing references are separate; an exact frame is not audio proof. The full report and CUE bytes remain unchanged."},
         {IDC_PRECISION_TRACK_PICKER, L"Choose a track to jump to its exact captured timing and reference evidence. Does not change disc assignment, edition confirmation or Copy/Save readiness."},
+        {IDC_PRECISION_TRACK_TABLE, L"Select a track for its full timing evidence below. Click column headings to sort; click again to reverse. Provider columns show duration differences from Apple in ms, n/a means absent and ! marks an advisory finding. Coarse catalog values are not frame or audio proof."},
         {IDC_PRECISION_OPTIONAL_IMPORT, L"Import one complete, explicitly reviewed Spotify or Amazon offline release from clipboard. Use Copy format for the tab-separated template. No online requests or audio access. Re-preview the mapping after import."},
         {IDC_PRECISION_OPTIONAL_CLEAR, L"Remove all optional offline references from this album. Previous preview and edition confirmation are discarded. No files change."},
         {IDC_PRECISION_OPTIONAL_FORMAT, L"Copy a synthetic tab-separated format template. Replace every example field with independently reviewed release evidence. No provider data is fetched."},
@@ -401,6 +413,8 @@ std::wstring url_entry(HWND dialog) {
 void reset_precision_track_navigation(Workspace& state) noexcept {
     state.track_view_order.clear();
     state.track_report_positions.clear();
+    state.track_sort_column=-1;
+    state.track_sort_descending=false;
     const auto lease=g_precision_owner;
     if(lease.get()!=&state || state.retired) return;
     const auto dialog=state.dialog;
@@ -413,6 +427,11 @@ void reset_precision_track_navigation(Workspace& state) noexcept {
     EnableWindow(GetDlgItem(dialog,IDC_PRECISION_TRACK_FILTER),FALSE);
     if(!current()) return;
     SendDlgItemMessageW(dialog,IDC_PRECISION_TRACK_PICKER,CB_RESETCONTENT,0,0);
+    if(!current()) return;
+    const auto table=GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE);
+    EnableWindow(table,FALSE);
+    if(!current()) return;
+    SendMessageW(table,LVM_DELETEALLITEMS,0,0);
 }
 
 void show_text(HWND dialog, std::wstring_view value) {
@@ -884,6 +903,94 @@ unsigned precision_reference_priority(const djmeta::PrecisionCueStudioReviewRow&
     return 3;
 }
 
+// One projection of the existing structured report: no second evidence store.
+constexpr int kPrecisionTrackColumns=8;
+using PrecisionTrackCells=std::array<std::wstring,kPrecisionTrackColumns>;
+
+const djmeta::PrecisionCueStudioOptionalTrackEvidence* precision_optional_track(
+    const djmeta::PrecisionCueStudioReviewRow& row,std::string_view provider) noexcept {
+    for(const auto& item:row.optional_track_evidence)
+        if(item.provider==provider) return &item;
+    return nullptr;
+}
+
+std::optional<std::int64_t> precision_track_sort_value(
+    const djmeta::PrecisionCueStudioReviewRow& row,int column) noexcept {
+    switch(column) {
+    case 0: return row.track_number;
+    case 2: return row.cue_frame;
+    case 3: return row.catalog_track_duration_ms;
+    case 4: return row.signed_corroborating_track_delta_ms;
+    case 5: if(const auto* item=precision_optional_track(row,"spotify"))
+                return item->signed_track_duration_delta_ms;
+            break;
+    case 6: if(const auto* item=precision_optional_track(row,"amazon_music"))
+                return item->signed_track_duration_delta_ms;
+            break;
+    case 7: return precision_reference_priority(row);
+    }
+    return std::nullopt;
+}
+
+PrecisionTrackCells precision_track_cells(const djmeta::PrecisionCueStudioReviewRow& row) {
+    const auto delta=[](std::optional<std::int64_t> value) {
+        if(!value) return std::wstring(L"n/a");
+        return std::wstring(*value>=0?L"+":L"")+std::to_wstring(*value);
+    };
+    const auto optional_delta=[&](std::string_view provider) {
+        const auto* item=precision_optional_track(row,provider);
+        if(!item) return std::wstring(L"n/a");
+        auto text=delta(item->signed_track_duration_delta_ms);
+        using Start=djmeta::PrecisionCueStudioOptionalStartState;
+        if(item->conservative_comparison_resolution_ms>1) text+=L" (coarse)";
+        if(item->disc_tail_duration_disagreement || item->same_frame_duration_disagreement ||
+           item->start_state==Start::WithinOneFrameReview ||
+           item->start_state==Start::StartBoundaryDisagreementReview) text+=L" !";
+        return text;
+    };
+    auto deezer=delta(row.signed_corroborating_track_delta_ms);
+    if(row.signed_corroborating_track_delta_ms) deezer+=L" (coarse)";
+    const auto priority=precision_reference_priority(row);
+    return {std::to_wstring(row.track_number),from_utf8(row.title),
+        from_utf8(djmeta::cue_frame_to_index(row.cue_frame)),
+        std::to_wstring(row.catalog_track_duration_ms),std::move(deezer),
+        optional_delta("spotify"),optional_delta("amazon_music"),
+        priority==0?L"REVIEW":priority==1?L"Within 1 frame":
+        priority==2?L"No reference":L"Exact frame"};
+}
+
+bool initialize_precision_track_table(Workspace& state) {
+    const auto dialog=state.dialog;
+    const auto current=[&] { return precision_workspace_is_current(dialog,&state); };
+    state.track_table_stage="initialize HWND";
+    const auto table=GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE);
+    if(!table) throw std::runtime_error("Missing native track table");
+    state.track_table_stage="initialize full-row style";
+    SendMessageW(table,LVM_SETEXTENDEDLISTVIEWSTYLE,LVS_EX_FULLROWSELECT,LVS_EX_FULLROWSELECT);
+    if(!current()) return false;
+    const auto style=SendMessageW(table,LVM_GETEXTENDEDLISTVIEWSTYLE,0,0);
+    if(!current()) return false;
+    if(!(style&LVS_EX_FULLROWSELECT)) throw std::runtime_error("Missing full-row selection style");
+    state.track_table_stage="initialize columns";
+    constexpr std::array<const wchar_t*,kPrecisionTrackColumns> names{
+        L"#",L"Track",L"CUE start",L"Apple ms",L"Deezer diff ms",L"Spotify diff ms",L"Amazon diff ms",L"Reference CUE"};
+    constexpr std::array<int,kPrecisionTrackColumns> widths{22,105,52,50,73,73,73,80};
+    for(int col=0;col<kPrecisionTrackColumns;++col) {
+        RECT units{0,0,widths[col],0};
+        MapDialogRect(dialog,&units);
+        LVCOLUMNW item{};
+        item.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_FMT;
+        item.pszText=const_cast<wchar_t*>(names[col]);
+        item.cx=units.right;
+        item.fmt=col==1 || col==7?LVCFMT_LEFT:LVCFMT_RIGHT;
+        const auto inserted=SendMessageW(table,LVM_INSERTCOLUMNW,col,reinterpret_cast<LPARAM>(&item));
+        if(!current()) return false;
+        if(inserted!=col) throw std::runtime_error("Cannot initialize native track table");
+    }
+    state.track_table_stage="initialized";
+    return true;
+}
+
 void rebuild_precision_track_navigation(Workspace& state) {
     const auto lease=g_precision_owner;
     if(lease.get()!=&state || state.retired || state.track_navigation_busy) return;
@@ -898,7 +1005,29 @@ void rebuild_precision_track_navigation(Workspace& state) {
     state.track_view_order.clear();
     const HWND picker=GetDlgItem(dialog,IDC_PRECISION_TRACK_PICKER);
     const HWND filter=GetDlgItem(dialog,IDC_PRECISION_TRACK_FILTER);
-    if(!picker || !filter) return;
+    const HWND table=GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE);
+    if(!picker || !filter || !table || !state.track_table_initialized) {
+        reset_precision_track_navigation(state);
+        return;
+    }
+    state.track_table_diagnostic_row=-1;
+    state.track_table_diagnostic_column=-1;
+    state.track_table_stage="disable and clear old rows";
+    EnableWindow(table,FALSE);
+    if(!current()) return;
+    // An already empty native table is a successful no-op. Verify the
+    // postcondition rather than requiring a mutation on an empty control.
+    const auto previous_count=SendMessageW(table,LVM_GETITEMCOUNT,0,0);
+    if(!current()) return;
+    if(previous_count<0) throw std::runtime_error("Invalid old track count");
+    if(previous_count>0) {
+        SendMessageW(table,LVM_DELETEALLITEMS,0,0);
+        if(!current()) return;
+        const auto remaining=SendMessageW(table,LVM_GETITEMCOUNT,0,0);
+        if(!current()) return;
+        if(remaining!=0) throw std::runtime_error("Cannot clear track table");
+    }
+    state.track_table_stage="reset picker";
     EnableWindow(picker,FALSE);
     if(!current()) return;
     SendMessageW(picker,CB_RESETCONTENT,0,0);
@@ -908,6 +1037,7 @@ void rebuild_precision_track_navigation(Workspace& state) {
         EnableWindow(filter,FALSE);
         return;
     }
+    state.track_table_stage="read disc and filter";
     const auto disc=SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
     if(!current()) return;
     const auto mode=SendMessageW(filter,CB_GETCURSEL,0,0);
@@ -927,8 +1057,21 @@ void rebuild_precision_track_navigation(Workspace& state) {
     if(mode==1) std::stable_sort(order.begin(),order.end(),[&](auto a,auto b) {
         return precision_reference_priority(rows[a])<precision_reference_priority(rows[b]);
     });
+    if(state.track_sort_column>=0 && state.track_sort_column<kPrecisionTrackColumns) {
+        const auto column=state.track_sort_column;
+        const auto descending=state.track_sort_descending;
+        std::stable_sort(order.begin(),order.end(),[&](auto a,auto b) {
+            if(column==1) return descending?rows[b].title<rows[a].title:rows[a].title<rows[b].title;
+            const auto left=precision_track_sort_value(rows[a],column);
+            const auto right=precision_track_sort_value(rows[b],column);
+            if(left.has_value()!=right.has_value()) return left.has_value(); // missing last in both directions
+            if(!left) return false;
+            return descending?*right<*left:*left<*right;
+        });
+    }
     // Own display strings before any native message can retire the model.
     std::vector<std::wstring> labels;
+    std::vector<PrecisionTrackCells> cells;
     for(const auto index:order) {
         const auto& row=rows[index];
         const auto priority=precision_reference_priority(row);
@@ -936,7 +1079,9 @@ void rebuild_precision_track_navigation(Workspace& state) {
             priority==1?L"Within one frame":priority==2?L"No reference":L"Exact frame";
         labels.push_back(L"Track "+std::to_wstring(row.track_number)+L" | "+
             from_utf8(djmeta::cue_frame_to_index(row.cue_frame))+L" | "+status+L" | "+from_utf8(row.title));
+        cells.push_back(precision_track_cells(row));
     }
+    state.track_table_stage="populate picker";
     const auto placeholder=order.empty()?L"No tracks in this view":L"Choose a track...";
     if(SendMessageW(picker,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(placeholder))!=0 || !current()) return;
     for(std::size_t i=0;i<order.size();++i) {
@@ -945,12 +1090,99 @@ void rebuild_precision_track_navigation(Workspace& state) {
         if(SendMessageW(picker,CB_SETITEMDATA,static_cast<WPARAM>(inserted),static_cast<LPARAM>(order[i]))==CB_ERR ||
            !current()) return;
     }
+    for(std::size_t i=0;i<order.size();++i) {
+        state.track_table_stage="insert native row";
+        state.track_table_diagnostic_row=static_cast<int>(i);
+        state.track_table_diagnostic_column=0;
+        LVITEMW item{};
+        item.mask=LVIF_TEXT|LVIF_PARAM;
+        item.iItem=static_cast<int>(i);
+        item.pszText=cells[i][0].data();
+        item.lParam=static_cast<LPARAM>(order[i]);
+        const auto inserted=SendMessageW(table,LVM_INSERTITEMW,0,reinterpret_cast<LPARAM>(&item));
+        if(!current()) return;
+        if(inserted!=static_cast<LRESULT>(i)) throw std::runtime_error("Cannot insert track table row");
+        for(int col=0;col<kPrecisionTrackColumns;++col) {
+            state.track_table_diagnostic_column=col;
+            const auto& expected=cells[i][col];
+            // Use the same stored-item contract as Studio's native Rule
+            // Browser. The shorter SETITEMTEXT route failed in both hosts.
+            if(col!=0) {
+                state.track_table_stage="write native stored subitem";
+                LVITEMW cell{};
+                cell.mask=LVIF_TEXT;
+                cell.iItem=static_cast<int>(i);
+                cell.iSubItem=col;
+                cell.pszText=cells[i][col].data();
+                const auto written=SendMessageW(table,LVM_SETITEMW,0,reinterpret_cast<LPARAM>(&cell));
+                if(!current()) return;
+                if(!written) throw std::runtime_error("Cannot render track table cell");
+            }
+            state.track_table_stage="verify native stored cell";
+            if(expected.size()>static_cast<std::size_t>((std::numeric_limits<int>::max)())-2)
+                throw std::runtime_error("Track table cell exceeds native text range");
+            // Include room for an unexpected additional character; an
+            // equal prefix of a longer native value is not a valid match.
+            std::vector<wchar_t> actual(expected.size()+2,L'\0');
+            LVITEMW readback{};
+            readback.iSubItem=col;
+            readback.pszText=actual.data();
+            readback.cchTextMax=static_cast<int>(actual.size());
+            const auto copied=SendMessageW(table,LVM_GETITEMTEXTW,static_cast<WPARAM>(i),
+                reinterpret_cast<LPARAM>(&readback));
+            if(!current()) return;
+            if(copied<0 || static_cast<std::size_t>(copied)!=expected.size() ||
+               std::wstring_view(actual.data(),expected.size())!=expected)
+                throw std::runtime_error("Track table cell readback differs");
+        }
+        state.track_table_stage="verify native row identity";
+        LVITEMW identity{};
+        identity.mask=LVIF_PARAM;
+        identity.iItem=static_cast<int>(i);
+        const auto read=SendMessageW(table,LVM_GETITEMW,0,reinterpret_cast<LPARAM>(&identity));
+        if(!current()) return;
+        if(!read || identity.lParam!=static_cast<LPARAM>(order[i]))
+            throw std::runtime_error("Track table row identity differs");
+    }
     SendMessageW(picker,CB_SETCURSEL,0,0);
     if(!current()) return;
+    state.track_table_diagnostic_row=-1;
+    state.track_table_diagnostic_column=-1;
+    state.track_table_stage="read native header";
+    const auto header=reinterpret_cast<HWND>(SendMessageW(table,LVM_GETHEADER,0,0));
+    if(!current()) return;
+    if(!header) throw std::runtime_error("Missing native track table header");
+    for(int col=0;col<kPrecisionTrackColumns;++col) {
+        HDITEMW item{};
+        item.mask=HDI_FORMAT;
+        const auto read=SendMessageW(header,HDM_GETITEMW,col,reinterpret_cast<LPARAM>(&item));
+        if(!current()) return;
+        if(!read) throw std::runtime_error("Cannot read track header");
+        const auto original_format=item.fmt;
+        item.fmt&=~(HDF_SORTUP|HDF_SORTDOWN);
+        if(col==state.track_sort_column)
+            item.fmt|=state.track_sort_descending?HDF_SORTDOWN:HDF_SORTUP;
+        if(item.fmt!=original_format) {
+            state.track_table_stage="write native sort direction";
+            const auto written=SendMessageW(header,HDM_SETITEMW,col,reinterpret_cast<LPARAM>(&item));
+            if(!current()) return;
+            if(!written) throw std::runtime_error("Cannot render track sort direction");
+        }
+    }
+    state.track_table_stage="verify row count";
+    const auto rendered_count=SendMessageW(table,LVM_GETITEMCOUNT,0,0);
+    if(!current()) return;
+    if(rendered_count!=static_cast<LRESULT>(order.size()))
+        throw std::runtime_error("Track table row count mismatch");
     state.track_view_order=std::move(order);
+    state.track_table_stage="enable current navigation";
     EnableWindow(filter,TRUE);
     if(!current()) return;
     EnableWindow(picker,!state.track_view_order.empty());
+    if(!current()) return;
+    EnableWindow(table,!state.track_view_order.empty());
+    if(!current()) return;
+    state.track_table_stage="ready";
 }
 
 void navigate_precision_track_selection(Workspace& state) {
@@ -979,7 +1211,70 @@ void navigate_precision_track_selection(Workspace& state) {
         invalidate_cue_copy(state);
         return;
     }
+    const auto table=GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE);
+    const auto table_row=static_cast<int>(chosen-1);
+    LVITEMW item{};
+    item.mask=LVIF_PARAM;
+    item.iItem=table_row;
+    const auto table_count=SendMessageW(table,LVM_GETITEMCOUNT,0,0);
+    if(!current()) return;
+    const auto read=SendMessageW(table,LVM_GETITEMW,0,reinterpret_cast<LPARAM>(&item));
+    if(!current()) return;
+    if(!read || table_count!=static_cast<LRESULT>(state.track_view_order.size()) ||
+       item.lParam<0 || static_cast<std::size_t>(item.lParam)!=index) {
+        invalidate_cue_copy(state);
+        return;
+    }
+    // Synchronize the alternative native selectors without recursive notifications.
+    state.track_navigation_busy=true;
+    struct Sync { Workspace& state; ~Sync(){state.track_navigation_busy=false;} } sync{state};
+    const auto selected=SendMessageW(table,LVM_GETNEXTITEM,static_cast<WPARAM>(-1),LVNI_SELECTED);
+    if(!current()) return;
+    if(selected!=table_row) {
+        LVITEMW selection{};
+        selection.stateMask=LVIS_SELECTED|LVIS_FOCUSED;
+        SendMessageW(table,LVM_SETITEMSTATE,static_cast<WPARAM>(-1),reinterpret_cast<LPARAM>(&selection));
+        if(!current()) return;
+        selection.state=LVIS_SELECTED|LVIS_FOCUSED;
+        const auto written=SendMessageW(table,LVM_SETITEMSTATE,table_row,reinterpret_cast<LPARAM>(&selection));
+        if(!current()) return;
+        if(!written) { invalidate_cue_copy(state); return; }
+    }
+    SendMessageW(table,LVM_ENSUREVISIBLE,table_row,FALSE);
+    if(!current()) return;
     (void)navigate_precision_report_position(state,state.track_report_positions[index]);
+}
+
+void navigate_precision_table_selection(Workspace& state,int row) {
+    const auto lease=g_precision_owner;
+    if(lease.get()!=&state || state.retired || state.track_navigation_busy ||
+       !state.reviewed_preview_ready || !state.structured_review || row<0) return;
+    const auto dialog=state.dialog;
+    const auto revision=state.review_revision,action=state.action_revision;
+    const auto current=[&] {
+        return precision_workspace_is_current(dialog,&state) && state.review_revision==revision &&
+            state.action_revision==action;
+    };
+    const auto table=GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE);
+    if(!IsWindowEnabled(table)) return;
+    const auto selected=SendMessageW(table,LVM_GETNEXTITEM,static_cast<WPARAM>(-1),LVNI_SELECTED);
+    if(!current() || selected!=row) return;
+    const auto count=SendMessageW(table,LVM_GETITEMCOUNT,0,0);
+    if(!current()) return;
+    LVITEMW item{};
+    item.mask=LVIF_PARAM; item.iItem=row;
+    const auto read=SendMessageW(table,LVM_GETITEMW,0,reinterpret_cast<LPARAM>(&item));
+    if(!current()) return;
+    if(!read || count!=static_cast<LRESULT>(state.track_view_order.size()) ||
+       static_cast<std::size_t>(row)>=state.track_view_order.size() ||
+       item.lParam<0 || static_cast<std::size_t>(item.lParam)!=state.track_view_order[row]) {
+        invalidate_cue_copy(state);
+        return;
+    }
+    const auto choice=SendDlgItemMessageW(dialog,IDC_PRECISION_TRACK_PICKER,CB_SETCURSEL,row+1,0);
+    if(!current()) return;
+    if(choice!=row+1) { invalidate_cue_copy(state); return; }
+    navigate_precision_track_selection(state);
 }
 
 // Optional History publication must never outlive either callback's owner.
@@ -2599,6 +2894,9 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         // DS_CONTROL participates in the single registered Studio dialog.
         state->dark.AddDialogWithControls(dialog);
         if(state->retired) return FALSE;
+        try { state->track_table_initialized=initialize_precision_track_table(*state); }
+        catch(...) { if(!state->retired) EnableWindow(GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE),FALSE); }
+        if(state->retired) return FALSE;
         capture_precision_window_layout(*state);
         // Studio owns geometry and persistence; never restore popup bounds here.
         install_precision_tooltips(*state);
@@ -2767,6 +3065,40 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             return TRUE;
         }
     }
+    if(message==WM_NOTIFY && lp) {
+        const auto* header=reinterpret_cast<const NMHDR*>(lp);
+        if(header->idFrom==IDC_PRECISION_TRACK_TABLE &&
+           header->hwndFrom==GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE)) {
+            // The dialog owns only these two notifications. Other list-view
+            // messages (in particular LVN_ITEMCHANGING and custom draw) must
+            // retain the default result, not be consumed as handled.
+            if(header->code!=LVN_COLUMNCLICK && header->code!=LVN_ITEMCHANGED)
+                return FALSE;
+            if(state->track_navigation_busy) return FALSE;
+            try {
+                if(header->code==LVN_COLUMNCLICK) {
+                    const auto column=reinterpret_cast<const NMLISTVIEW*>(lp)->iSubItem;
+                    if(state->reviewed_preview_ready && state->structured_review &&
+                       column>=0 && column<kPrecisionTrackColumns) {
+                        ++state->action_revision;
+                        state->track_sort_descending=state->track_sort_column==column && !state->track_sort_descending;
+                        state->track_sort_column=column;
+                        rebuild_precision_track_navigation(*state);
+                    }
+                } else if(header->code==LVN_ITEMCHANGED) {
+                    const auto* item=reinterpret_cast<const NMLISTVIEW*>(lp);
+                    if((item->uChanged&LVIF_STATE) && (item->uNewState&LVIS_SELECTED) &&
+                       !(item->uOldState&LVIS_SELECTED))
+                        navigate_precision_table_selection(*state,item->iItem);
+                }
+            } catch(...) { if(!state->retired) reset_precision_track_navigation(*state); }
+            // These notifications have no veto result. Do not retain a
+            // nonzero DWLP_MSGRESULT from a previous nested dialog message.
+            if(!precision_workspace_is_current(dialog,state)) return FALSE;
+            SetWindowLongPtrW(dialog,DWLP_MSGRESULT,0);
+            return TRUE;
+        }
+    }
     if (message == WM_COMMAND) {
         if(LOWORD(wp)==kPrecisionMappingSwapCommand) {
             try { swap_selected_disc_assignment(*state); }
@@ -2863,6 +3195,10 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             return TRUE;
         }
         if(LOWORD(wp)==IDC_PRECISION_TRACK_FILTER && HIWORD(wp)==CBN_SELCHANGE) {
+            if(state->track_navigation_busy) return TRUE;
+            ++state->action_revision;
+            state->track_sort_column=-1;
+            state->track_sort_descending=false;
             try { rebuild_precision_track_navigation(*state); }
             catch(...) { if(!state->retired) reset_precision_track_navigation(*state); }
             return TRUE;
