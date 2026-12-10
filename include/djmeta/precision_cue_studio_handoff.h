@@ -247,6 +247,11 @@ inline PrecisionCueStudioHandoff prepare_precision_cue_studio_review(
         return out;
     }
     std::set<std::string> optional_provider_ids;
+    if(!precision_cue_optional_editions_compatible(
+            request.apple_only_review?nullptr:&request.reference,optional_sources)) {
+        out.diagnostic="STUDIO_OPTIONAL_PROVIDER_EDITION_CONFLICT";
+        return out;
+    }
     for (const auto& optional : optional_sources) {
         const auto evidence = audit_precision_cue_optional_source(edition, optional);
         const auto provider = precision_cue_consensus_detail::normalized(

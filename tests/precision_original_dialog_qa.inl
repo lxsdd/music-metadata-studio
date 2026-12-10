@@ -1024,6 +1024,106 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 require(fs::remove(cue_target));
                 state->release=history_release;
             }
+            {
+                const auto before=preview_history_report();
+                const auto original_bytes=state->reviewed_cues;
+                const HWND importer=GetDlgItem(dialog,IDC_PRECISION_OPTIONAL_IMPORT);
+                const HWND clear=GetDlgItem(dialog,IDC_PRECISION_OPTIONAL_CLEAR);
+                const HWND format=GetDlgItem(dialog,IDC_PRECISION_OPTIONAL_FORMAT);
+                require(importer && clear && format && IsWindowEnabled(importer) &&
+                        !IsWindowEnabled(clear) && (GetWindowLongPtrW(importer,GWL_STYLE)&WS_TABSTOP)!=0);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_OPTIONAL_FORMAT,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(format));
+                require(precision_qa_clipboard_text(dialog).find(L"@precision-cue-offline-v1\tspotify-web-ms")==0 &&
+                        state->history_preview_sequence==before && state->reviewed_cues==original_bytes);
+                const std::wstring spotify=
+                    L"@precision-cue-offline-v1\tspotify-web-ms\r\n"
+                    L"album\tsynthetic-spotify\tSynthetic history album\tSynthetic artist\t\t\r\n"
+                    L"track\t1\t1\t60001\tSynthetic track\tSynthetic artist\r\n";
+                const std::wstring amazon=
+                    L"@precision-cue-offline-v1\tamazon-web-s\r\n"
+                    L"album\tsynthetic-amazon\tSynthetic history album\tSynthetic artist\t\t\r\n"
+                    L"track\t1\t1\t60\tSynthetic track\tSynthetic artist\r\n";
+                const auto import=[&](const std::wstring& text) {
+                    native_copy_audit_text_to_clipboard(dialog,text);
+                    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_OPTIONAL_IMPORT,BN_CLICKED),
+                        reinterpret_cast<LPARAM>(importer));
+                    require(precision_qa_clipboard_text(dialog)==text);
+                };
+                CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+                update_reviewed_actions(*state);
+                require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                import(spotify);
+                require(state->optional_sources.size()==1 && state->optional_sources[0].offline_user_reviewed &&
+                        state->optional_basis && !state->reviewed_preview_ready &&
+                        !state->history_preview_sequence && IsWindowEnabled(clear) &&
+                        IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                        !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                const auto reviewed=preview_history_report();
+                require(reviewed>before && state->reviewed_cues==original_bytes &&
+                        state->structured_review && state->structured_review->rows[0].optional_track_evidence.size()==1 &&
+                        state->structured_review->rows[0].optional_track_evidence[0].disc_tail_duration_disagreement &&
+                        state->disc_report_text.find(L"Offline spotify / synthetic-spotify")!=std::wstring::npos &&
+                        state->disc_report_text.find(L"disc tail REVIEW")!=std::wstring::npos);
+                require(audit_qa().find(L"Offline references: 1 (review only)")!=std::wstring::npos);
+                CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+                update_reviewed_actions(*state);
+                const auto old=state->optional_sources;
+                import(spotify); // exact no-op does not discard a confirmed preview
+                auto wrong=spotify;
+                wrong.replace(wrong.find(L"Synthetic track"),std::wstring(L"Synthetic track").size(),L"Different mix");
+                import(wrong); // invalid evidence must leave current review intact
+                import(L"https://example.invalid/album"); // not a transport request
+                file_plan_current=false;
+                import(amazon); // blocked parent cannot attach new evidence
+                file_plan_current=true;
+                require(djmeta::same_precision_cue_optional_sources(old,state->optional_sources) &&
+                        state->history_preview_sequence==reviewed && state->reviewed_cues==original_bytes &&
+                        IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_CHECKED &&
+                        IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                import(amazon);
+                require(state->optional_sources.size()==2 && !state->reviewed_preview_ready &&
+                        IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+                const auto both=preview_history_report();
+                require(both>reviewed && state->reviewed_cues==original_bytes &&
+                        state->structured_review->rows[0].optional_track_evidence.size()==2 &&
+                        state->disc_report_text.find(L"Offline amazon_music / synthetic-amazon")!=std::wstring::npos &&
+                        state->disc_report_text.find(L"comparison resolution 1000 ms")!=std::wstring::npos &&
+                        state->disc_report_text.find(L"Coarse catalog only")!=std::wstring::npos);
+                auto changed=spotify;
+                changed.replace(changed.find(L"60001"),5,L"60002");
+                import(changed); // same provider replaces, never duplicates
+                require(state->optional_sources.size()==2 && state->optional_sources[0].release.tracks[0].duration_ms==60002 &&
+                        !state->reviewed_preview_ready);
+                (void)preview_history_report();
+                CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+                update_reviewed_actions(*state);
+                // Even a direct unexpected mutation of the reviewed evidence
+                // cannot retain Copy readiness or publish old source rows.
+                ++state->optional_sources[0].release.tracks[0].duration_ms;
+                update_reviewed_actions(*state);
+                require(!state->reviewed_preview_ready &&
+                        !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)) &&
+                        audit_qa().find(L"Offline references: 2 (review only)")==std::wstring::npos);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_OPTIONAL_CLEAR,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(clear));
+                require(state->optional_sources.empty() && !state->optional_basis &&
+                        !state->reviewed_preview_ready && !IsWindowEnabled(clear));
+                (void)preview_history_report();
+                require(state->reviewed_cues==original_bytes && state->structured_review->rows[0].optional_track_evidence.empty());
+                // A new album/source selection cannot inherit optional evidence.
+                import(spotify);
+                require(state->optional_sources.size()==1);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_APPLE_LINK,EN_CHANGE),
+                    reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_PRECISION_APPLE_LINK)));
+                require(state->optional_sources.empty() && !state->optional_basis &&
+                        !state->release && !IsWindowEnabled(importer) && !IsWindowEnabled(clear));
+                state->release=history_release;
+                initialize_disc_controls(*state);
+                SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_SETCURSEL,0,0);
+                SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+            }
             const auto third_history_sequence=preview_history_report();
             { std::ofstream out(physical.physical_absolute_path,std::ios::binary|std::ios::app);
               out<<"changed"; require(out.good()); }

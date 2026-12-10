@@ -14,6 +14,7 @@
 #include "djmeta/precision_cue.h"
 #include "djmeta/precision_cue_assemble.h"
 #include "djmeta/precision_cue_studio_handoff.h"
+#include "djmeta/precision_cue_optional_provider_import.h"
 #include "djmeta/precision_cue_disc_choices.h"
 #include "djmeta/precision_cue_mapping_undo.h"
 #include "djmeta/precision_cue_boundary_audit.h"
@@ -165,7 +166,7 @@ struct Workspace {
         unsigned flags = 0;
         RECT original{};
     };
-    std::array<ControlAnchor, 16> anchors{};
+    std::array<ControlAnchor, 20> anchors{};
     int initial_client_width = 0;
     int initial_client_height = 0;
     int min_window_width = 0;
@@ -208,6 +209,10 @@ struct Workspace {
     bool reviewed_preview_ready = false;
     std::optional<djmeta::PrecisionCueRelease> reviewed_release;
     std::optional<djmeta::PrecisionCueRelease> reviewed_reference;
+    std::vector<djmeta::PrecisionCueOptionalSource> optional_sources;
+    std::vector<djmeta::PrecisionCueOptionalSource> reviewed_optional_sources;
+    std::optional<djmeta::PrecisionCueRelease> optional_basis;
+    bool editing_optional_sources=false;
     std::wstring retired_review_reason;
     djmeta::PrecisionCueRequestRevision input_revision;
 };
@@ -240,7 +245,7 @@ void capture_precision_window_layout(Workspace& state) noexcept {
     state.initial_client_height = client.bottom - client.top;
     state.min_window_width = outer.right - outer.left;
     state.min_window_height = outer.bottom - outer.top;
-    const std::array<std::pair<int, unsigned>, 16> controls{{
+    const std::array<std::pair<int, unsigned>, 20> controls{{
         {IDC_PRECISION_APPLE_LINK, kGrowWidth},
         {IDC_PRECISION_SEARCH, kShiftX},
         {IDC_PRECISION_ALBUM_RESULTS, kGrowWidth},
@@ -253,6 +258,10 @@ void capture_precision_window_layout(Workspace& state) noexcept {
         {IDC_PRECISION_TRACK_PICKER, kGrowWidth},
         {IDC_PRECISION_PREVIEW_TEXT, kGrowWidth | kGrowHeight},
         {IDC_PRECISION_EDITION_CONFIRMED, kShiftY},
+        {IDC_PRECISION_OPTIONAL_IMPORT, kShiftY},
+        {IDC_PRECISION_OPTIONAL_CLEAR, kShiftY},
+        {IDC_PRECISION_OPTIONAL_FORMAT, kShiftY},
+        {IDC_PRECISION_OPTIONAL_STATUS, kShiftY},
         {IDC_PRECISION_COPY_CUE, kShiftX | kShiftY},
         {IDC_PRECISION_SAVE_CUE, kShiftX | kShiftY},
         {IDC_PRECISION_SAVE_ALL_CUES, kShiftX | kShiftY},
@@ -305,7 +314,7 @@ void install_precision_tooltips(Workspace& state) noexcept {
         state.dialog, nullptr, core_api::get_my_instance(), nullptr);
     if (!tip) return;
     SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 360);
-    static constexpr std::array<std::pair<int, const wchar_t*>, 17> hints{{
+    static constexpr std::array<std::pair<int, const wchar_t*>, 20> hints{{
         {IDC_PRECISION_APPLE_LINK, L"Enter an exact Apple/Deezer album URL or artist and album search terms. Enter searches text or looks up a URL; Escape cancels a lookup or returns to Find. IME and modifier chords do not start requests."},
         {IDC_PRECISION_ALBUM_RESULTS, L"Select one exact album edition. Enter on the closed list looks up that candidate; Enter/Escape in the open list only accepts/cancels its selection. No CUE is approved or written."},
         {IDC_PRECISION_SEARCH, L"Search the official Apple album catalog; select the exact edition."},
@@ -318,6 +327,9 @@ void install_precision_tooltips(Workspace& state) noexcept {
         {IDC_PRECISION_CLEAR_DISC, L"Remove only the selected disc-to-MP3 assignment in memory, so that MP3 can be reassigned. Discard the CUE preview and edition confirmation; other assignments and source files stay unchanged. Choose an assigned disc first."},
         {IDC_PRECISION_TRACK_FILTER, L"Filter or order tracks of the selected disc by reference CUE findings. Missing references are separate; an exact frame is not audio proof. The full report and CUE bytes remain unchanged."},
         {IDC_PRECISION_TRACK_PICKER, L"Choose a track to jump to its exact captured timing and reference evidence. Does not change disc assignment, edition confirmation or Copy/Save readiness."},
+        {IDC_PRECISION_OPTIONAL_IMPORT, L"Import one complete, explicitly reviewed Spotify or Amazon offline release from clipboard. Use Copy format for the tab-separated template. No online requests or audio access. Re-preview the mapping after import."},
+        {IDC_PRECISION_OPTIONAL_CLEAR, L"Remove all optional offline references from this album. Previous preview and edition confirmation are discarded. No files change."},
+        {IDC_PRECISION_OPTIONAL_FORMAT, L"Copy a synthetic tab-separated format template. Replace every example field with independently reviewed release evidence. No provider data is fetched."},
         {IDC_PRECISION_EDITION_CONFIRMED, L"Confirm the exact mixed edition; not permission to overwrite audio or tags."},
         {IDC_PRECISION_COPY_CUE, L"Copy only the current reviewed edition, tracklist and disc mapping. Changed facts require Preview again. Clipboard only; this never creates a file."},
         {IDCANCEL, L"Return to Find in Studio. CUE input and review remain available in the Precision CUE tab; Escape cancels a pending lookup first."},
@@ -587,6 +599,7 @@ void invalidate_cue_copy(Workspace& state) {
     state.reviewed_exports.clear();
     state.reviewed_preview_ready = false;
     state.reviewed_release.reset(); state.reviewed_reference.reset();
+    state.reviewed_optional_sources.clear();
     state.retired_review_reason.clear();
     const auto retired_revision=state.review_revision;
     reset_precision_track_navigation(state);
@@ -603,6 +616,7 @@ void invalidate_cue_copy(Workspace& state) {
 void bind_precision_release_review(Workspace& state,const djmeta::PrecisionCueRelease& release) {
     state.reviewed_release=release;
     state.reviewed_reference=state.deezer_reference;
+    state.reviewed_optional_sources=state.optional_sources;
     state.retired_review_reason.clear();
 }
 
@@ -616,6 +630,9 @@ bool precision_release_review_current(Workspace& state) {
         (!state.reviewed_reference || djmeta::same_precision_cue_release_review(
             *state.reviewed_reference,*state.deezer_reference));
     if(!state.release || !state.reviewed_release || !reference_current ||
+       !djmeta::same_precision_cue_optional_sources(state.optional_sources,state.reviewed_optional_sources) ||
+       (!state.optional_sources.empty() && (!state.optional_basis ||
+          !djmeta::same_precision_cue_release_review(*state.release,*state.optional_basis))) ||
        !djmeta::same_precision_cue_release_review(*state.reviewed_release,*state.release)) {
         retire_precision_release_review(state,
             L"BLOCKED: reviewed edition or source evidence changed; preview again.");
@@ -1064,6 +1081,28 @@ std::wstring render_precision_studio_track_evidence(const djmeta::PrecisionCueSt
         append(L"PREGAP",structure.pregap_frames);
         append(L"POSTGAP",structure.postgap_frames);
     }
+    for(const auto& extra:row.optional_track_evidence) {
+        const wchar_t* classification=L"Coarse catalog only";
+        using Start=djmeta::PrecisionCueStudioOptionalStartState;
+        switch(extra.start_state) {
+        case Start::CoarseCatalogOnly: break;
+        case Start::ExactFrameAdvisoryNotAudioProof: classification=L"Exact frame advisory"; break;
+        case Start::WithinOneFrameReview: classification=L"Within one frame, REVIEW"; break;
+        case Start::StartBoundaryDisagreementReview: classification=L"Start boundary REVIEW"; break;
+        }
+        result+=L"  Offline "+from_utf8(extra.provider)+L" / "+from_utf8(extra.provider_release_id)+
+            L" (reported unit "+std::to_wstring(extra.reported_field_unit_ms)+
+            L" ms; comparison resolution "+std::to_wstring(extra.conservative_comparison_resolution_ms)+
+            L" ms): duration "+signed_text(extra.signed_track_duration_delta_ms)+
+            L" ms; start "+signed_text(extra.signed_start_cumulative_delta_ms)+
+            L" ms; end "+signed_text(extra.signed_end_cumulative_delta_ms)+L" ms; "+classification+
+            L"; not audio proof";
+        if(extra.start_state!=Start::CoarseCatalogOnly)
+            result+=L"; start frame delta "+signed_text(extra.signed_start_frame_delta);
+        if(extra.disc_tail_duration_disagreement) result+=L"; disc tail REVIEW";
+        if(extra.same_frame_duration_disagreement) result+=L"; same-frame duration REVIEW";
+        result+=L"\r\n";
+    }
     return result;
 }
 
@@ -1076,8 +1115,13 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
         ~RenderScope() { state.rendering_candidate=false; }
     } render{state};
     const auto revision=state.review_revision+1;
+    const auto optional=state.optional_sources;
+    if(!optional.empty() && (!state.optional_basis ||
+        !djmeta::same_precision_cue_release_review(release,*state.optional_basis)))
+        throw std::invalid_argument("Offline reference belongs to a different edition; clear and import again.");
     const auto current=[&] {
-        return precision_workspace_is_current(state.dialog,&state) && state.review_revision==revision;
+        return precision_workspace_is_current(state.dialog,&state) && state.review_revision==revision &&
+            djmeta::same_precision_cue_optional_sources(optional,state.optional_sources);
     };
     invalidate_cue_copy(state);
     if(!current()) return;
@@ -1186,7 +1230,7 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
             sources.push_back(probe_precision_studio_source(file));
             if(!current()) return;
         }
-        structured=djmeta::prepare_precision_cue_studio_review(request,assembled,sources,references);
+        structured=djmeta::prepare_precision_cue_studio_review(request,assembled,sources,references,optional);
         if(structured->state==djmeta::PrecisionCueStudioHandoffState::Blocked ||
            structured->rows.size()!=release.tracks.size())
             throw std::invalid_argument("Structured CUE review could not be bound to the current source and edition.");
@@ -1196,6 +1240,8 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
     details += L"Apple catalog metadata are not independent proof of the exact mixed edition.\r\n";
     details += L"Do not treat frame-aligned CUE markers as sample-exact audio boundaries.\r\n";
     details += L"Nothing has been written to audio, tags, the clipboard or CUE files.\r\n";
+    if(!optional.empty()) details+=L"Offline references: "+std::to_wstring(optional.size())+
+        L" explicitly imported; advisory only. Apple remains the CUE clock.\r\n";
     details += L"Album: " + from_utf8(release.album_title) + L"\r\n";
     details += L"Provider: Apple / collection " + from_utf8(release.provider_release_id) + L"\r\n";
     if (state.deezer_reference)
@@ -1517,10 +1563,115 @@ bool publish_catalog_candidates(Workspace& state,LookupJob& job) {
     }
 }
 
+void update_optional_reference_controls(Workspace& state,bool completing_final_ui=false) {
+    const auto lease=g_precision_owner;
+    if(lease.get()!=&state || state.retired) return;
+    const auto dialog=state.dialog;
+    const auto revision=state.review_revision;
+    const auto current=[&] {
+        return precision_workspace_is_current(dialog,&state) && state.review_revision==revision;
+    };
+    const bool ready=state.release.has_value() && !state.job &&
+        (!state.completing_lookup || completing_final_ui);
+    const auto count=state.optional_sources.size();
+    EnableWindow(GetDlgItem(dialog,IDC_PRECISION_OPTIONAL_IMPORT),ready);
+    if(!current()) return;
+    EnableWindow(GetDlgItem(dialog,IDC_PRECISION_OPTIONAL_CLEAR),ready && count!=0);
+    if(!current()) return;
+    const auto label=L"Offline references: "+std::to_wstring(count);
+    SetDlgItemTextW(dialog,IDC_PRECISION_OPTIONAL_STATUS,label.c_str());
+}
+
+// One explicit clipboard read; bound both allocation and UTF-8 conversion.
+// No provider lookup, clipboard replacement, or persistent storage.
+std::string read_precision_optional_clipboard(HWND dialog) {
+    if(!native_open_clipboard_bounded(dialog))
+        throw std::invalid_argument("Clipboard unavailable; retry the reference import.");
+    struct Close { ~Close(){CloseClipboard();} } close;
+    const auto data=GetClipboardData(CF_UNICODETEXT);
+    if(!data) throw std::invalid_argument("Clipboard does not contain Unicode text.");
+    const auto size=GlobalSize(data);
+    if(size<sizeof(wchar_t) || size>(djmeta::kPrecisionCueOptionalTextLimit+1)*sizeof(wchar_t) ||
+       size%sizeof(wchar_t)!=0)
+        throw std::invalid_argument("Offline reference text is too large or invalid.");
+    const auto* p=static_cast<const wchar_t*>(GlobalLock(data));
+    if(!p) throw std::invalid_argument("Clipboard reference cannot be read.");
+    struct Unlock {HGLOBAL data; ~Unlock(){GlobalUnlock(data);} } unlock{data};
+    const auto end=std::find(p,p+size/sizeof(wchar_t),L'\0');
+    if(end==p+size/sizeof(wchar_t)) throw std::invalid_argument("Clipboard reference is not terminated.");
+    return to_utf8(std::wstring(p,end));
+}
+
+void edit_precision_optional_references(Workspace& state,bool clear) {
+    const auto lease=g_precision_owner;
+    if(lease.get()!=&state || state.retired || state.job || state.completing_lookup ||
+       state.rendering_candidate || state.copying_cue || state.editing_optional_sources || !state.release)
+        return;
+    state.editing_optional_sources=true;
+    struct Busy {Workspace& state; ~Busy(){state.editing_optional_sources=false;}} busy{state};
+    const auto dialog=state.dialog;
+    const auto revision=state.review_revision,action=state.action_revision;
+    const auto release=*state.release;
+    const auto reference=state.deezer_reference;
+    const auto old=state.optional_sources;
+    const auto current=[&] {
+        return precision_workspace_is_current(dialog,&state) && state.review_revision==revision &&
+            state.action_revision==action && !state.job && state.release &&
+            djmeta::same_precision_cue_release_review(release,*state.release) &&
+            reference.has_value()==state.deezer_reference.has_value() &&
+            (!reference || djmeta::same_precision_cue_release_review(*reference,*state.deezer_reference)) &&
+            djmeta::same_precision_cue_optional_sources(old,state.optional_sources);
+    };
+    auto next=old;
+    if(clear) next.clear();
+    else {
+        const auto text=read_precision_optional_clipboard(dialog);
+        if(!current()) return;
+        auto incoming=djmeta::parse_precision_cue_optional_source_text(text);
+        // The button explicitly says reviewed reference; mere parsing never
+        // attests user review. The typed data is still only an offline claim.
+        incoming.offline_user_reviewed=true;
+        const auto audited=djmeta::audit_precision_cue_optional_source(release,incoming);
+        if(audited.state!=djmeta::PrecisionCueOptionalState::ReviewOnly)
+            throw std::invalid_argument("Offline reference is not the selected complete edition or has invalid duration evidence.");
+        if(!old.empty() && (!state.optional_basis ||
+           !djmeta::same_precision_cue_release_review(release,*state.optional_basis)))
+            throw std::invalid_argument("Existing offline references belong to another edition; clear them first.");
+        const auto same_provider=std::find_if(next.begin(),next.end(),[&](const auto& source) {
+            return source.release.provider==incoming.release.provider;
+        });
+        if(same_provider==next.end()) next.push_back(std::move(incoming));
+        else *same_provider=std::move(incoming);
+        if(!djmeta::precision_cue_optional_editions_compatible(reference?&*reference:nullptr,next))
+            throw std::invalid_argument("Offline references contain conflicting edition evidence.");
+    }
+    if(!current()) return;
+    // The parent validates its original physical scope and can reenter.
+    if(!state.studio_review_check) throw std::invalid_argument("Studio selection unavailable.");
+    const auto check=state.studio_review_check;
+    const auto blocker=check();
+    if(!current()) return;
+    if(!blocker.empty()) throw std::invalid_argument("Studio source or review changed; reopen Precision CUE.");
+    if(djmeta::same_precision_cue_optional_sources(old,next)) return; // exact no-op
+    auto next_basis=next.empty()?std::optional<djmeta::PrecisionCueRelease>{}:
+        std::optional<djmeta::PrecisionCueRelease>{release};
+    state.optional_sources=std::move(next);
+    state.optional_basis=std::move(next_basis);
+    invalidate_cue_copy(state);
+    if(!precision_workspace_is_current(dialog,&state) || state.review_revision!=revision+1) return;
+    show_text(dialog,clear?
+        L"Offline references cleared. Preview reviewed mapping again. No files changed.":
+        L"Offline reference imported for review only. Apple remains the CUE clock.\r\n"
+        L"Preview reviewed mapping again, then inspect the per-track evidence. No files changed.");
+    if(!precision_workspace_is_current(dialog,&state) || state.review_revision!=revision+1) return;
+    update_optional_reference_controls(state);
+}
+
 void reset_disc_controls(Workspace& state) {
     invalidate_cue_copy(state);
     CheckDlgButton(state.dialog, IDC_PRECISION_EDITION_CONFIRMED, BST_UNCHECKED);
     state.release.reset();
+    state.optional_sources.clear(); state.optional_basis.reset();
     state.reviewed_mapping.clear();
     state.mapping_undo.reset(); state.mapping_redo.reset();
     SendDlgItemMessageW(state.dialog, IDC_PRECISION_DISC_PICKER, CB_RESETCONTENT, 0, 0);
@@ -1528,6 +1679,7 @@ void reset_disc_controls(Workspace& state) {
     for (int id : {IDC_PRECISION_DISC_PICKER, IDC_PRECISION_MP3_PICKER,
                    IDC_PRECISION_ASSIGN_DISC, IDC_PRECISION_CLEAR_DISC, IDC_PRECISION_PREVIEW_ASSIGNED})
         EnableWindow(GetDlgItem(state.dialog, id), FALSE);
+    update_optional_reference_controls(state);
 }
 
 // Dismissed results never authorize a CUE. An in-flight WinHTTP call may
@@ -1538,6 +1690,10 @@ void update_lookup_ui(Workspace& state, bool busy) noexcept {
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_SEARCH), !busy);
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_LOOKUP), !busy);
     EnableWindow(cancel, busy);
+    if(busy) {
+        EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_OPTIONAL_IMPORT),FALSE);
+        EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_OPTIONAL_CLEAR),FALSE);
+    }
     // Keyboard users can immediately cancel; never leave focus on a
     // disabled button when a request completes or is dismissed.
     if (busy && cancel) SetFocus(cancel);
@@ -1592,6 +1748,7 @@ void initialize_disc_controls(Workspace& state) {
         EnableWindow(GetDlgItem(state.dialog, id), TRUE);
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_PREVIEW_ASSIGNED), FALSE);
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_CLEAR_DISC), FALSE);
+    update_optional_reference_controls(state);
 }
 
 // Only edit controls and in-memory assignments; never authorize export.
@@ -2541,6 +2698,8 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             if(still_owned()) show_error(dialog,"Provider completion could not be displayed; review again.");
         }
         if(still_owned()) state->job.reset();
+        if(precision_workspace_is_current(dialog,state) && !state->job)
+            update_optional_reference_controls(*state,true); // retain completion guard
         return TRUE;
     }
     if (message == kNativeQueryKeyMessage) {
@@ -2623,6 +2782,36 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             catch(const std::exception& error) {
                 const auto hint=std::wstring(redo?L"Mapping redo blocked: ":L"Mapping undo blocked: ")+from_utf8(error.what());
                 if(!state->retired) SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
+            }
+            return TRUE;
+        }
+        if((LOWORD(wp)==IDC_PRECISION_OPTIONAL_IMPORT || LOWORD(wp)==IDC_PRECISION_OPTIONAL_CLEAR) &&
+           HIWORD(wp)==BN_CLICKED) {
+            try { edit_precision_optional_references(*state,LOWORD(wp)==IDC_PRECISION_OPTIONAL_CLEAR); }
+            catch(const std::exception& error) {
+                if(!state->retired) {
+                    const auto hint=L"Reference unchanged: "+from_utf8(error.what());
+                    SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
+                }
+            } catch(...) {
+                if(!state->retired) SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,L"Reference unavailable; no change applied.");
+            }
+            return TRUE;
+        }
+        if(LOWORD(wp)==IDC_PRECISION_OPTIONAL_FORMAT && HIWORD(wp)==BN_CLICKED) {
+            if(state->copying_cue || state->editing_optional_sources || state->rendering_candidate ||
+               state->job || state->completing_lookup) return TRUE;
+            state->copying_cue=true;
+            struct CopyFormatScope {Workspace& state; ~CopyFormatScope(){state.copying_cue=false;}} scope{*state};
+            try {
+                native_copy_audit_text_to_clipboard(dialog,
+                    L"@precision-cue-offline-v1\tspotify-web-ms\r\n"
+                    L"album\tREPLACE-ID\tREPLACE-ALBUM\tREPLACE-ARTIST\t\t\r\n"
+                    L"track\t1\t1\t123456\tREPLACE-TRACK\tREPLACE-ARTIST\r\n");
+                if(!state->retired) SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,
+                    L"Example copied. Replace all fields; formats: spotify-web-ms, amazon-web-s, amazon-device-ms. Import only reviewed complete data.");
+            } catch(...) {
+                if(!state->retired) SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,L"Could not copy reference format; retry.");
             }
             return TRUE;
         }
@@ -3008,11 +3197,13 @@ std::wstring studio_precision_cue_audit_summary(HWND studio,std::wstring* struct
             const auto cues=state->reviewed_cues;
             const auto release=state->release;
             const auto reference=state->deezer_reference;
+            const auto optional=state->optional_sources;
             std::vector<StudioCueSourceAuditRow> staged;
             bool fresh=true;
             try {
                 if(!release || evidence.state==djmeta::PrecisionCueStudioHandoffState::Blocked ||
-                   evidence.rows.size()!=release->tracks.size() || files.empty() ||
+                   evidence.rows.size()!=release->tracks.size() ||
+                   evidence.optional_provider_evidence.size()!=optional.size() || files.empty() ||
                    mapping.size()!=files.size() || cues.size()!=files.size() ||
                    old_targets.size()!=files.size() || old_ordinals.size()!=files.size() ||
                    precision_review_mapping_blocker(*state))
@@ -3062,8 +3253,14 @@ std::wstring studio_precision_cue_audit_summary(HWND studio,std::wstring* struct
                     if(source>=sources.size() || row.disc_number==0 || row.disc_number>mapping.size() ||
                        mapping[row.disc_number-1]!=source ||
                        row.physical_source_identity!=sources[source].physical_source_identity ||
-                       row.measured_physical_disc_duration_ms!=sources[source].measured_duration_ms)
+                       row.measured_physical_disc_duration_ms!=sources[source].measured_duration_ms ||
+                       row.optional_track_evidence.size()!=optional.size())
                         throw std::invalid_argument("Structured source binding changed");
+                    for(std::size_t n=0;n<optional.size();++n)
+                        if(row.optional_track_evidence[n].provider!=optional[n].release.provider ||
+                           row.optional_track_evidence[n].provider_release_id!=optional[n].release.provider_release_id ||
+                           row.optional_track_evidence[n].format!=optional[n].format)
+                            throw std::invalid_argument("Structured offline evidence binding changed");
                     auto& item=staged[source];
                     ++item.tracks;
                     using Ref=djmeta::PrecisionCueStudioReferenceState;
@@ -3089,6 +3286,8 @@ std::wstring studio_precision_cue_audit_summary(HWND studio,std::wstring* struct
             if(!release || !state->release || !djmeta::same_precision_cue_release_review(*release,*state->release) ||
                reference.has_value()!=state->deezer_reference.has_value() ||
                (reference && !djmeta::same_precision_cue_release_review(*reference,*state->deezer_reference)) ||
+               !djmeta::same_precision_cue_optional_sources(optional,state->optional_sources) ||
+               !djmeta::same_precision_cue_optional_sources(optional,state->reviewed_optional_sources) ||
                state->reviewed_mapping!=mapping || state->reviewed_cues!=cues || state->files.size()!=files.size() ||
                state->structured_source_ordinals!=old_ordinals) fresh=false;
             if(fresh) for(std::size_t i=0;i<files.size();++i) {
@@ -3104,7 +3303,8 @@ std::wstring studio_precision_cue_audit_summary(HWND studio,std::wstring* struct
                     std::to_wstring(staged.size())+L" physical sources; "+
                     (evidence.state==djmeta::PrecisionCueStudioHandoffState::RowsRequireReview?
                         L"REVIEW required; ":L"read-only evidence; ")+
-                    L"inspect the current Precision CUE tab. No write permission.";
+                    L"inspect the current Precision CUE tab. No write permission."+
+                    (optional.empty()?std::wstring{}:L" Offline references: "+std::to_wstring(optional.size())+L" (review only).");
                 if(source_rows) *source_rows=std::move(staged);
             } else if(structured_summary)
                 *structured_summary=L"Precision CUE structured review: stale or unavailable; preview again.";

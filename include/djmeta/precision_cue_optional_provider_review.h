@@ -15,6 +15,21 @@ struct PrecisionCueOptionalSource {
     PrecisionCueOptionalFormat format = PrecisionCueOptionalFormat::SpotifyWebMilliseconds;
     bool offline_user_reviewed = false;
 };
+// An absent primary metadata field must not conceal mutually conflicting
+// optional sources. Reuse the canonical edition comparison, not a new matcher.
+inline bool precision_cue_optional_editions_compatible(
+    const PrecisionCueRelease* reference,
+    const std::vector<PrecisionCueOptionalSource>& sources) {
+    if(sources.size()>6) return false;
+    for(std::size_t n=0;n<sources.size();++n) {
+        if(reference && !precision_cue_consensus_detail::same_edition(*reference,sources[n].release))
+            return false;
+        for(std::size_t i=0;i<n;++i)
+            if(!precision_cue_consensus_detail::same_edition(sources[i].release,sources[n].release))
+                return false;
+    }
+    return true;
+}
 enum class PrecisionCueOptionalState { Blocked, ReviewOnly };
 struct PrecisionCueOptionalAudit {
     PrecisionCueOptionalState state = PrecisionCueOptionalState::Blocked;

@@ -3186,7 +3186,7 @@ for marker in ("const auto job=state->job;", "state->completing_lookup", "precis
 structured_render=precision.split("void show_candidate(",1)[1].split("void clear_search_results(",1)[0]
 for marker in ("request.apple_only_review=!state.deezer_reference.has_value()",
                "make_precision_cue_release_preview(request)",
-               "prepare_precision_cue_studio_review(request,assembled,sources,references)",
+               "prepare_precision_cue_studio_review(request,assembled,sources,references,optional)",
                "references[source]=inspection.observed_different_cue",
                "state.structured_review=std::move(structured)",
                "render_precision_studio_track_evidence(row)"):
@@ -3211,6 +3211,21 @@ assert "track_positions[track]=details.size();" in structured_render
 assert "IDC_PRECISION_TRACK_FILTER && HIWORD(wp)==CBN_SELCHANGE" in precision
 assert "IDC_PRECISION_TRACK_PICKER && HIWORD(wp)==CBN_SELCHANGE" in precision
 assert "reset_precision_track_navigation(state);" in precision
+# Explicit offline evidence is read only after the actual command, never
+# through a network provider or automatic Apple/Deezer completion.
+offline_import=precision.split("void edit_precision_optional_references(",1)[1].split("void reset_disc_controls(",1)[0]
+for marker in ("read_precision_optional_clipboard(dialog)", "parse_precision_cue_optional_source_text(text)",
+               "incoming.offline_user_reviewed=true", "audit_precision_cue_optional_source(release,incoming)",
+               "precision_cue_optional_editions_compatible(", "const auto blocker=check();",
+               "same_precision_cue_optional_sources(old,next)", "invalidate_cue_copy(state)"):
+    assert marker in offline_import, "Missing offline review fence: "+marker
+assert "EmptyClipboard" not in offline_import
+assert "SetClipboardData" not in offline_import
+assert "IDC_PRECISION_OPTIONAL_IMPORT || LOWORD(wp)==IDC_PRECISION_OPTIONAL_CLEAR" in precision
+assert "state.optional_sources.clear(); state.optional_basis.reset();" in precision
+assert "same_precision_cue_optional_sources(state.optional_sources,state.reviewed_optional_sources)" in precision
+assert "for(const auto& extra:row.optional_track_evidence)" in precision
+
 
 assert "if(!precision_structured.empty())" in batch_rules_guard
 print("PASS: shared native generator and current structured Precision CUE evidence wiring")
