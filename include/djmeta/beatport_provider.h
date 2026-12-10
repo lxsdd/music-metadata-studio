@@ -193,13 +193,15 @@ inline std::string object_name(const Json& node) {
 inline std::vector<std::string> names(const Json* array,
                                       std::size_t maximum = 32) {
     std::vector<std::string> out;
-    if (!array || array->type != Json::Type::Array) return out;
+    if (!array || array->type != Json::Type::Array ||
+        array->array.size()>maximum) return out;
+    out.reserve(array->array.size());
     for (const auto& item : array->array) {
-        if (out.size() >= maximum) break;
-        const auto value = object_name(item);
-        if (!value.empty() &&
-            std::find(out.begin(), out.end(), value) == out.end())
-            out.push_back(value);
+        auto value = object_name(item);
+        // Missing/malformed credits are not a smaller qualified credit set.
+        if(value.empty() || value.find_first_not_of(' ')==std::string::npos)
+            return {};
+        out.push_back(std::move(value)); // retain repeated source occurrences
     }
     return out;
 }

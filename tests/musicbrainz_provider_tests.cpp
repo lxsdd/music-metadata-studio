@@ -719,7 +719,9 @@ int main() {
           repeated.candidates[0].mbid==first &&
           repeated.candidates[0].title=="Version A" &&
           repeated.candidates[0].search_score==99 &&
-          repeated.candidates[1].mbid==second,
+          repeated.candidates[0].repeated_identity_conflict &&
+          repeated.candidates[1].mbid==second &&
+          !repeated.candidates[1].repeated_identity_conflict,
           "same MBID is deduplicated but same-name distinct recording retained in API order");
     const auto repeated_releases=parse_search(R"({
         "releases":[
@@ -730,8 +732,48 @@ int main() {
         ]
     })",SearchKind::Release);
     check(repeated_releases.candidates.size()==1 &&
-          repeated_releases.candidates[0].title=="Edition",
+          repeated_releases.candidates[0].title=="Edition" &&
+          repeated_releases.candidates[0].repeated_identity_conflict,
           "duplicate edition identity cannot produce two selectable release rows");
+    const auto page_conflict=merge_search_stage_results(
+        empty_stage,repeated,"Same page",false);
+    check(page_conflict.conflicting==1 &&
+          page_conflict.result.candidates[0].repeated_identity_conflict,
+          "same-page conflict survives first merge");
+    const auto later_conflict=merge_search_stage_results(
+        accumulated_first.result,repeated,"Later page",true);
+    check(later_conflict.result.candidates[0].repeated_identity_conflict,
+          "pre-marked conflict survives append merge");
+    const auto exact_repeat=parse_search(R"({"recordings":[
+        {"id":"11111111-1111-1111-1111-111111111111","title":"A","artist-credit":[{"name":"DJ"}]},
+        {"id":"11111111-1111-1111-1111-111111111111","title":"A","artist-credit":[{"name":"DJ"}]}
+    ]})",SearchKind::Recording);
+    check(exact_repeat.candidates.size()==1 && !exact_repeat.candidates[0].repeated_identity_conflict,
+          "identical same-page repetition is not a conflict");
+    for(const auto* malformed:{
+        R"({"artist-credit":[{"name":"DJ"},{}]})",
+        R"({"artist-credit":[{"name":"DJ"},null]})",
+        R"({"artist-credit":[{"name":"DJ","joinphrase":7},{"name":"Other"}]})",
+        R"({"artist-credit":[{"name":"DJ"},{"name":"Other"}]})"}) {
+        check(artist_credit(JsonParser(malformed).parse()).empty(),
+            "incomplete credit never becomes qualified primary artist");
+    }
+    check(artist_credit(JsonParser(R"({"artist-credit":[{"name":"DJ","joinphrase":" & "},{"name":"DJ"}]})").parse())=="DJ & DJ",
+          "complete repeated credits preserve ordered names and join phrase");
+    const auto incomplete_credit=parse_release_lookup(R"({
+        "id":"11111111-1111-1111-1111-111111111111","title":"Edition",
+        "artist-credit":[{"name":"DJ"},{}],
+        "media":[{"tracks":[{"id":"33333333-3333-3333-3333-333333333333",
+            "title":"Track","length":180000,"artist-credit":[{"name":"DJ"},{}],
+            "recording":{"title":"Track","artist-credit":[{"name":"DJ"}]}}]}]
+    })",first);
+    check(incomplete_credit.tracks.size()==1 &&
+          incomplete_credit.tracks[0].recording.primary_artist.empty() &&
+          std::none_of(incomplete_credit.tracks[0].fields.begin(),incomplete_credit.tracks[0].fields.end(),
+              [](const auto& f){return f.field=="ARTIST";}) &&
+          std::none_of(incomplete_credit.fields.begin(),incomplete_credit.fields.end(),
+              [](const auto& f){return f.field=="ALBUM ARTIST";}),
+          "malformed direct track and album credit cannot be silently repaired from recording");
     // A MusicBrainz search hit may omit release artist-credit even though its
     // edition MBID is still valid for a user-initiated exact release lookup.
     // Never hide that release or invent a performer from local metadata.

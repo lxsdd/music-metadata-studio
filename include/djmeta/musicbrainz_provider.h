@@ -304,6 +304,19 @@ struct SearchStageMerge {
     std::size_t repeated=0;
     std::size_t conflicting=0;
 };
+inline bool search_identity_conflicts(const SearchCandidate& prior,const SearchCandidate& incoming) {
+    return 
+                (!prior.title.empty() && !incoming.title.empty() &&
+                    prior.title!=incoming.title) ||
+                (!prior.artist.empty() && !incoming.artist.empty() &&
+                    prior.artist!=incoming.artist) ||
+                (!prior.release_date.empty() && !incoming.release_date.empty() &&
+                    prior.release_date!=incoming.release_date) ||
+                (!prior.recording_isrcs.empty() && !incoming.recording_isrcs.empty() &&
+                    prior.recording_isrcs!=incoming.recording_isrcs) ||
+                (prior.duration_ms>=0 && incoming.duration_ms>=0 &&
+                    prior.duration_ms!=incoming.duration_ms);
+}
 inline SearchStageMerge merge_search_stage_results(
     const SearchResult& previous, const SearchResult& fresh,
     std::string_view stage_label, bool append_same_plan) {
@@ -329,17 +342,7 @@ inline SearchStageMerge merge_search_stage_results(
             });
         if(it!=merged.result.candidates.end()) {
             ++merged.repeated;
-            const bool conflict=
-                (!it->title.empty() && !hit.title.empty() &&
-                    it->title!=hit.title) ||
-                (!it->artist.empty() && !hit.artist.empty() &&
-                    it->artist!=hit.artist) ||
-                (!it->release_date.empty() && !hit.release_date.empty() &&
-                    it->release_date!=hit.release_date) ||
-                (!it->recording_isrcs.empty() && !hit.recording_isrcs.empty() &&
-                    it->recording_isrcs!=hit.recording_isrcs) ||
-                (it->duration_ms>=0 && hit.duration_ms>=0 &&
-                    it->duration_ms!=hit.duration_ms);
+            const bool conflict=hit.repeated_identity_conflict || search_identity_conflicts(*it,hit);
             if(conflict) {
                 if(!it->repeated_identity_conflict) ++merged.conflicting;
                 it->repeated_identity_conflict=true;
@@ -349,7 +352,7 @@ inline SearchStageMerge merge_search_stage_results(
         if(merged.result.candidates.size()==max_accumulated)
             throw std::invalid_argument("MusicBrainz stage results exceed 200 hits");
         hit.discovery_strategy=std::string(stage_label);
-        hit.repeated_identity_conflict=false;
+        if(hit.repeated_identity_conflict) ++merged.conflicting;
         merged.result.candidates.push_back(std::move(hit));
         ++merged.added;
     }
@@ -441,23 +444,44 @@ inline bool valid_partial_edition_date(std::string_view date) noexcept {
     return day>=1 && day<=last;
 }
 
+// Incomplete credit arrays cannot establish recording or album-artist
+// identity. Preserve complete ordered credits (including repeated names).
 inline std::string artist_credit(const Json& obj) {
     const auto* arr=obj.get("artist-credit");
-    if (!arr || arr->type != Json::Type::Array) return {};
+    if(!arr || arr->type!=Json::Type::Array || arr->array.empty() ||
+       arr->array.size()>32) return {};
+    const auto safe_text=[](std::string_view value) {
+        return valid_utf8_metadata_text(value) &&
+            std::none_of(value.begin(),value.end(),[](unsigned char c) {
+                return c<0x20u || c==0x7fu;
+            });
+    };
     std::string combined;
-    for (const auto& piece : arr->array) {
-        if (piece.type == Json::Type::String) {
-            combined += piece.text;
-        } else if (piece.type == Json::Type::Object) {
-            auto label=str(piece,"name");
-            if (label.empty()) {
-                const auto* artist=piece.get("artist");
-                if (artist) label=str(*artist,"name");
+    for(std::size_t i=0;i<arr->array.size();++i) {
+        const auto& piece=arr->array[i];
+        std::string label,join;
+        if(piece.type==Json::Type::String) {
+            label=piece.text;
+        } else if(piece.type==Json::Type::Object) {
+            const auto* name=piece.get("name");
+            if(name) {
+                if(name->type!=Json::Type::String) return {};
+                label=name->text;
+            } else if(const auto* artist=piece.get("artist")) {
+                label=str(*artist,"name");
             }
-            combined += label;
-            combined += str(piece,"joinphrase");
-        }
-        if (combined.size()>512) return {};
+            if(const auto* phrase=piece.get("joinphrase")) {
+                if(phrase->type!=Json::Type::String) return {};
+                join=phrase->text;
+            }
+        } else return {};
+        if(label.empty() || label.find_first_not_of(' ')==std::string::npos ||
+           !safe_text(label) || !safe_text(join) ||
+           (i+1<arr->array.size() ? join.empty() : !join.empty()) ||
+           label.size()>512 || join.size()>512 ||
+           combined.size()+label.size()+join.size()>512) return {};
+        combined+=label;
+        combined+=join;
     }
     return combined;
 }
@@ -1017,12 +1041,10 @@ inline SearchResult parse_search(std::string_view json, SearchKind kind) {
         output.offset=offset;
     }
     output.page_items=arr->array.size();
-    // Provider relevance order is meaningful; retain the FIRST valid
-    // occurrence of each exact MBID, not multiple rows with one identity.
-    // Never deduplicate by title/artist: versions and editions may share names.
-    std::set<std::string> observed_mbids;
+    // Keep the first visible hit and compare later occurrences with that
+    // same identity. Scan the bounded JSON page even after the visible cap,
+    // so a late duplicate cannot hide a conflict on an already visible hit.
     for (const auto& raw:arr->array) {
-        if (output.candidates.size() == max_search_candidates) break;
         if (raw.type != Json::Type::Object) continue;
         SearchCandidate row;
         row.kind=kind;
@@ -1066,9 +1088,15 @@ inline SearchResult parse_search(std::string_view json, SearchKind kind) {
         // an artist still lack enough identity evidence for this search lane.
         if (!valid_mbid(row.mbid) || row.title.empty() ||
             (kind==SearchKind::Recording && row.artist.empty()) ||
-            row.title.size()>1024 || row.artist.size()>512 ||
-            !observed_mbids.insert(row.mbid).second) continue;
-        output.candidates.push_back(std::move(row));
+            row.title.size()>1024 || row.artist.size()>512) continue;
+        const auto prior=std::find_if(output.candidates.begin(),output.candidates.end(),
+            [&](const SearchCandidate& hit){return hit.mbid==row.mbid;});
+        if(prior!=output.candidates.end()) {
+            prior->repeated_identity_conflict=prior->repeated_identity_conflict ||
+                search_identity_conflicts(*prior,row);
+        } else if(output.candidates.size()<max_search_candidates) {
+            output.candidates.push_back(std::move(row));
+        }
     }
     return output;
 }
@@ -1177,7 +1205,8 @@ inline ReleaseEdition parse_release_lookup(std::string_view json,
             if (row.recording.title.empty()&&rec)
                 row.recording.title=str(*rec,"title");
             row.recording.primary_artist=exact_track_artist;
-            if (row.recording.primary_artist.empty()&&rec)
+            // A present but malformed track credit is not an absent field.
+            if (row.recording.primary_artist.empty()&&rec&&!raw.get("artist-credit"))
                 row.recording.primary_artist=artist_credit(*rec);
             // Do not substitute the edition's ALBUM ARTIST for missing
             // track/recording ARTIST. A compilation may legitimately credit
