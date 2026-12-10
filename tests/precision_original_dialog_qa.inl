@@ -644,9 +644,17 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             history_release.tracks={{1,1,"Synthetic track","Synthetic artist",60000}};
             state->release=history_release;
             initialize_disc_controls(*state);
+            const auto history_mapping_status=[&] {
+                wchar_t text[128]{};
+                GetDlgItemTextW(dialog,IDC_PRECISION_TRACK_STATUS,text,128);
+                return std::wstring(text);
+            };
+            require(history_mapping_status()==L"0/1 discs assigned. Choose and assign MP3s.");
             SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_SETCURSEL,0,0);
             SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+            require(history_mapping_status()==L"1/1 discs assigned. Preview mapping." &&
+                !state->reviewed_preview_ready && !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
             const auto preview_history_report=[&] {
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_PREVIEW_ASSIGNED,BN_CLICKED),0);
                 require(state->reviewed_preview_ready && state->history_preview_sequence>0);
@@ -1684,13 +1692,20 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                     IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
             require(read_report().find(L"Disc 2: (choose an MP3)")!=std::wstring::npos &&
                     read_report().find(from_utf8(names[1]))!=std::wstring::npos);
+            const auto read_mapping_status=[&] {
+                wchar_t text[128]{};
+                GetDlgItemTextW(dialog,IDC_PRECISION_TRACK_STATUS,text,128);
+                return std::wstring(text);
+            };
+            require(read_mapping_status()==L"1/2 discs assigned. Choose and assign MP3s.");
             const auto cleared_report=read_report();
             clear_command(); // disabled/queued repeated click: no second state change
             require(read_report()==cleared_report && state->reviewed_mapping==std::vector<std::size_t>({1,2}) &&
                     preview_notices==before_clear_notices && !state->reviewed_preview_ready);
             choose_disc(0); require(IsWindowEnabled(clear_disc));
             SendMessageW(clear_disc,BM_CLICK,0,0);
-            require(state->reviewed_mapping==std::vector<std::size_t>({2,2}));
+            require(state->reviewed_mapping==std::vector<std::size_t>({2,2}) &&
+                read_mapping_status()==L"0/2 discs assigned. Choose and assign MP3s.");
             // Correct the complete mapping using the existing Assign controls,
             // without a new provider lookup; old preview/confirmation cannot return.
             choose_disc(1);
@@ -1702,9 +1717,11 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             require(state->reviewed_mapping==before_clear_mapping && !state->reviewed_preview_ready &&
                     IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_PREVIEW_ASSIGNED)) &&
                     IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
+            require(read_mapping_status()==L"2/2 discs assigned. Preview mapping.");
             preview();
             require(state->reviewed_cues==original_cues &&
                     !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            require(read_mapping_status()==L"Showing 1 of 1 tracks on this disc.");
             for(const auto& clear_source:state->files)
                 require(djmeta::precision_cue_external_detail::physical_source_unchanged(
                     clear_source.snapshot,clear_source.physical_absolute_path,dir,clear_source.basename));
@@ -1755,6 +1772,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                     !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)) &&
                     !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_PREVIEW_ASSIGNED)) &&
                     preview_notices==notices_before_undo);
+            require(read_mapping_status()==L"1/2 discs assigned. Choose and assign MP3s.");
             mapping_undo_blocked(); // queued/repeated Undo cannot replay the edit
             const HMENU disabled_undo_menu=create_disc_mapping_undo_menu(false);
             require(disabled_undo_menu && (GetMenuState(disabled_undo_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0);
@@ -1779,6 +1797,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                     state->history_preview_sequence==0 &&
                     IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
                     preview_notices==notices_before_undo);
+            require(read_mapping_status()==L"2/2 discs assigned. Preview mapping.");
             mapping_redo_blocked(); // queued/repeated Redo cannot replay the step
             mapping_undo_command();
             require(state->reviewed_mapping==std::vector<std::size_t>({2,0}) && state->mapping_redo &&

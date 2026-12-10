@@ -3257,6 +3257,13 @@ for marker in ("CB_GETITEMDATA", "LVM_GETITEMW", "selected_identity",
                "navigate_precision_track_selection(state)"):
     assert marker in track_reprojection, "Missing Precision track selection fence: "+marker
 assert "IDC_PRECISION_TRACK_STATUS" in precision
+mapping_progress=precision.split("std::wstring precision_mapping_progress_text(",1)[1].split(
+    "// Track controls are a view",1)[0]
+for marker in ("state.reviewed_mapping", "seen[index]", "assigned==total",
+               "state.review_revision==revision", "state.action_revision==action"):
+    assert marker in mapping_progress, "Missing current mapping progress contract: "+marker
+for forbidden in ("EnableWindow(", "CheckDlgButton(", "reviewed_preview_ready =", "make_precision_cue("):
+    assert forbidden not in mapping_progress, "Mapping progress must not alter readiness: "+forbidden
 # ListView notifications without a handled action retain native default
 # results; empty-list cleanup is a no-op with a verified row postcondition.
 for marker in ("if(previous_count>0)", "if(remaining!=0)",

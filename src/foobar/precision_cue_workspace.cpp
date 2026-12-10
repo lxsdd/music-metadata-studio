@@ -411,6 +411,43 @@ std::wstring url_entry(HWND dialog) {
     return value;
 }
 
+// Status is derived from the current in-memory mapping, not a second
+// readiness flag. Counts describe assignments only, not validated sources,
+// edition consent or permission to write.
+std::wstring precision_mapping_progress_text(const Workspace& state) {
+    if(state.job && !state.completing_lookup) return L"Lookup running. Cancel or wait.";
+    if(!state.release) return state.search_hits.empty()
+        ?L"Search for an album to begin.":L"Choose the exact album, then look up.";
+    const auto total=state.files.size();
+    if(total==0 || total>8 || state.release->tracks.empty() ||
+       state.release->tracks.back().disc_number!=total ||
+       state.reviewed_mapping.size()!=total)
+        return L"Mapping unavailable. Review album.";
+    std::array<bool,8> seen{};
+    std::size_t assigned=0;
+    for(const auto index:state.reviewed_mapping) {
+        if(index==total) continue;
+        if(index>total || seen[index]) return L"Mapping changed. Review again.";
+        seen[index]=true;
+        ++assigned;
+    }
+    return std::to_wstring(assigned)+L"/"+std::to_wstring(total)+L" discs assigned. "+
+        (assigned==total?L"Preview mapping.":L"Choose and assign MP3s.");
+}
+
+void update_precision_mapping_progress(Workspace& state) noexcept {
+    const auto lease=g_precision_owner;
+    const auto dialog=state.dialog;
+    if(lease.get()!=&state || !precision_workspace_is_current(dialog,&state)) return;
+    const auto revision=state.review_revision,action=state.action_revision;
+    try {
+        const auto text=precision_mapping_progress_text(state);
+        if(precision_workspace_is_current(dialog,&state) && state.review_revision==revision &&
+           state.action_revision==action)
+            SetDlgItemTextW(dialog,IDC_PRECISION_TRACK_STATUS,text.c_str());
+    } catch(...) { /* Display feedback must never alter mapping or readiness. */ }
+}
+
 // Track controls are a view of one immutable report, never a new review.
 void reset_precision_track_navigation(Workspace& state) noexcept {
     state.track_view_order.clear();
@@ -434,7 +471,7 @@ void reset_precision_track_navigation(Workspace& state) noexcept {
     if(!current()) return;
     SendMessageW(table,LVM_DELETEALLITEMS,0,0);
     if(!current()) return;
-    SetDlgItemTextW(dialog,IDC_PRECISION_TRACK_STATUS,L"Assign each disc, then preview.");
+    update_precision_mapping_progress(state);
 }
 
 void show_text(HWND dialog, std::wstring_view value) {
@@ -2109,6 +2146,7 @@ void reset_disc_controls(Workspace& state) {
                    IDC_PRECISION_ASSIGN_DISC, IDC_PRECISION_CLEAR_DISC, IDC_PRECISION_PREVIEW_ASSIGNED})
         EnableWindow(GetDlgItem(state.dialog, id), FALSE);
     update_optional_reference_controls(state);
+    update_precision_mapping_progress(state);
 }
 
 // Dismissed results never authorize a CUE. An in-flight WinHTTP call may
@@ -2122,6 +2160,7 @@ void update_lookup_ui(Workspace& state, bool busy) noexcept {
     if(busy) {
         EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_OPTIONAL_IMPORT),FALSE);
         EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_OPTIONAL_CLEAR),FALSE);
+        update_precision_mapping_progress(state);
     }
     // Keyboard users can immediately cancel; never leave focus on a
     // disabled button when a request completes or is dismissed.
@@ -2178,6 +2217,7 @@ void initialize_disc_controls(Workspace& state) {
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_PREVIEW_ASSIGNED), FALSE);
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_CLEAR_DISC), FALSE);
     update_optional_reference_controls(state);
+    update_precision_mapping_progress(state);
 }
 
 // Only edit controls and in-memory assignments; never authorize export.
@@ -2195,6 +2235,7 @@ void update_disc_assignment_actions(Workspace& state) noexcept {
     const bool complete=current && std::all_of(state.reviewed_mapping.begin(),state.reviewed_mapping.end(),
         [&state](std::size_t index) { return index<state.files.size(); });
     EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_PREVIEW_ASSIGNED),complete?TRUE:FALSE);
+    if(!state.reviewed_preview_ready) update_precision_mapping_progress(state);
 }
 
 std::wstring render_disc_assignment_summary(const Workspace& state,const std::vector<std::size_t>& mapping) {
@@ -3137,8 +3178,11 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             if(still_owned()) show_error(dialog,"Provider completion could not be displayed; review again.");
         }
         if(still_owned()) state->job.reset();
-        if(precision_workspace_is_current(dialog,state) && !state->job)
+        if(precision_workspace_is_current(dialog,state) && !state->job) {
             update_optional_reference_controls(*state,true); // retain completion guard
+            if(precision_workspace_is_current(dialog,state) && !state->reviewed_preview_ready)
+                update_precision_mapping_progress(*state);
+        }
         return TRUE;
     }
     if (message == kNativeQueryKeyMessage) {
