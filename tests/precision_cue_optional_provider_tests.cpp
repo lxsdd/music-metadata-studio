@@ -1,4 +1,4 @@
-#include "djmeta/precision_cue_optional_provider_review.h"
+#include "djmeta/precision_cue_optional_provider_import.h"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -21,6 +21,77 @@ static PrecisionCueRelease release(const char* provider) {
 }
 int main() {
     const auto apple = release("apple");
+    const std::string spotify_text=
+        "@precision-cue-offline-v1\tspotify-web-ms\r\n"
+        "album\tspotify-id\tSynthetic Continuous Mix (DJ Mix)\tVarious Artists\t\t\r\n"
+        "track\t1\t1\t61234\tTrack One (Mixed)\tArtist One\r\n"
+        "track\t1\t2\t123456\tTrack Two (Mixed)\tArtist Two\r\n"
+        "track\t2\t1\t80000\tTrack Three (Mixed)\tArtist Three\r\n";
+    auto parsed=parse_precision_cue_optional_source_text(spotify_text);
+    assert(parsed.release.provider=="spotify" && parsed.release.provider_release_id=="spotify-id" &&
+           parsed.release.tracks.size()==3 && parsed.release.tracks[0].duration_ms==61234 &&
+           !parsed.offline_user_reviewed);
+    assert(audit_precision_cue_optional_source(apple,parsed).state==PrecisionCueOptionalState::Blocked);
+    parsed.offline_user_reviewed=true;
+    assert(audit_precision_cue_optional_source(apple,parsed).state==PrecisionCueOptionalState::ReviewOnly);
+    auto amazon=parse_precision_cue_optional_source_text(
+        "@precision-cue-offline-v1\tamazon-web-s\n"
+        "album\tamazon-id\tSynthetic Continuous Mix (DJ Mix)\tVarious Artists\t\t\n"
+        "track\t1\t1\t61\tTrack One (Mixed)\tArtist One\n"
+        "track\t1\t2\t123\tTrack Two (Mixed)\tArtist Two\n"
+        "track\t2\t1\t80\tTrack Three (Mixed)\tArtist Three");
+    assert(amazon.release.provider=="amazon_music" && amazon.release.tracks[0].duration_ms==61000 &&
+           amazon.format==PrecisionCueOptionalFormat::AmazonWebSeconds);
+    amazon.offline_user_reviewed=true;
+    assert(audit_precision_cue_optional_source(apple,amazon).comparison_resolution_ms==1000);
+    auto mutated=parsed; mutated.release.tracks[0].duration_ms++;
+    assert(same_precision_cue_optional_sources({parsed},{parsed}));
+    assert(!same_precision_cue_optional_sources({parsed},{mutated}));
+    assert(precision_cue_optional_editions_compatible(nullptr,{parsed,amazon}));
+    auto different_date=parsed; different_date.release.release_date="2026-10";
+    auto other_month=amazon; other_month.release.release_date="2026-11";
+    assert(audit_precision_cue_optional_source(apple,different_date).state==PrecisionCueOptionalState::ReviewOnly);
+    assert(audit_precision_cue_optional_source(apple,other_month).state==PrecisionCueOptionalState::ReviewOnly);
+    assert(!precision_cue_optional_editions_compatible(nullptr,{different_date,other_month}));
+    auto known_reference=apple; known_reference.release_date="2026-11-02";
+    assert(!precision_cue_optional_editions_compatible(&known_reference,{different_date}));
+    assert(precision_cue_optional_editions_compatible(&known_reference,{other_month}));
+    const auto reject=[](std::string value) {
+        bool blocked=false;
+        try {(void)parse_precision_cue_optional_source_text(value);}
+        catch(const std::invalid_argument&) {blocked=true;}
+        assert(blocked);
+    };
+    const auto changed=[&](std::string_view before,std::string_view after) {
+        auto value=spotify_text;
+        const auto pos=value.find(before);
+        assert(pos!=std::string::npos);
+        value.replace(pos,before.size(),after);
+        return value;
+    };
+    reject(""); reject("https://example.invalid/album");
+    reject(changed("spotify-web-ms","spotify-web-s"));
+    reject(changed("61234","61234.0"));
+    reject(changed("61234","+61234"));
+    reject(changed("61234","0"));
+    reject(changed("61234","18446744073709551616"));
+    reject(changed("track\t1\t2\t","track\t1\t1\t"));
+    reject(changed("track\t2\t1\t","track\t3\t1\t"));
+    reject(changed("Artist One","Artist\tOne"));
+    reject(changed("Track One (Mixed)","Track\rOne"));
+    reject(changed("Track One (Mixed)",std::string("Bad\0title",9)));
+    reject(changed("Track One (Mixed)",std::string("\xc0\xaf",2)));
+    reject(spotify_text+"\r\n");
+    reject(std::string(kPrecisionCueOptionalTextLimit+1,'x'));
+    auto partial=parse_precision_cue_optional_source_text(
+        "@precision-cue-offline-v1\tspotify-web-ms\n"
+        "album\tspotify-id\tSynthetic Continuous Mix (DJ Mix)\tVarious Artists\t\t\n"
+        "track\t1\t1\t61234\tTrack One (Mixed)\tArtist One");
+    partial.offline_user_reviewed=true;
+    assert(audit_precision_cue_optional_source(apple,partial).state==PrecisionCueOptionalState::Blocked);
+    auto wrong_edition=parse_precision_cue_optional_source_text(changed("Track One (Mixed)","Track One (Original Mix)"));
+    wrong_edition.offline_user_reviewed=true;
+    assert(audit_precision_cue_optional_source(apple,wrong_edition).state==PrecisionCueOptionalState::Blocked);
     PrecisionCueOptionalSource s{
         release("spotify"), PrecisionCueOptionalFormat::SpotifyWebMilliseconds, true};
     auto r = audit_precision_cue_optional_source(apple, s);
