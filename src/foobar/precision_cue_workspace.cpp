@@ -47,6 +47,7 @@
 #include <SDK/cfg_var.h>
 #include <SDK/filesystem.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -164,7 +165,7 @@ struct Workspace {
         unsigned flags = 0;
         RECT original{};
     };
-    std::array<ControlAnchor, 15> anchors{};
+    std::array<ControlAnchor, 16> anchors{};
     int initial_client_width = 0;
     int initial_client_height = 0;
     int min_window_width = 0;
@@ -193,6 +194,9 @@ struct Workspace {
     std::vector<std::size_t> structured_source_ordinals;
     std::wstring disc_report_text; // Exact rendered read-only report, never a CUE postimage.
     std::vector<std::size_t> disc_report_positions; // UTF-16 offsets captured during rendering.
+    std::vector<std::size_t> track_report_positions; // same order as structured rows
+    std::vector<std::size_t> track_view_order; // filtered native rows -> structured rows
+    bool track_navigation_busy=false;
     std::vector<std::optional<djmeta::PrecisionCueReviewedExternalCreate>> reviewed_exports;
     std::string lookup_url; // Input bound to the asynchronous provider request.
     std::string search_query;
@@ -236,7 +240,7 @@ void capture_precision_window_layout(Workspace& state) noexcept {
     state.initial_client_height = client.bottom - client.top;
     state.min_window_width = outer.right - outer.left;
     state.min_window_height = outer.bottom - outer.top;
-    const std::array<std::pair<int, unsigned>, 15> controls{{
+    const std::array<std::pair<int, unsigned>, 16> controls{{
         {IDC_PRECISION_APPLE_LINK, kGrowWidth},
         {IDC_PRECISION_SEARCH, kShiftX},
         {IDC_PRECISION_ALBUM_RESULTS, kGrowWidth},
@@ -246,6 +250,7 @@ void capture_precision_window_layout(Workspace& state) noexcept {
         {IDC_PRECISION_MP3_PICKER, kGrowWidth},
         {IDC_PRECISION_ASSIGN_DISC, kShiftX},
         {IDC_PRECISION_CLEAR_DISC, kShiftX},
+        {IDC_PRECISION_TRACK_PICKER, kGrowWidth},
         {IDC_PRECISION_PREVIEW_TEXT, kGrowWidth | kGrowHeight},
         {IDC_PRECISION_EDITION_CONFIRMED, kShiftY},
         {IDC_PRECISION_COPY_CUE, kShiftX | kShiftY},
@@ -300,7 +305,7 @@ void install_precision_tooltips(Workspace& state) noexcept {
         state.dialog, nullptr, core_api::get_my_instance(), nullptr);
     if (!tip) return;
     SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 360);
-    static constexpr std::array<std::pair<int, const wchar_t*>, 15> hints{{
+    static constexpr std::array<std::pair<int, const wchar_t*>, 17> hints{{
         {IDC_PRECISION_APPLE_LINK, L"Enter an exact Apple/Deezer album URL or artist and album search terms. Enter searches text or looks up a URL; Escape cancels a lookup or returns to Find. IME and modifier chords do not start requests."},
         {IDC_PRECISION_ALBUM_RESULTS, L"Select one exact album edition. Enter on the closed list looks up that candidate; Enter/Escape in the open list only accepts/cancels its selection. No CUE is approved or written."},
         {IDC_PRECISION_SEARCH, L"Search the official Apple album catalog; select the exact edition."},
@@ -311,6 +316,8 @@ void install_precision_tooltips(Workspace& state) noexcept {
         {IDC_PRECISION_ASSIGN_DISC, L"Explicitly assign the selected MP3 to the selected disc. The complete mapping must remain possible. This discards the previous CUE preview and edition confirmation; duration compatibility alone does not prove disc identity."},
         {IDC_PRECISION_PREVIEW_ASSIGNED, L"Review every physical MP3-to-disc assignment before export."},
         {IDC_PRECISION_CLEAR_DISC, L"Remove only the selected disc-to-MP3 assignment in memory, so that MP3 can be reassigned. Discard the CUE preview and edition confirmation; other assignments and source files stay unchanged. Choose an assigned disc first."},
+        {IDC_PRECISION_TRACK_FILTER, L"Filter or order tracks of the selected disc by reference CUE findings. Missing references are separate; an exact frame is not audio proof. The full report and CUE bytes remain unchanged."},
+        {IDC_PRECISION_TRACK_PICKER, L"Choose a track to jump to its exact captured timing and reference evidence. Does not change disc assignment, edition confirmation or Copy/Save readiness."},
         {IDC_PRECISION_EDITION_CONFIRMED, L"Confirm the exact mixed edition; not permission to overwrite audio or tags."},
         {IDC_PRECISION_COPY_CUE, L"Copy only the current reviewed edition, tracklist and disc mapping. Changed facts require Preview again. Clipboard only; this never creates a file."},
         {IDCANCEL, L"Return to Find in Studio. CUE input and review remain available in the Precision CUE tab; Escape cancels a pending lookup first."},
@@ -378,17 +385,41 @@ std::wstring url_entry(HWND dialog) {
     return value;
 }
 
+// Track controls are a view of one immutable report, never a new review.
+void reset_precision_track_navigation(Workspace& state) noexcept {
+    state.track_view_order.clear();
+    state.track_report_positions.clear();
+    const auto lease=g_precision_owner;
+    if(lease.get()!=&state || state.retired) return;
+    const auto dialog=state.dialog;
+    const auto revision=state.review_revision;
+    const auto current=[&] {
+        return precision_workspace_is_current(dialog,&state) && state.review_revision==revision;
+    };
+    EnableWindow(GetDlgItem(dialog,IDC_PRECISION_TRACK_PICKER),FALSE);
+    if(!current()) return;
+    EnableWindow(GetDlgItem(dialog,IDC_PRECISION_TRACK_FILTER),FALSE);
+    if(!current()) return;
+    SendDlgItemMessageW(dialog,IDC_PRECISION_TRACK_PICKER,CB_RESETCONTENT,0,0);
+}
+
 void show_text(HWND dialog, std::wstring_view value) {
     const std::wstring text(value);
-    if(auto* state=reinterpret_cast<Workspace*>(GetWindowLongPtrW(dialog,GWLP_USERDATA))) {
+    const auto lease=g_precision_owner;
+    auto* state=reinterpret_cast<Workspace*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
+    const auto revision=state && lease.get()==state?state->review_revision:0;
+    if(state && lease.get()==state) {
         state->history_preview_sequence=0;
         state->structured_review.reset();
         state->structured_targets.clear();
         state->structured_source_ordinals.clear();
         state->disc_report_text.clear();
         state->disc_report_positions.clear();
+        state->track_view_order.clear(); state->track_report_positions.clear();
     }
     SetDlgItemTextW(dialog, IDC_PRECISION_PREVIEW_TEXT, text.c_str());
+    if(state && lease.get()==state && precision_workspace_is_current(dialog,state) &&
+       state->review_revision==revision) reset_precision_track_navigation(*state);
 }
 
 void show_error(HWND dialog, std::string_view error) {
@@ -557,6 +588,9 @@ void invalidate_cue_copy(Workspace& state) {
     state.reviewed_preview_ready = false;
     state.reviewed_release.reset(); state.reviewed_reference.reset();
     state.retired_review_reason.clear();
+    const auto retired_revision=state.review_revision;
+    reset_precision_track_navigation(state);
+    if(!precision_workspace_is_current(state.dialog,&state) || state.review_revision!=retired_revision) return;
     // Consent is bound to the exact reviewed edition and disc mapping.
     // Any invalidation requires a NEW deliberate checkbox action, even if
     // a subsequent preview happens to look similar to the previous one.
@@ -775,7 +809,7 @@ void update_reviewed_actions(Workspace& state) {
 // Scroll the existing report; do not generate or approve a new CUE. Positions
 // are captured while rendering, never found by parsing provider-controlled text.
 // A replaced/truncated report cannot reuse an old native character position.
-bool navigate_precision_disc_report(Workspace& state,std::size_t disc) noexcept {
+bool navigate_precision_report_position(Workspace& state,std::size_t position) noexcept {
     const auto navigation_lease=g_precision_owner;
     if(navigation_lease.get()!=&state || state.retired) return false;
     const HWND dialog=state.dialog;
@@ -785,10 +819,8 @@ bool navigate_precision_disc_report(Workspace& state,std::size_t disc) noexcept 
         return precision_workspace_is_current(dialog,&state) &&
             state.review_revision==revision && state.action_revision==action;
     };
-    if(state.disc_report_text.empty() || disc>=state.disc_report_positions.size())
-        return false;
+    if(state.disc_report_text.empty()) return false;
     try {
-        const auto position=state.disc_report_positions[disc];
         const HWND report=GetDlgItem(state.dialog,IDC_PRECISION_PREVIEW_TEXT);
         const auto count=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCOUNT,0,0);
         if(!current()) return false;
@@ -818,6 +850,119 @@ bool navigate_precision_disc_report(Workspace& state,std::size_t disc) noexcept 
         if(current()) invalidate_cue_copy(state);
         return false;
     }
+}
+
+bool navigate_precision_disc_report(Workspace& state,std::size_t disc) noexcept {
+    if(disc>=state.disc_report_positions.size()) return false;
+    return navigate_precision_report_position(state,state.disc_report_positions[disc]);
+}
+
+unsigned precision_reference_priority(const djmeta::PrecisionCueStudioReviewRow& row) noexcept {
+    using Ref=djmeta::PrecisionCueStudioReferenceState;
+    if(row.reference_state==Ref::Unqualified || row.reference_state==Ref::ReviewRequired ||
+       row.reference_has_extra_index_or_pregap || row.reference_album_metadata_conflict ||
+       row.reference_track_metadata_conflict) return 0;
+    if(row.reference_state==Ref::WithinOneFrameNotAudioProof) return 1;
+    if(row.reference_state==Ref::NotProvided) return 2;
+    return 3;
+}
+
+void rebuild_precision_track_navigation(Workspace& state) {
+    const auto lease=g_precision_owner;
+    if(lease.get()!=&state || state.retired || state.track_navigation_busy) return;
+    state.track_navigation_busy=true;
+    struct Busy { Workspace& state; ~Busy(){state.track_navigation_busy=false;} } busy{state};
+    const HWND dialog=state.dialog;
+    const auto revision=state.review_revision,action=state.action_revision;
+    const auto current=[&] {
+        return precision_workspace_is_current(dialog,&state) && state.review_revision==revision &&
+            state.action_revision==action;
+    };
+    state.track_view_order.clear();
+    const HWND picker=GetDlgItem(dialog,IDC_PRECISION_TRACK_PICKER);
+    const HWND filter=GetDlgItem(dialog,IDC_PRECISION_TRACK_FILTER);
+    if(!picker || !filter) return;
+    EnableWindow(picker,FALSE);
+    if(!current()) return;
+    SendMessageW(picker,CB_RESETCONTENT,0,0);
+    if(!current()) return;
+    if(!state.reviewed_preview_ready || !state.structured_review ||
+       state.track_report_positions.size()!=state.structured_review->rows.size()) {
+        EnableWindow(filter,FALSE);
+        return;
+    }
+    const auto disc=SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+    if(!current()) return;
+    const auto mode=SendMessageW(filter,CB_GETCURSEL,0,0);
+    if(!current()) return;
+    if(disc<0 || static_cast<std::size_t>(disc)>=state.disc_report_positions.size() ||
+       mode<0 || mode>3) return;
+    const auto& rows=state.structured_review->rows;
+    std::vector<std::size_t> order;
+    for(std::size_t i=0;i<rows.size();++i) {
+        const auto& row=rows[i];
+        if(row.disc_number!=static_cast<unsigned>(disc+1)) continue;
+        const auto priority=precision_reference_priority(row);
+        if((mode==2 && priority>1) || (mode==3 && row.reference_state!=
+            djmeta::PrecisionCueStudioReferenceState::NotProvided)) continue;
+        order.push_back(i);
+    }
+    if(mode==1) std::stable_sort(order.begin(),order.end(),[&](auto a,auto b) {
+        return precision_reference_priority(rows[a])<precision_reference_priority(rows[b]);
+    });
+    // Own display strings before any native message can retire the model.
+    std::vector<std::wstring> labels;
+    for(const auto index:order) {
+        const auto& row=rows[index];
+        const auto priority=precision_reference_priority(row);
+        const wchar_t* status=priority==0?L"Reference review":
+            priority==1?L"Within one frame":priority==2?L"No reference":L"Exact frame";
+        labels.push_back(L"Track "+std::to_wstring(row.track_number)+L" | "+
+            from_utf8(djmeta::cue_frame_to_index(row.cue_frame))+L" | "+status+L" | "+from_utf8(row.title));
+    }
+    const auto placeholder=order.empty()?L"No tracks in this view":L"Choose a track...";
+    if(SendMessageW(picker,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(placeholder))!=0 || !current()) return;
+    for(std::size_t i=0;i<order.size();++i) {
+        const auto inserted=SendMessageW(picker,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(labels[i].c_str()));
+        if(!current() || inserted!=static_cast<LRESULT>(i+1)) return;
+        if(SendMessageW(picker,CB_SETITEMDATA,static_cast<WPARAM>(inserted),static_cast<LPARAM>(order[i]))==CB_ERR ||
+           !current()) return;
+    }
+    SendMessageW(picker,CB_SETCURSEL,0,0);
+    if(!current()) return;
+    state.track_view_order=std::move(order);
+    EnableWindow(filter,TRUE);
+    if(!current()) return;
+    EnableWindow(picker,!state.track_view_order.empty());
+}
+
+void navigate_precision_track_selection(Workspace& state) {
+    const auto lease=g_precision_owner;
+    if(lease.get()!=&state || state.retired || state.track_navigation_busy ||
+       !state.reviewed_preview_ready || !state.structured_review) return;
+    const auto dialog=state.dialog;
+    const auto revision=state.review_revision,action=++state.action_revision;
+    const auto current=[&] {
+        return precision_workspace_is_current(dialog,&state) && state.review_revision==revision &&
+            state.action_revision==action && state.structured_review.has_value();
+    };
+    const auto chosen=SendDlgItemMessageW(dialog,IDC_PRECISION_TRACK_PICKER,CB_GETCURSEL,0,0);
+    if(!current() || chosen<=0 || static_cast<std::size_t>(chosen)>state.track_view_order.size()) return;
+    const auto index=state.track_view_order[static_cast<std::size_t>(chosen-1)];
+    const auto count=SendDlgItemMessageW(dialog,IDC_PRECISION_TRACK_PICKER,CB_GETCOUNT,0,0);
+    if(!current()) return;
+    if(count!=static_cast<LRESULT>(state.track_view_order.size()+1)) { invalidate_cue_copy(state); return; }
+    const auto data=SendDlgItemMessageW(dialog,IDC_PRECISION_TRACK_PICKER,CB_GETITEMDATA,static_cast<WPARAM>(chosen),0);
+    if(!current()) return;
+    const auto disc=SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+    if(!current()) return;
+    if(data<0 || static_cast<std::size_t>(data)!=index || index>=state.track_report_positions.size() ||
+       index>=state.structured_review->rows.size() || disc<0 ||
+       state.structured_review->rows[index].disc_number!=static_cast<unsigned>(disc+1)) {
+        invalidate_cue_copy(state);
+        return;
+    }
+    (void)navigate_precision_report_position(state,state.track_report_positions[index]);
 }
 
 // Optional History publication must never outlive either callback's owner.
@@ -983,6 +1128,7 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
     std::vector<std::optional<djmeta::PrecisionCueReviewedExternalCreate>> reviewed_exports;
     std::wstring details;
     std::vector<std::size_t> disc_positions;
+    std::vector<std::size_t> track_positions;
     bool duration_warning = mapping.state != djmeta::PrecisionCueMatchState::Selected;
     bool catalog_date_precision_review = false;
     for (unsigned d = 1; d <= count; ++d) {
@@ -1044,6 +1190,7 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
         if(structured->state==djmeta::PrecisionCueStudioHandoffState::Blocked ||
            structured->rows.size()!=release.tracks.size())
             throw std::invalid_argument("Structured CUE review could not be bound to the current source and edition.");
+        track_positions.resize(structured->rows.size());
     }
     details += L"READ-ONLY PREVIEW / REVIEW REQUIRED\r\n";
     details += L"Apple catalog metadata are not independent proof of the exact mixed edition.\r\n";
@@ -1282,8 +1429,11 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
         if(structured) {
             details+=L"\r\nSTRUCTURED TRACK REVIEW (read-only; not audio proof):\r\n";
             details+=L"Physical selection slot "+std::to_wstring(mapping.physical_index_by_disc[i]+1)+L"\r\n";
-            for(const auto& row:structured->rows) {
+            for(std::size_t track=0;track<structured->rows.size();++track) {
+                const auto& row=structured->rows[track];
                 if(row.disc_number!=i+1) continue;
+                track_positions[track]=details.size();
+                details+=L"Track title: "+from_utf8(row.title)+L"\r\n";
                 details+=render_precision_studio_track_evidence(row);
             }
         } else {
@@ -1305,6 +1455,7 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
     state.disc_report_positions=std::move(disc_positions);
     if (reviewed) {
         state.structured_review=std::move(structured);
+        state.track_report_positions=std::move(track_positions);
         state.structured_targets=std::move(inspections);
         state.structured_source_ordinals=std::move(structured_ordinals);
         state.reviewed_cues = std::move(validated_cues);
@@ -1314,6 +1465,9 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
         const HWND dialog=state.dialog;
         const auto* owner=&state;
         const auto tracks=release.tracks.size();
+        try { rebuild_precision_track_navigation(state); }
+        catch(...) { if(current()) reset_precision_track_navigation(state); }
+        if(!current()) return;
         update_reviewed_actions(state);
         if(!precision_workspace_is_current(dialog,owner) || !current()) return;
         // A History row records this explicit read-only preview, never
@@ -2292,6 +2446,10 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         // Studio owns geometry and persistence; never restore popup bounds here.
         install_precision_tooltips(*state);
         if(state->retired) return FALSE;
+        for(const auto* label:{L"Disc order",L"Reference findings first",L"Reference findings only",L"No reference only"})
+            SendDlgItemMessageW(dialog,IDC_PRECISION_TRACK_FILTER,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
+        SendDlgItemMessageW(dialog,IDC_PRECISION_TRACK_FILTER,CB_SETCURSEL,0,0);
+        if(state->retired) return FALSE;
         update_lookup_ui(*state, false);
         if(state->retired) return FALSE;
         reset_disc_controls(*state);
@@ -2515,6 +2673,16 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             catch (const std::exception& error) { if(!state->retired) show_error(dialog, error.what()); }
             return TRUE;
         }
+        if(LOWORD(wp)==IDC_PRECISION_TRACK_FILTER && HIWORD(wp)==CBN_SELCHANGE) {
+            try { rebuild_precision_track_navigation(*state); }
+            catch(...) { if(!state->retired) reset_precision_track_navigation(*state); }
+            return TRUE;
+        }
+        if(LOWORD(wp)==IDC_PRECISION_TRACK_PICKER && HIWORD(wp)==CBN_SELCHANGE) {
+            try { navigate_precision_track_selection(*state); }
+            catch(...) { if(!state->retired) reset_precision_track_navigation(*state); }
+            return TRUE;
+        }
         if (LOWORD(wp) == IDC_PRECISION_DISC_PICKER && HIWORD(wp) == CBN_SELCHANGE) {
             const auto action=++state->action_revision;
             const auto revision=state->review_revision;
@@ -2534,6 +2702,9 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
                                                : static_cast<WPARAM>(-1), 0);
             if(!current()) return TRUE;
             if(disc>=0) navigate_precision_disc_report(*state,static_cast<std::size_t>(disc));
+            if(!precision_workspace_is_current(dialog,state) || state->action_revision!=action) return TRUE;
+            try { rebuild_precision_track_navigation(*state); }
+            catch(...) { if(!state->retired) reset_precision_track_navigation(*state); }
             if(!precision_workspace_is_current(dialog,state) || state->action_revision!=action) return TRUE;
             update_disc_assignment_actions(*state);
             if(precision_workspace_is_current(dialog,state) && state->action_revision==action)
