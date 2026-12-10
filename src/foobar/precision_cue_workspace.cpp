@@ -246,6 +246,36 @@ constexpr unsigned kGrowWidth = 1, kGrowHeight = 2;
 constexpr unsigned kShiftX = 4, kShiftY = 8;
 constexpr unsigned kGrowHalfHeight = 16, kShiftHalfY = 32, kGrowRemainingHeight = 64;
 
+// Precision CUE uses the same native font/COMBOBOXINFO metrics as the
+// outer Studio controls. Labels have stable IDs, not ambiguous IDC_STATIC.
+void align_precision_form(Workspace& state) noexcept {
+    const auto lease=g_precision_owner;
+    const auto dialog=state.dialog;
+    const auto current=[&] { return lease.get()==&state &&
+        precision_workspace_is_current(dialog,&state); };
+    if(!current()) return;
+    align_native_edit_to_action(dialog,IDC_PRECISION_APPLE_LINK,IDC_PRECISION_SEARCH);
+    if(!current()) return;
+    align_native_action_row(dialog,IDC_PRECISION_ALBUM_RESULTS,IDC_PRECISION_LOOKUP,true);
+    if(!current()) return;
+    align_native_action_row(dialog,IDC_PRECISION_DISC_PICKER,IDC_PRECISION_ASSIGN_DISC,true);
+    if(!current()) return;
+    align_native_action_row(dialog,IDC_PRECISION_MP3_PICKER,IDC_PRECISION_ASSIGN_DISC,true);
+    if(!current()) return;
+    constexpr std::array<std::pair<int,int>,6> labels{{
+        {IDC_PRECISION_QUERY_LABEL,IDC_PRECISION_APPLE_LINK},
+        {IDC_PRECISION_ALBUM_LABEL,IDC_PRECISION_ALBUM_RESULTS},
+        {IDC_PRECISION_DISC_LABEL,IDC_PRECISION_DISC_PICKER},
+        {IDC_PRECISION_MP3_LABEL,IDC_PRECISION_MP3_PICKER},
+        {IDC_PRECISION_FILTER_LABEL,IDC_PRECISION_TRACK_FILTER},
+        {IDC_PRECISION_PICKER_LABEL,IDC_PRECISION_TRACK_PICKER}
+    }};
+    for(const auto& [label,input]:labels) {
+        align_label_to_input(dialog,label,input);
+        if(!current()) return;
+    }
+}
+
 void capture_precision_window_layout(Workspace& state) noexcept {
     RECT client{}, outer{};
     if (!GetClientRect(state.dialog, &client) ||
@@ -292,7 +322,11 @@ void capture_precision_window_layout(Workspace& state) noexcept {
 }
 
 void resize_precision_window_controls(Workspace& state) noexcept {
-    if (state.initial_client_width <= 0 || state.initial_client_height <= 0)
+    const auto lease=g_precision_owner;
+    const auto dialog=state.dialog;
+    const auto current=[&] { return lease.get()==&state &&
+        precision_workspace_is_current(dialog,&state); };
+    if (!current() || state.initial_client_width <= 0 || state.initial_client_height <= 0)
         return;
     RECT client{};
     if (!GetClientRect(state.dialog, &client)) return;
@@ -314,7 +348,9 @@ void resize_precision_window_controls(Workspace& state) noexcept {
         if (width > 0 && height > 0)
             SetWindowPos(child, nullptr, x, y, width, height,
                 SWP_NOACTIVATE | SWP_NOZORDER);
+        if(!current()) return;
     }
+    align_precision_form(state);
 }
 
 // Native tooltips are bound to the actual production HWNDs and remain valid
@@ -3078,6 +3114,8 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         }
         catch(...) { if(!state->retired) EnableWindow(GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE),FALSE); }
         if(state->retired) return FALSE;
+        align_precision_form(*state);
+        if(state->retired) return FALSE;
         capture_precision_window_layout(*state);
         // Studio owns geometry and persistence; never restore popup bounds here.
         install_precision_tooltips(*state);
@@ -3100,7 +3138,10 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
     if (!state || dispatch_lease.get()!=state || state->retired) return FALSE;
     if (message == WM_DPICHANGED_AFTERPARENT) {
         // The dialog manager scales DS_CONTROL fonts/controls with Studio.
-        // Rebase anchors at the new DPI before subsequent parent resizes.
+        // Re-align scaled native text fields, then rebase anchors at the
+        // new DPI before subsequent parent resizes.
+        align_precision_form(*state);
+        if(!precision_workspace_is_current(dialog,state)) return TRUE;
         capture_precision_window_layout(*state);
         return TRUE;
     }

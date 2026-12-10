@@ -186,6 +186,48 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             GetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,input,100);
             require(std::wstring(input)==L"Synthetic album");
         }
+        // Actual native child control geometry, including the collapsed
+        // COMBOBOXINFO item rectangle rather than the dropdown extent.
+        const auto require_precision_alignment=[&] {
+            const auto field_rect=[&](int id,bool combo) {
+                RECT result{};
+                const HWND field=GetDlgItem(dialog,id);
+                require(field && GetWindowRect(field,&result)!=FALSE);
+                if(combo) {
+                    COMBOBOXINFO info{}; info.cbSize=sizeof(info);
+                    require(GetComboBoxInfo(field,&info)!=FALSE);
+                    result=info.rcItem;
+                    MapWindowPoints(field,HWND_DESKTOP,reinterpret_cast<POINT*>(&result),2);
+                }
+                return result;
+            };
+            const auto middle=[](RECT r) {return r.top+(r.bottom-r.top)/2;};
+            const auto edit=field_rect(IDC_PRECISION_APPLE_LINK,false);
+            const auto search=field_rect(IDC_PRECISION_SEARCH,false);
+            const auto optical=native_edit_padding_for_dpi(4,native_window_dpi(dialog))/2;
+            require(std::abs(middle(edit)-middle(search)-optical)<=1 &&
+                edit.right<search.left && edit.bottom>edit.top);
+            for(const auto& [input,action]:std::array<std::pair<int,int>,3>{{
+                    {IDC_PRECISION_ALBUM_RESULTS,IDC_PRECISION_LOOKUP},
+                    {IDC_PRECISION_DISC_PICKER,IDC_PRECISION_ASSIGN_DISC},
+                    {IDC_PRECISION_MP3_PICKER,IDC_PRECISION_ASSIGN_DISC}}}) {
+                const auto a=field_rect(input,true),b=field_rect(action,false);
+                require(std::abs(middle(a)-middle(b))<=1 && a.right<b.left);
+            }
+            for(const auto& [label,input]:std::array<std::pair<int,int>,6>{{
+                    {IDC_PRECISION_QUERY_LABEL,IDC_PRECISION_APPLE_LINK},
+                    {IDC_PRECISION_ALBUM_LABEL,IDC_PRECISION_ALBUM_RESULTS},
+                    {IDC_PRECISION_DISC_LABEL,IDC_PRECISION_DISC_PICKER},
+                    {IDC_PRECISION_MP3_LABEL,IDC_PRECISION_MP3_PICKER},
+                    {IDC_PRECISION_FILTER_LABEL,IDC_PRECISION_TRACK_FILTER},
+                    {IDC_PRECISION_PICKER_LABEL,IDC_PRECISION_TRACK_PICKER}}}) {
+                const auto caption=field_rect(label,false);
+                const auto field=field_rect(input,input!=IDC_PRECISION_APPLE_LINK);
+                require(std::abs(middle(caption)-middle(field))<=1 &&
+                    caption.right<=field.left);
+            }
+        };
+        require_precision_alignment();
         RECT original{},pane{},client{};
         GetWindowRect(studio,&original);
         for (const int delta:{160,0,320,0}) {
@@ -200,7 +242,18 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             GetWindowRect(GetDlgItem(dialog,IDCANCEL),&button);
             MapWindowPoints(HWND_DESKTOP,dialog,reinterpret_cast<POINT*>(&button),2);
             require(button.left>=0 && button.top>=0 && button.right<=inner.right && button.bottom<=inner.bottom);
+            require_precision_alignment();
         }
+        // Repeated native re-alignment must be idempotent and not change
+        // the search text or keyboard focus.
+        const auto focus_before_alignment=GetFocus();
+        RECT aligned_before{},aligned_after{};
+        GetWindowRect(GetDlgItem(dialog,IDC_PRECISION_APPLE_LINK),&aligned_before);
+        align_precision_form(*state);
+        align_precision_form(*state);
+        GetWindowRect(GetDlgItem(dialog,IDC_PRECISION_APPLE_LINK),&aligned_after);
+        require(EqualRect(&aligned_before,&aligned_after)!=FALSE && GetFocus()==focus_before_alignment);
+        require_precision_alignment();
         // Back navigates in the original parent; it does not discard CUE input.
         SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDCANCEL,BN_CLICKED),
             reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDCANCEL)));

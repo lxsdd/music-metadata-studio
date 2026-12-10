@@ -3257,6 +3257,14 @@ for marker in ("CB_GETITEMDATA", "LVM_GETITEMW", "selected_identity",
                "navigate_precision_track_selection(state)"):
     assert marker in track_reprojection, "Missing Precision track selection fence: "+marker
 assert "IDC_PRECISION_TRACK_STATUS" in precision
+precision_form=precision.split("void align_precision_form(",1)[1].split(
+    "void capture_precision_window_layout(",1)[0]
+for marker in ("align_native_edit_to_action", "align_native_action_row",
+               "align_label_to_input", "IDC_PRECISION_QUERY_LABEL",
+               "IDC_PRECISION_PICKER_LABEL", "precision_workspace_is_current"):
+    assert marker in precision_form, "Missing shared Precision native alignment: "+marker
+assert "align_precision_form(state);" in precision
+assert precision.count("align_precision_form(*state);")==2
 mapping_progress=precision.split("std::wstring precision_mapping_progress_text(",1)[1].split(
     "// Track controls are a view",1)[0]
 for marker in ("state.reviewed_mapping", "seen[index]", "assigned==total",
