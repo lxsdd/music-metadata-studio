@@ -3300,14 +3300,17 @@ void set_joint_preview_hint(PreviewState& state, const std::wstring& detail) {
 void update_local_review_hint(PreviewState& state) {
     if(!state.dialog || !state.show_metadata || state.show_candidate ||
        state.existing_tags_view) return;
+    const std::wstring scope_notice=native_review_action_scope_hint(
+        static_cast<int>(SendDlgItemMessageW(state.dialog,
+            IDC_METADATA_REVIEW_SCOPE,CB_GETCURSEL,0,0)));
     if(state.selected_track_index>=state.track_summaries.size()) {
-        set_joint_preview_hint(state,
-            L"No tracks match this filter. Choose All tracks to restore the full list.");
+        set_joint_preview_hint(state,scope_notice+
+            L" No tracks match this filter. Choose All tracks to restore the full list.");
         return;
     }
     const auto& summary=state.track_summaries[state.selected_track_index];
     const auto count=ListView_GetSelectedCount(state.metadata_track_list);
-    std::wstring notice=native_review_scope_hint(
+    std::wstring notice=scope_notice+L" "+native_review_scope_hint(
         static_cast<std::size_t>(count),
         summary.music_changes,summary.extended_changes,
         summary.review_required,state.focused_metadata_rows.empty());
@@ -4578,13 +4581,15 @@ void navigate_next_workflow_issue(HWND dialog,PreviewState& state) {
        state.focused_track_index!=next.source_index)
         throw std::runtime_error("Pending proposal could not be focused.");
     ListView_EnsureVisible(state.metadata_list,*proposal_row,FALSE);
+    // Guided single-proposal navigation must not inherit a bulk action.
+    SendDlgItemMessageW(dialog,IDC_METADATA_REVIEW_SCOPE,CB_SETCURSEL,0,0);
     state.next_issue_cursor=(next.source_index+1)%state.entries.size();
     SetFocus(state.metadata_list);
     const wchar_t* level=next.kind==Kind::PendingReview?L"REVIEW":
         next.kind==Kind::PendingConfident?L"CONFIDENT":L"SAFE";
     const std::wstring hint=L"Next pending "+std::wstring(level)+
         L" proposal: source #"+std::to_wstring(next.source_index+1)+
-        L". Inspect original/proposed values, then explicitly "
+        L". Scope: selected changes. Inspect original/proposed values, then "
         L"Accept, Reject or Manual. No writes.";
     SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
 }
@@ -5116,6 +5121,14 @@ void apply_review_action(HWND dialog, PreviewState& state,
         }
         return physical;
     };
+    // Resolve the complete captured scope identically before and after consent.
+    const auto all_review_targets=[&] {
+        djmeta::ReviewProposalTargets result;
+        for(std::size_t track=0;track<state.analyses.size();++track)
+            for(std::size_t j=0;j<state.analyses[track].proposals.size();++j)
+                result.emplace_back(track,j);
+        return result;
+    };
     std::pair<std::size_t,std::size_t> field_anchor{};
     std::string field_name;
     std::vector<std::size_t> field_sources;
@@ -5141,9 +5154,8 @@ void apply_review_action(HWND dialog, PreviewState& state,
                 targets.emplace(track, j);
         }
     } else if (scope == 2) {
-        for (std::size_t track = 0; track < state.analyses.size(); ++track)
-            for (std::size_t j = 0; j < state.analyses[track].proposals.size(); ++j)
-                targets.emplace(track, j);
+        const auto all=all_review_targets();
+        targets.insert(all.begin(),all.end());
     } else if(scope==3) {
         // Filtered source IDs, not all selected tracks or visible row offsets.
         const auto visible=djmeta::visible_review_proposal_targets(
@@ -5204,7 +5216,7 @@ void apply_review_action(HWND dialog, PreviewState& state,
     // validate the exact source/proposal set, selected field, rules and all
     // physical snapshots again before staging a single in-memory decision.
     require_review_current();
-    if(scope>=3) {
+    if(scope>=2) {
         const std::vector<std::pair<std::size_t,std::size_t>> captured_targets{
             targets.begin(),targets.end()};
         const auto changed=action==djmeta::ReviewAction::ManualValue
@@ -5224,7 +5236,15 @@ void apply_review_action(HWND dialog, PreviewState& state,
             action==djmeta::ReviewAction::Reject?L"REJECT":
             action==djmeta::ReviewAction::Pending?L"RESET":L"MANUAL REPLACE";
         std::wstring confirmation;
-        if(scope==3) {
+        if(scope==2) {
+            confirmation=L"Apply "+std::wstring(verb)+
+                L" to all "+std::to_wstring(targets.size())+
+                L" proposals in the complete captured batch ("+
+                std::to_wstring(state.entries.size())+
+                L" tracks)? "+std::to_wstring(changed)+
+                L" decisions will actually change.\n\n"+
+                L"Hidden and unmarked tracks are included; detail and track filters do not limit this action.";
+        } else if(scope==3) {
             confirmation=L"Apply "+std::wstring(verb)+
                 L" to all "+std::to_wstring(targets.size())+
                 L" proposals in "+std::to_wstring(visible_sources.size())+
@@ -5272,7 +5292,9 @@ void apply_review_action(HWND dialog, PreviewState& state,
             throw std::invalid_argument(
                 "Bulk review selection changed during confirmation. Retry.");
         std::vector<std::pair<std::size_t,std::size_t>> fresh_targets;
-        if(scope==3) {
+        if(scope==2) {
+            fresh_targets=all_review_targets();
+        } else if(scope==3) {
             fresh_targets=djmeta::visible_review_proposal_targets(
                 state.analyses,state.track_view_order);
         } else {
@@ -12656,6 +12678,14 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             if(state->discogs_provider_selected)
                 SetDlgItemTextW(dialog,IDC_METADATA_MB_SEARCH,L"Search Discogs");
             update_live_provider_controls(*state);
+            return TRUE;
+        }
+        if(id==IDC_METADATA_REVIEW_SCOPE && HIWORD(wp)==CBN_SELCHANGE) {
+            if(state->checking_snapshot) {
+                SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
+                return TRUE;
+            }
+            update_local_review_hint(*state);
             return TRUE;
         }
         if(id==IDC_METADATA_ONLINE_PROVIDER && HIWORD(wp)==CBN_SELCHANGE) {

@@ -3545,6 +3545,18 @@ int main() {
           many_tracks.find(L"No proposals for this track in this view")!=
               std::wstring::npos,
           "multi-selection hint separates current detail from batch action scope");
+    // Every combo ordinal describes the real dispatch scope, including hidden
+    // sources and the field anchor; invalid selections cannot claim readiness.
+    using djmeta_foobar::native_review_action_scope_hint;
+    const auto scope_text=[](int scope) {return std::wstring_view(native_review_action_scope_hint(scope));};
+    check(scope_text(0).find(L"selected proposals")!=std::wstring_view::npos &&
+          scope_text(1).find(L"marked tracks")!=std::wstring_view::npos &&
+          scope_text(2).find(L"including hidden")!=std::wstring_view::npos &&
+          scope_text(3).find(L"visible tracks")!=std::wstring_view::npos &&
+          scope_text(4).find(L"selected field on visible physical tracks")!=std::wstring_view::npos &&
+          scope_text(5).find(L"including hidden")!=std::wstring_view::npos &&
+          scope_text(-1)==scope_text(6),
+          "native action scope caption distinguishes all six target scopes");
     // The real production search button must advertise explicit, bounded
     // progression; native rendering uses this pure caption contract.
     const auto mb_caption=djmeta_foobar::native_discogs_search_caption(

@@ -825,7 +825,10 @@ endif()
 
 enable_testing()
 if(WIN32)
-
+    add_test(NAME djmeta_precision_cue_deezer_http_tests
+             COMMAND djmeta_precision_cue_deezer_http_tests)
+    add_test(NAME djmeta_precision_cue_apple_http_tests
+             COMMAND djmeta_precision_cue_apple_http_tests)
 endif()
 add_test(NAME djmeta_precision_cue_apple_tests COMMAND djmeta_precision_cue_apple_tests)
 add_test(NAME djmeta_precision_cue_apple_link_tests COMMAND djmeta_precision_cue_apple_link_tests)
@@ -914,3 +917,25 @@ else()
     target_compile_options(djmeta_precision_cue_optional_provider_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
 add_test(NAME djmeta_precision_cue_optional_provider_tests COMMAND djmeta_precision_cue_optional_provider_tests)
+
+# Verify the actual configured platform inventory, not just compiled targets.
+# Every existing or future djmeta_*_tests executable must execute via CTest.
+get_property(djmeta_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+get_property(djmeta_registered_tests DIRECTORY PROPERTY TESTS)
+foreach(test_target IN LISTS djmeta_test_targets)
+    if(test_target MATCHES "^djmeta_.*_tests$")
+        if(NOT test_target IN_LIST djmeta_registered_tests)
+            message(FATAL_ERROR "Unregistered test executable: ${test_target}")
+        endif()
+    endif()
+endforeach()
+if(WIN32)
+    set(djmeta_expected_test_count 74)
+else()
+    set(djmeta_expected_test_count 70)
+endif()
+list(LENGTH djmeta_registered_tests djmeta_actual_test_count)
+if(NOT djmeta_actual_test_count EQUAL djmeta_expected_test_count)
+    message(FATAL_ERROR "Unexpected test inventory: ${djmeta_actual_test_count}; expected ${djmeta_expected_test_count}")
+endif()
+message(STATUS "Verified CTest inventory: ${djmeta_actual_test_count}")
