@@ -105,7 +105,7 @@ int main() {
           "unknown and repeated REM remain readable source facts");
     const auto originals=cue_original_inventory_rows(
         custom,"CUE Original / ");
-    check(originals.size()==7 && originals[0].field==
+    check(originals.size()==8 && originals[0].field==
               "CUE Original / Album / REM GENRE" &&
           originals[1].original_values==std::vector<std::string>{"Trance"} &&
           originals[2].field=="CUE Original / Album / REM CUSTOM" &&
@@ -123,6 +123,29 @@ int main() {
               row.candidate.provider.starts_with("External CUE") &&
               row.candidate.source_id.starts_with("cue-line:"),
               "original facts cannot impersonate provider or writable evidence");
+    const std::string structure_source="\xef\xbb\xbf"
+        "TITLE Album\r\nREM CUSTOM one\r\nREM CUSTOM two\r\nFILE album.flac WAVE\r\n"
+        "  TRACK 01 AUDIO\r\n    FLAGS DCP\r\n    PREGAP 00:02:00\r\n"
+        "    INDEX 00 00:00:00\r\n    INDEX 01 00:02:00\r\n"
+        "    POSTGAP 00:01:00\r\n  TRACK 02 AUDIO\r\n"
+        "    INDEX 01 04:00:00\r\n    INDEX 01 invalid\r\n    UNKNOWN raw\r\n";
+    for(auto carrier:{CueCarrierKind::ExternalText,CueCarrierKind::EmbeddedText}) {
+        const auto inv=inspect_cue_metadata(structure_source,carrier);
+        const auto rows=cue_original_inventory_rows(inv);
+        check(rows.size()==14 && inv.structure_lines.size()==10,
+              "every nonblank CUE source line has its own inventory occurrence");
+        for(std::size_t line=1;line<=14;++line) {
+            const auto id="cue-line:"+std::to_string(line);
+            check(std::count_if(rows.begin(),rows.end(),[&](const auto& row) {
+                return row.candidate.source_id==id && is_local_cue_inventory(row) &&
+                    row.state==FieldReviewState::Unchanged && row.candidate.values.empty();
+            })==1,"unique local read-only occurrence, including malformed and unknown structure");
+        }
+        check(rows.back().original_values==std::vector<std::string>{"    UNKNOWN raw"} &&
+              rows[rows.size()-2].original_values==std::vector<std::string>{"    INDEX 01 invalid"} &&
+              rows.back().candidate.scope==EvidenceScope::Recording,
+              "raw command spelling, whitespace and track scope preserved without validating time");
+    }
     const auto catalog_originals=cue_original_inventory_rows(
         inspect_cue_metadata(
             "CATALOG 4006381333931\nTITLE Album\n"
@@ -148,7 +171,7 @@ int main() {
         CueCarrierKind::ExternalText);
     const auto multi_file_originals=cue_original_inventory_rows(multi_file);
     check(multi_file.status==CueSyntaxStatus::Parsed &&
-          multi_file_originals.size()==4 &&
+          multi_file_originals.size()==6 &&
           multi_file_originals[0].field==
               "Track 1 (CUE ordinal 1, FILE #1) / TITLE" &&
           multi_file_originals[1].field==
@@ -190,7 +213,7 @@ int main() {
           sequential_lookup.tracks[1].track_number==2 &&
           compare_position(sequential_lookup.tracks[0],provider_track).bonus==6,
           "unique multi-FILE CUE numbers remain valid unambiguous position evidence");
-    check(cue_original_inventory_rows(repeating_file_numbers).size()==6,
+    check(cue_original_inventory_rows(repeating_file_numbers).size()==8,
           "album TITLE and PERFORMER, two track titles and two FILEs remain distinct");
     const auto rows = review_cue_candidate_fields(parsed, 1, {
         item("ALBUM", {"New Album"}, EvidenceScope::Edition),

@@ -175,9 +175,12 @@ struct CorrectionRuleImpactRow {
     CorrectionRuleImpactStatus status=CorrectionRuleImpactStatus::UnqualifiedSource;
     // Absent for excluded sources: never flatten unknown or multivalue originals.
     std::optional<std::string> original,active_preview,draft_preview;
+    std::optional<std::string> active_second_pass,draft_second_pass;
+    std::vector<std::string> active_first_rules,active_second_rules,draft_first_rules,draft_second_rules;
 };
 struct CorrectionRuleImpact {
     std::size_t examined=0,excluded=0,exact_matches=0,effective_changes=0,shadowed=0,indirect_matches=0;
+    std::size_t active_non_idempotent=0,draft_non_idempotent=0;
     std::vector<std::size_t> matching_sources,affected_sources;
     std::vector<CorrectionRuleImpactRow> rows;
 };
@@ -227,6 +230,25 @@ inline CorrectionRuleImpact preview_correction_rule_impact(const Rule& draft,
         if(row.active_preview->size()>512 || row.draft_preview->size()>512 ||
            !valid_manual_review_value(*row.active_preview) || !valid_manual_review_value(*row.draft_preview))
             throw std::invalid_argument("An existing rule produces an unsafe or oversized impact value; no partial report is available.");
+        // Exactly one diagnostic re-analysis of each proposed postimage.
+        // Never iterate to a fixed point or change the configured ordering.
+        const auto active_repeat=Engine{}.analyze(before.canonical_preview,active_rules,"detached-impact");
+        const auto draft_repeat=Engine{}.analyze(after.canonical_preview,simulated,"detached-impact");
+        row.active_second_pass=active_repeat.canonical_preview.fields[0].values[0];
+        row.draft_second_pass=draft_repeat.canonical_preview.fields[0].values[0];
+        if(row.active_second_pass->size()>512 || row.draft_second_pass->size()>512 ||
+           !valid_manual_review_value(*row.active_second_pass) ||
+           !valid_manual_review_value(*row.draft_second_pass))
+            throw std::invalid_argument("A second rule pass produces an unsafe or oversized impact value.");
+        const auto ids=[](const AnalysisResult& pass) {
+            std::vector<std::string> result;
+            for(const auto& change:pass.changes) result.push_back(change.rule_id);
+            return result;
+        };
+        row.active_first_rules=ids(before); row.active_second_rules=ids(active_repeat);
+        row.draft_first_rules=ids(after); row.draft_second_rules=ids(draft_repeat);
+        if(row.active_preview!=row.active_second_pass) ++result.active_non_idempotent;
+        if(row.draft_preview!=row.draft_second_pass) ++result.draft_non_idempotent;
         const bool changed=row.active_preview!=row.draft_preview;
         if(changed) {
             ++result.effective_changes; result.affected_sources.push_back(source);

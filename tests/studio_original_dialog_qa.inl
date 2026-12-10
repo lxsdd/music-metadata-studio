@@ -1456,6 +1456,22 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     std::to_wstring(GetTickCount64()));
             require(std::filesystem::create_directory(copy_directory));
             restore_review_copy.temporary_directory=copy_directory;
+            // Exercise the same native read-only rule-file acquisition used
+            // by the production fallback, using only isolated fixture bytes.
+            const auto rule_path=copy_directory/L"isolated-rules.json";
+            std::string rule_bytes;
+            require(!read_shared_rules_file(rule_path.wstring(),rule_bytes));
+            { std::ofstream out(rule_path,std::ios::binary); out<<"{}"; require(out.good()); }
+            require(read_shared_rules_file(rule_path.wstring(),rule_bytes) && rule_bytes=="{}");
+            const HANDLE exclusive_rule=CreateFileW(rule_path.c_str(),GENERIC_READ,0,
+                nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+            require(exclusive_rule!=INVALID_HANDLE_VALUE);
+            bool rule_access_refused=false;
+            try { (void)read_shared_rules_file(rule_path.wstring(),rule_bytes); }
+            catch(const std::runtime_error&) {rule_access_refused=true;}
+            CloseHandle(exclusive_rule);
+            require(rule_access_refused && read_shared_rules_file(rule_path.wstring(),rule_bytes) && rule_bytes=="{}");
+            std::filesystem::remove(rule_path);
             const auto copy_path=copy_directory/L"Synthetic-review.wav";
             std::string copy_wave;
             const auto copy_append_number=[&](std::uint32_t value,unsigned width) {
@@ -1583,6 +1599,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     correction_report.find(L"Original value: "+from_utf8(state->analyses[0].proposals[0].original_value))!=std::wstring::npos &&
                     correction_report.find(L"Active rules: "+from_utf8(state->analyses[0].proposals[0].original_value))!=std::wstring::npos &&
                     correction_report.find(L"With draft: Manual Ω value")!=std::wstring::npos &&
+                    correction_report.find(L"With draft, second pass: Manual Ω value")!=std::wstring::npos &&
+                    correction_report.find(L"Second-pass changes with draft: 0")!=std::wstring::npos &&
                     read_control(dialog,IDC_BATCH_HINT).find(L"Disabled REVIEW rule draft")==0);
             // View uses the same checked impact, but does not touch the clipboard.
             const auto draft_view_decisions=state->review_decisions;
@@ -3858,6 +3876,13 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         require(std::any_of(state->candidate_rows.begin(),state->candidate_rows.end(),[](const auto& row) {
                             return row.candidate.source_id=="cue-file:1" &&
                                 row.state==djmeta::online::FieldReviewState::Blocked;
+                        }));
+                        require(std::any_of(state->candidate_rows.begin(),state->candidate_rows.end(),[](const auto& row) {
+                            return djmeta::online::is_local_cue_inventory(row) &&
+                                row.candidate.provider=="External CUE / structure" &&
+                                row.original_values==std::vector<std::string>{"    INDEX 01 00:00:00"} &&
+                                row.candidate.values.empty() &&
+                                row.state==djmeta::online::FieldReviewState::Unchanged;
                         }));
                         const auto retained_result=state->cue_inspections.export_tsv({1});
                         const auto retained_rows=state->candidate_rows.size();
