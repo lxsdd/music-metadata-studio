@@ -3231,6 +3231,15 @@ for marker in ("load_precision_track_grid_layout()", "capture_precision_track_gr
                "LVM_SETCOLUMNORDERARRAY", "precision_track_has_catalog_difference(row)",
                "precision_track_has_advisory_finding(row)", "LVS_EX_HEADERDRAGDROP"):
     assert marker in precision, "Missing Precision CUE visual-only profile or filter: "+marker
+# Reprojection must retain only the currently verified identity; a hidden
+# selection returns to the current disc report rather than stale detail.
+track_reprojection=precision.split("void reproject_precision_track_view(",1)[1].split(
+    "// Optional History publication",1)[0]
+for marker in ("CB_GETITEMDATA", "LVM_GETITEMW", "selected_identity",
+               "invalidate_cue_copy(state)", "navigate_precision_disc_report",
+               "navigate_precision_track_selection(state)"):
+    assert marker in track_reprojection, "Missing Precision track selection fence: "+marker
+assert "IDC_PRECISION_TRACK_STATUS" in precision
 # ListView notifications without a handled action retain native default
 # results; empty-list cleanup is a no-op with a verified row postcondition.
 for marker in ("if(previous_count>0)", "if(remaining!=0)",

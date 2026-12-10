@@ -1118,19 +1118,34 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 require(table_start==state->track_report_positions[1] && table_end==table_start &&
                     SendMessageW(track_picker,CB_GETCURSEL,0,0)==1);
                 sort_table(7);
-                require(state->track_view_order==std::vector<std::size_t>({0,1}));
+                require(state->track_view_order==std::vector<std::size_t>({0,1}) &&
+                    SendMessageW(track_picker,CB_GETCURSEL,0,0)==2 &&
+                    SendMessageW(track_table,LVM_GETNEXTITEM,static_cast<WPARAM>(-1),LVNI_SELECTED)==1);
+                SendMessageW(track_report,EM_GETSEL,reinterpret_cast<WPARAM>(&table_start),reinterpret_cast<LPARAM>(&table_end));
+                require(table_start==state->track_report_positions[1] && table_end==table_start);
                 sort_table(2);
                 require(state->track_view_order==std::vector<std::size_t>({0,1}));
                 sort_table(2);
                 require(state->track_view_order==std::vector<std::size_t>({1,0}));
                 filter_tracks(1);
-                require(state->track_view_order==std::vector<std::size_t>({1,0}));
+                require(state->track_view_order==std::vector<std::size_t>({1,0}) &&
+                    SendMessageW(track_picker,CB_GETCURSEL,0,0)==1 &&
+                    SendMessageW(track_table,LVM_GETNEXTITEM,static_cast<WPARAM>(-1),LVNI_SELECTED)==0);
                 jump_track(1,1); jump_track(2,0);
                 filter_tracks(2);
-                require(state->track_view_order==std::vector<std::size_t>{1});
+                require(state->track_view_order==std::vector<std::size_t>{1} &&
+                    SendMessageW(track_picker,CB_GETCURSEL,0,0)==0 &&
+                    SendMessageW(track_table,LVM_GETNEXTITEM,static_cast<WPARAM>(-1),LVNI_SELECTED)==-1);
+                SendMessageW(track_report,EM_GETSEL,reinterpret_cast<WPARAM>(&table_start),reinterpret_cast<LPARAM>(&table_end));
+                require(table_start==state->disc_report_positions[0] && table_end==table_start);
+                wchar_t track_status[128]{};
+                GetDlgItemTextW(dialog,IDC_PRECISION_TRACK_STATUS,track_status,128);
+                require(std::wstring_view(track_status)==L"Showing 1 of 2 tracks on this disc.");
                 jump_track(1,1);
                 filter_tracks(3);
                 require(state->track_view_order.empty() && !IsWindowEnabled(track_picker));
+                GetDlgItemTextW(dialog,IDC_PRECISION_TRACK_STATUS,track_status,128);
+                require(std::wstring_view(track_status)==L"Showing 0 of 2 tracks on this disc.");
                 filter_tracks(0);
                 require(state->reviewed_cues==bytes && state->disc_report_text==report_text &&
                     state->history_preview_sequence==compared &&

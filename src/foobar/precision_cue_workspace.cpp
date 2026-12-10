@@ -433,6 +433,8 @@ void reset_precision_track_navigation(Workspace& state) noexcept {
     EnableWindow(table,FALSE);
     if(!current()) return;
     SendMessageW(table,LVM_DELETEALLITEMS,0,0);
+    if(!current()) return;
+    SetDlgItemTextW(dialog,IDC_PRECISION_TRACK_STATUS,L"Assign each disc, then preview.");
 }
 
 void show_text(HWND dialog, std::wstring_view value) {
@@ -1102,9 +1104,11 @@ void rebuild_precision_track_navigation(Workspace& state) {
        mode<0 || mode>5) return;
     const auto& rows=state.structured_review->rows;
     std::vector<std::size_t> order;
+    std::size_t disc_tracks=0;
     for(std::size_t i=0;i<rows.size();++i) {
         const auto& row=rows[i];
         if(row.disc_number!=static_cast<unsigned>(disc+1)) continue;
+        ++disc_tracks;
         const auto priority=precision_reference_priority(row);
         if((mode==2 && priority>1) || (mode==3 && row.reference_state!=
             djmeta::PrecisionCueStudioReferenceState::NotProvided) ||
@@ -1240,6 +1244,10 @@ void rebuild_precision_track_navigation(Workspace& state) {
     if(!current()) return;
     EnableWindow(table,!state.track_view_order.empty());
     if(!current()) return;
+    const auto status=L"Showing "+std::to_wstring(state.track_view_order.size())+L" of "+
+        std::to_wstring(disc_tracks)+L" tracks on this disc.";
+    SetDlgItemTextW(dialog,IDC_PRECISION_TRACK_STATUS,status.c_str());
+    if(!current()) return;
     state.track_table_stage="ready";
 }
 
@@ -1333,6 +1341,74 @@ void navigate_precision_table_selection(Workspace& state,int row) {
     if(!current()) return;
     if(choice!=row+1) { invalidate_cue_copy(state); return; }
     navigate_precision_track_selection(state);
+}
+
+// Sort and filter a current projection without losing a verified selected
+// track. Never carry selection across a new review or a different disc.
+void reproject_precision_track_view(Workspace& state) {
+    const auto lease=g_precision_owner;
+    const auto dialog=state.dialog;
+    const auto revision=state.review_revision,action=state.action_revision;
+    const auto current=[&] {
+        return lease.get()==&state && precision_workspace_is_current(dialog,&state) &&
+            state.review_revision==revision && state.action_revision==action &&
+            state.reviewed_preview_ready && state.structured_review.has_value();
+    };
+    if(!current() || state.track_navigation_busy) return;
+    const auto table=GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE);
+    const auto picker=GetDlgItem(dialog,IDC_PRECISION_TRACK_PICKER);
+    if(!table || !picker) return;
+    const auto chosen=SendMessageW(picker,CB_GETCURSEL,0,0);
+    if(!current()) return;
+    const auto selected=SendMessageW(table,LVM_GETNEXTITEM,static_cast<WPARAM>(-1),LVNI_SELECTED);
+    if(!current()) return;
+    const auto count=SendMessageW(table,LVM_GETITEMCOUNT,0,0);
+    if(!current()) return;
+    const auto picker_count=SendMessageW(picker,CB_GETCOUNT,0,0);
+    if(!current()) return;
+    if(count!=static_cast<LRESULT>(state.track_view_order.size()) ||
+       picker_count!=static_cast<LRESULT>(state.track_view_order.size()+1) ||
+       chosen<0 || (chosen==0 && selected!=-1) ||
+       (chosen>0 && (chosen-1!=selected ||
+        static_cast<std::size_t>(chosen)>state.track_view_order.size()))) {
+        invalidate_cue_copy(state);
+        return;
+    }
+    std::optional<std::size_t> selected_identity;
+    if(chosen>0) {
+        const auto identity=state.track_view_order[static_cast<std::size_t>(chosen-1)];
+        const auto data=SendMessageW(picker,CB_GETITEMDATA,chosen,0);
+        if(!current()) return;
+        LVITEMW item{};
+        item.mask=LVIF_PARAM; item.iItem=static_cast<int>(selected);
+        const auto read=SendMessageW(table,LVM_GETITEMW,0,reinterpret_cast<LPARAM>(&item));
+        if(!current()) return;
+        const auto disc=SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+        if(!current()) return;
+        if(!read || data<0 || item.lParam<0 || static_cast<std::size_t>(data)!=identity ||
+           static_cast<std::size_t>(item.lParam)!=identity ||
+           identity>=state.structured_review->rows.size() || disc<0 ||
+           state.structured_review->rows[identity].disc_number!=static_cast<unsigned>(disc+1)) {
+            invalidate_cue_copy(state);
+            return;
+        }
+        selected_identity=identity;
+    }
+    rebuild_precision_track_navigation(state);
+    if(!current()) return;
+    if(!selected_identity) return;
+    const auto found=std::find(state.track_view_order.begin(),state.track_view_order.end(),*selected_identity);
+    if(found!=state.track_view_order.end()) {
+        const auto choice=std::distance(state.track_view_order.begin(),found)+1;
+        const auto actual=SendMessageW(picker,CB_SETCURSEL,static_cast<WPARAM>(choice),0);
+        if(!current()) return;
+        if(actual!=choice) { invalidate_cue_copy(state); return; }
+        navigate_precision_track_selection(state);
+        return;
+    }
+    // A hidden track must not leave the detail caret implying it is selected.
+    const auto disc=SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+    if(current() && disc>=0) (void)navigate_precision_disc_report(state,static_cast<std::size_t>(disc));
 }
 
 // Optional History publication must never outlive either callback's owner.
@@ -3148,7 +3224,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
                         ++state->action_revision;
                         state->track_sort_descending=state->track_sort_column==column && !state->track_sort_descending;
                         state->track_sort_column=column;
-                        rebuild_precision_track_navigation(*state);
+                        reproject_precision_track_view(*state);
                     }
                 } else if(header->code==LVN_ITEMCHANGED) {
                     const auto* item=reinterpret_cast<const NMLISTVIEW*>(lp);
@@ -3264,7 +3340,7 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             ++state->action_revision;
             state->track_sort_column=-1;
             state->track_sort_descending=false;
-            try { rebuild_precision_track_navigation(*state); }
+            try { reproject_precision_track_view(*state); }
             catch(...) { if(!state->retired) reset_precision_track_navigation(*state); }
             return TRUE;
         }
