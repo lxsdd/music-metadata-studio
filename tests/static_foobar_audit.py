@@ -3243,6 +3243,11 @@ for marker in ("cell.mask=LVIF_TEXT", "cell.iItem=static_cast<int>(i)",
                "Track table cell readback differs", "Track table row identity differs"):
     assert marker in track_projection, "Missing stored track table contract: "+marker
 assert "LVM_SETITEMTEXTW" not in track_projection
+for marker in ("load_precision_track_grid_layout()", "capture_precision_track_grid(",
+               "store_precision_track_grid_layout(*layout)", "LVM_GETCOLUMNORDERARRAY",
+               "LVM_SETCOLUMNORDERARRAY", "precision_track_has_catalog_difference(row)",
+               "precision_track_has_advisory_finding(row)", "LVS_EX_HEADERDRAGDROP"):
+    assert marker in precision, "Missing Precision CUE visual-only profile or filter: "+marker
 # ListView notifications without a handled action retain native default
 # results; empty-list cleanup is a no-op with a verified row postcondition.
 for marker in ("if(previous_count>0)", "if(remaining!=0)",

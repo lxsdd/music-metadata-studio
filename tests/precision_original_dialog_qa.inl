@@ -749,8 +749,39 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 require(expected_row<state->track_report_positions.size() &&
                     start==state->track_report_positions[expected_row] && end==start);
             };
-            require(SendMessageW(track_filter,CB_GETCOUNT,0,0)==4);
+            require(SendMessageW(track_filter,CB_GETCOUNT,0,0)==6);
             require(state->track_view_order==std::vector<std::size_t>{0});
+            filter_tracks(4);
+            require(state->track_view_order.empty() && !IsWindowEnabled(track_table));
+            filter_tracks(5);
+            require(state->track_view_order.empty() && !IsWindowEnabled(track_table));
+            filter_tracks(0);
+            // Exercise the real table's visual profile without persisting
+            // any review evidence. Restore the exact previous cfg afterwards.
+            const auto prior_grid_cfg=load_precision_track_grid_layout();
+            const auto original_grid=capture_precision_track_grid(*state);
+            require(original_grid.has_value());
+            const auto table_dpi=native_window_dpi(track_table);
+            auto custom_order=original_grid->order;
+            std::swap(custom_order[1],custom_order[2]);
+            require(SendMessageW(track_table,LVM_SETCOLUMNORDERARRAY,kPrecisionTrackColumns,
+                reinterpret_cast<LPARAM>(custom_order.data()))!=0);
+            require(SendMessageW(track_table,LVM_SETCOLUMNWIDTH,1,MulDiv(240,table_dpi,96))!=0);
+            sort_table(3);
+            const auto captured=capture_precision_track_grid(*state);
+            require(captured && captured->order==custom_order && captured->widths[1]==240 &&
+                captured->sort_column==3 && !captured->sort_descending);
+            store_precision_track_grid_layout(*captured);
+            const auto restored=load_precision_track_grid_layout();
+            store_precision_track_grid_layout(prior_grid_cfg);
+            require(restored.order==captured->order && restored.widths==captured->widths &&
+                restored.sort_column==3 && !restored.sort_descending && restored.visible_mask==255u);
+            require(SendMessageW(track_table,LVM_SETCOLUMNORDERARRAY,kPrecisionTrackColumns,
+                reinterpret_cast<LPARAM>(original_grid->order.data()))!=0);
+            require(SendMessageW(track_table,LVM_SETCOLUMNWIDTH,1,MulDiv(original_grid->widths[1],table_dpi,96))!=0);
+            filter_tracks(0);
+            require(state->reviewed_cues==first_table_cues &&
+                state->history_preview_sequence==first_history_sequence);
             filter_tracks(2); // No actual reference is not an observed reference conflict.
             require(state->track_view_order.empty() && !IsWindowEnabled(track_picker) &&
                 !IsWindowEnabled(track_table) && SendMessageW(track_table,LVM_GETITEMCOUNT,0,0)==0);
@@ -1167,6 +1198,14 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                         state->disc_report_text.find(L"disc tail REVIEW")!=std::wstring::npos);
                 require(audit_qa().find(L"Offline references: 1 (review only)")!=std::wstring::npos);
                 require(track_cell(0,5)==L"+1 !" && track_cell(0,6)==L"n/a");
+                filter_tracks(4);
+                require(state->track_view_order==std::vector<std::size_t>{0});
+                filter_tracks(5);
+                require(state->track_view_order==std::vector<std::size_t>{0});
+                filter_tracks(2); // Optional findings are not captured CUE findings.
+                require(state->track_view_order.empty() && !IsWindowEnabled(track_table));
+                filter_tracks(0);
+                require(state->reviewed_cues==original_bytes && state->history_preview_sequence==reviewed);
                 CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
                 update_reviewed_actions(*state);
                 const auto old=state->optional_sources;

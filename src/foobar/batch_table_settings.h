@@ -66,4 +66,10 @@ bool has_saved_online_detail_grid_layout();
 djmeta::ReviewGridLayout<4> load_online_detail_grid_layout();
 void store_online_detail_grid_layout(const djmeta::ReviewGridLayout<4>& layout);
 
+// Precision CUE has an independent visual-only profile setting. All eight
+// evidence columns remain available; no review/album/consent data is saved.
+djmeta::ReviewGridLayout<8> default_precision_track_grid_layout();
+djmeta::ReviewGridLayout<8> load_precision_track_grid_layout();
+void store_precision_track_grid_layout(const djmeta::ReviewGridLayout<8>& layout);
+
 } // namespace djmeta_foobar
