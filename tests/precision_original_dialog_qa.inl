@@ -653,6 +653,38 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 return state->history_preview_sequence;
             };
             const auto first_history_sequence=preview_history_report();
+            const HWND track_filter=GetDlgItem(dialog,IDC_PRECISION_TRACK_FILTER);
+            const HWND track_picker=GetDlgItem(dialog,IDC_PRECISION_TRACK_PICKER);
+            const HWND track_report=GetDlgItem(dialog,IDC_PRECISION_PREVIEW_TEXT);
+            require(track_filter && track_picker &&
+                (GetWindowLongPtrW(track_filter,GWL_STYLE)&WS_TABSTOP)!=0 &&
+                (GetWindowLongPtrW(track_picker,GWL_STYLE)&WS_TABSTOP)!=0 &&
+                IsWindowEnabled(track_filter) && IsWindowEnabled(track_picker));
+            const auto filter_tracks=[&](int mode) {
+                SendMessageW(track_filter,CB_SETCURSEL,static_cast<WPARAM>(mode),0);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_TRACK_FILTER,CBN_SELCHANGE),
+                    reinterpret_cast<LPARAM>(track_filter));
+            };
+            const auto jump_track=[&](std::size_t selection,std::size_t expected_row) {
+                require(SendMessageW(track_picker,CB_SETCURSEL,selection,0)==static_cast<LRESULT>(selection));
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_TRACK_PICKER,CBN_SELCHANGE),
+                    reinterpret_cast<LPARAM>(track_picker));
+                DWORD start=0,end=0;
+                SendMessageW(track_report,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
+                require(expected_row<state->track_report_positions.size() &&
+                    start==state->track_report_positions[expected_row] && end==start);
+            };
+            require(SendMessageW(track_filter,CB_GETCOUNT,0,0)==4);
+            require(state->track_view_order==std::vector<std::size_t>{0});
+            filter_tracks(2); // No actual reference is not an observed reference conflict.
+            require(state->track_view_order.empty() && !IsWindowEnabled(track_picker));
+            filter_tracks(3);
+            require(state->track_view_order==std::vector<std::size_t>{0} && IsWindowEnabled(track_picker));
+            jump_track(1,0);
+            filter_tracks(0);
+            require(state->history_preview_sequence==first_history_sequence &&
+                IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
             // The actual parent audit receives a source-bound advisory row
             // before edition confirmation; it cannot enable Copy or Save.
             require(audit_qa().find(L"Precision CUE source #1 / disc 1: 1 tracks; REVIEW required; reference not provided 1")!=std::wstring::npos &&
@@ -690,8 +722,11 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             update_reviewed_actions(*state);
             require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
             history_qa(first_history_sequence,true);
+            filter_tracks(1); jump_track(1,0); filter_tracks(0);
             require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_CHECKED &&
-                    IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+                    IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)) &&
+                    state->history_preview_sequence==first_history_sequence && state->reviewed_cues==history_cues &&
+                    state->disc_report_text==history_report);
             select_tab(2); // Audit is read while the CUE child is hidden.
             audit_status(ready_audit);
             require(audit_qa().find(L"Precision CUE structured review: 1 track rows, 1 physical sources; REVIEW required")!=std::wstring::npos);
@@ -945,6 +980,49 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 require(changed_reference.find(L"Precision CUE structured review: stale or unavailable")!=std::wstring::npos &&
                         changed_reference.find(L"Precision CUE source #")==std::wstring::npos);
                 require(fs::remove(cue_target));
+            }
+            // Real two-track sibling with a displaced second start. The
+            // reference filter/sort is a native view, not another CUE plan.
+            {
+                state->release->tracks={{1,1,"First track","Synthetic artist",30000},
+                                        {1,2,"Second track","Synthetic artist",30000}};
+                const auto clean=preview_history_report();
+                auto reference=state->reviewed_cues.front();
+                const auto marker=reference.find("INDEX 01 00:30:00");
+                require(marker!=std::string::npos);
+                reference.replace(marker,std::string("INDEX 01 00:30:00").size(),"INDEX 01 00:30:03");
+                {std::ofstream out(cue_target,std::ios::binary); out<<reference; require(out.good());}
+                const auto compared=preview_history_report();
+                const auto bytes=state->reviewed_cues;
+                const auto report_text=state->disc_report_text;
+                require(compared>clean && state->structured_review &&
+                    state->structured_review->rows.size()==2 &&
+                    state->structured_review->rows[0].reference_state==djmeta::PrecisionCueStudioReferenceState::ExactFrameNotAudioProof &&
+                    state->structured_review->rows[1].reference_state==djmeta::PrecisionCueStudioReferenceState::ReviewRequired);
+                filter_tracks(0);
+                require(state->track_view_order==std::vector<std::size_t>({0,1}));
+                filter_tracks(1);
+                require(state->track_view_order==std::vector<std::size_t>({1,0}));
+                jump_track(1,1); jump_track(2,0);
+                filter_tracks(2);
+                require(state->track_view_order==std::vector<std::size_t>{1});
+                jump_track(1,1);
+                filter_tracks(3);
+                require(state->track_view_order.empty() && !IsWindowEnabled(track_picker));
+                filter_tracks(0);
+                require(state->reviewed_cues==bytes && state->disc_report_text==report_text &&
+                    state->history_preview_sequence==compared &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_CUE)));
+                // Tampered item data cannot navigate a different structured row.
+                SendMessageW(track_picker,CB_SETITEMDATA,1,1);
+                SendMessageW(track_picker,CB_SETCURSEL,1,0);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_TRACK_PICKER,CBN_SELCHANGE),
+                    reinterpret_cast<LPARAM>(track_picker));
+                require(!state->reviewed_preview_ready && state->track_view_order.empty() &&
+                    state->track_report_positions.empty() && !IsWindowEnabled(track_picker));
+                require(fs::remove(cue_target));
+                state->release=history_release;
             }
             const auto third_history_sequence=preview_history_report();
             { std::ofstream out(physical.physical_absolute_path,std::ios::binary|std::ios::app);
@@ -1236,6 +1314,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 const auto y=static_cast<short>(HIWORD(position));
                 require(position!=-1 && y>=0 && y<viewport.bottom);
                 require(GetFocus()==discs && read_report()==rendered);
+                require(state->track_view_order==std::vector<std::size_t>{static_cast<std::size_t>(disc)});
                 require(state->reviewed_mapping==std::vector<std::size_t>({1,0}));
                 require(state->reviewed_cues==original_cues);
                 require(IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
@@ -1244,7 +1323,9 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             require(preview_notices==before_navigation); // navigation is not a new preview
             // Even a same-assignment action invalidates the old report map.
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
-            require(state->disc_report_text.empty() && state->disc_report_positions.empty());
+            require(state->disc_report_text.empty() && state->disc_report_positions.empty() &&
+                state->track_report_positions.empty() && state->track_view_order.empty() &&
+                !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_TRACK_PICKER)));
             SendMessageW(report,EM_SETSEL,0,0);
             choose_disc(0);
             DWORD start=9,end=9;

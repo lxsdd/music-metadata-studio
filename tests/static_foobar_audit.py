@@ -3198,6 +3198,20 @@ assert "std::move(preview_notice),source_ids)" in batch_rules_guard
 assert "source_ids[index]" in precision
 assert "observed.observed_different_cue!=old_targets[disc].observed_different_cue" in precision
 assert "row.source_index>=state.entries.size()" in batch_rules_guard
+# Read-only track navigation uses structured row indices and captured UTF-16
+# offsets; no text search, no independent generation or consent operation.
+track_navigation=precision.split("void navigate_precision_track_selection(",1)[1].split("// Optional History publication",1)[0]
+for marker in ("state.track_view_order", "CB_GETITEMDATA", "state.track_report_positions[index]",
+               "state.structured_review->rows[index].disc_number",
+               "navigate_precision_report_position("):
+    assert marker in track_navigation, "Missing track navigation identity fence: "+marker
+assert "make_precision_cue(" not in track_navigation
+assert "CheckDlgButton(" not in track_navigation
+assert "track_positions[track]=details.size();" in structured_render
+assert "IDC_PRECISION_TRACK_FILTER && HIWORD(wp)==CBN_SELCHANGE" in precision
+assert "IDC_PRECISION_TRACK_PICKER && HIWORD(wp)==CBN_SELCHANGE" in precision
+assert "reset_precision_track_navigation(state);" in precision
+
 assert "if(!precision_structured.empty())" in batch_rules_guard
 print("PASS: shared native generator and current structured Precision CUE evidence wiring")
 print("PASS: Studio stale/confirmed-refresh/close retire the owned CUE preview")
