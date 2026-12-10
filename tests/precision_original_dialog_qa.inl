@@ -656,6 +656,31 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             const HWND track_filter=GetDlgItem(dialog,IDC_PRECISION_TRACK_FILTER);
             const HWND track_picker=GetDlgItem(dialog,IDC_PRECISION_TRACK_PICKER);
             const HWND track_report=GetDlgItem(dialog,IDC_PRECISION_PREVIEW_TEXT);
+            const HWND track_table=GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE);
+            require(track_table && IsWindowEnabled(track_table) &&
+                (GetWindowLongPtrW(track_table,GWL_STYLE)&WS_TABSTOP)!=0 &&
+                (SendMessageW(track_table,LVM_GETEXTENDEDLISTVIEWSTYLE,0,0)&LVS_EX_FULLROWSELECT)!=0 &&
+                SendMessageW(track_table,LVM_GETITEMCOUNT,0,0)==1);
+            const auto track_cell=[&](int row,int column) {
+                wchar_t buffer[256]{};
+                LVITEMW item{}; item.iSubItem=column; item.pszText=buffer; item.cchTextMax=256;
+                SendMessageW(track_table,LVM_GETITEMTEXTW,row,reinterpret_cast<LPARAM>(&item));
+                return std::wstring(buffer);
+            };
+            const auto sort_table=[&](int column) {
+                NMLISTVIEW click{}; click.hdr.hwndFrom=track_table;
+                click.hdr.idFrom=IDC_PRECISION_TRACK_TABLE; click.hdr.code=LVN_COLUMNCLICK;
+                click.iSubItem=column;
+                SendMessageW(dialog,WM_NOTIFY,IDC_PRECISION_TRACK_TABLE,reinterpret_cast<LPARAM>(&click));
+            };
+            const auto select_table=[&](int row) {
+                LVITEMW item{}; item.stateMask=LVIS_SELECTED; item.state=0;
+                SendMessageW(track_table,LVM_SETITEMSTATE,static_cast<WPARAM>(-1),reinterpret_cast<LPARAM>(&item));
+                item.state=LVIS_SELECTED;
+                SendMessageW(track_table,LVM_SETITEMSTATE,row,reinterpret_cast<LPARAM>(&item));
+            };
+            require(track_cell(0,0)==L"1" && track_cell(0,2)==L"00:00:00" &&
+                track_cell(0,7)==L"No reference");
             require(track_filter && track_picker &&
                 (GetWindowLongPtrW(track_filter,GWL_STYLE)&WS_TABSTOP)!=0 &&
                 (GetWindowLongPtrW(track_picker,GWL_STYLE)&WS_TABSTOP)!=0 &&
@@ -677,7 +702,8 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             require(SendMessageW(track_filter,CB_GETCOUNT,0,0)==4);
             require(state->track_view_order==std::vector<std::size_t>{0});
             filter_tracks(2); // No actual reference is not an observed reference conflict.
-            require(state->track_view_order.empty() && !IsWindowEnabled(track_picker));
+            require(state->track_view_order.empty() && !IsWindowEnabled(track_picker) &&
+                !IsWindowEnabled(track_table) && SendMessageW(track_table,LVM_GETITEMCOUNT,0,0)==0);
             filter_tracks(3);
             require(state->track_view_order==std::vector<std::size_t>{0} && IsWindowEnabled(track_picker));
             jump_track(1,0);
@@ -1001,6 +1027,21 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                     state->structured_review->rows[1].reference_state==djmeta::PrecisionCueStudioReferenceState::ReviewRequired);
                 filter_tracks(0);
                 require(state->track_view_order==std::vector<std::size_t>({0,1}));
+                require(SendMessageW(track_table,LVM_GETITEMCOUNT,0,0)==2 &&
+                    track_cell(0,7)==L"Exact frame" && track_cell(1,7)==L"REVIEW");
+                sort_table(7);
+                require(state->track_view_order==std::vector<std::size_t>({1,0}) && track_cell(0,0)==L"2");
+                select_table(0);
+                DWORD table_start=0,table_end=0;
+                SendMessageW(track_report,EM_GETSEL,reinterpret_cast<WPARAM>(&table_start),reinterpret_cast<LPARAM>(&table_end));
+                require(table_start==state->track_report_positions[1] && table_end==table_start &&
+                    SendMessageW(track_picker,CB_GETCURSEL,0,0)==1);
+                sort_table(7);
+                require(state->track_view_order==std::vector<std::size_t>({0,1}));
+                sort_table(2);
+                require(state->track_view_order==std::vector<std::size_t>({0,1}));
+                sort_table(2);
+                require(state->track_view_order==std::vector<std::size_t>({1,0}));
                 filter_tracks(1);
                 require(state->track_view_order==std::vector<std::size_t>({1,0}));
                 jump_track(1,1); jump_track(2,0);
@@ -1014,6 +1055,15 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                     state->history_preview_sequence==compared &&
                     IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
                     !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_CUE)));
+                // The native table cannot navigate a tampered identity either.
+                LVITEMW wrong_identity{}; wrong_identity.mask=LVIF_PARAM;
+                wrong_identity.iItem=0; wrong_identity.lParam=1;
+                require(SendMessageW(track_table,LVM_SETITEMW,0,reinterpret_cast<LPARAM>(&wrong_identity))!=0);
+                select_table(0);
+                require(!state->reviewed_preview_ready && !IsWindowEnabled(track_table) &&
+                    SendMessageW(track_table,LVM_GETITEMCOUNT,0,0)==0);
+                (void)preview_history_report();
+                filter_tracks(0);
                 // Tampered item data cannot navigate a different structured row.
                 SendMessageW(track_picker,CB_SETITEMDATA,1,1);
                 SendMessageW(track_picker,CB_SETCURSEL,1,0);
@@ -1066,6 +1116,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                         state->disc_report_text.find(L"Offline spotify / synthetic-spotify")!=std::wstring::npos &&
                         state->disc_report_text.find(L"disc tail REVIEW")!=std::wstring::npos);
                 require(audit_qa().find(L"Offline references: 1 (review only)")!=std::wstring::npos);
+                require(track_cell(0,5)==L"+1 !" && track_cell(0,6)==L"n/a");
                 CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
                 update_reviewed_actions(*state);
                 const auto old=state->optional_sources;
@@ -1090,6 +1141,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                         state->disc_report_text.find(L"Offline amazon_music / synthetic-amazon")!=std::wstring::npos &&
                         state->disc_report_text.find(L"comparison resolution 1000 ms")!=std::wstring::npos &&
                         state->disc_report_text.find(L"Coarse catalog only")!=std::wstring::npos);
+                require(track_cell(0,5)==L"+1 !" && track_cell(0,6)==L"+0 (coarse)");
                 auto changed=spotify;
                 changed.replace(changed.find(L"60001"),5,L"60002");
                 import(changed); // same provider replaces, never duplicates
