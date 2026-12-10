@@ -13,6 +13,7 @@
 
 #include "djmeta/precision_cue.h"
 #include "djmeta/precision_cue_assemble.h"
+#include "djmeta/precision_cue_studio_handoff.h"
 #include "djmeta/precision_cue_disc_choices.h"
 #include "djmeta/precision_cue_mapping_undo.h"
 #include "djmeta/precision_cue_boundary_audit.h"
@@ -83,6 +84,8 @@ struct LocalFile {
     djmeta::precision_cue_external_detail::PhysicalSourceFingerprint snapshot;
     djmeta::PrecisionCueEmbeddedTextObservation embedded_text;
     djmeta::PrecisionCueEmbeddedCrosscheck embedded_crosscheck;
+    // Only the original physical subsong-0 handle, never a virtual CUE handle.
+    std::optional<metadb_handle_ptr> host_handle{};
 };
 
 enum class PrecisionCueJobKind { AppleSearch, AppleLookup, DeezerSearch };
@@ -181,6 +184,7 @@ struct Workspace {
     std::optional<DiscMappingUndo> mapping_undo; // One mapping edit only; never saved consent.
     std::optional<DiscMappingUndo> mapping_redo; // Only the inverse of the last successful Undo.
     std::vector<std::string> reviewed_cues; // Only after manual mapping preview.
+    std::optional<djmeta::PrecisionCueStudioHandoff> structured_review;
     std::wstring disc_report_text; // Exact rendered read-only report, never a CUE postimage.
     std::vector<std::size_t> disc_report_positions; // UTF-16 offsets captured during rendering.
     std::vector<std::optional<djmeta::PrecisionCueReviewedExternalCreate>> reviewed_exports;
@@ -372,6 +376,7 @@ void show_text(HWND dialog, std::wstring_view value) {
     const std::wstring text(value);
     if(auto* state=reinterpret_cast<Workspace*>(GetWindowLongPtrW(dialog,GWLP_USERDATA))) {
         state->history_preview_sequence=0;
+        state->structured_review.reset();
         state->disc_report_text.clear();
         state->disc_report_positions.clear();
     }
@@ -480,7 +485,8 @@ std::vector<LocalFile> capture_files(metadb_handle_list_cref handles) {
                 "Physical MP3 changed during metadata inspection; select it again");
         const auto crosscheck = djmeta::crosscheck_precision_cue_embedded(
             embedded, raw_embedded);
-        out.push_back({name, duration, canonical, *physical, embedded, crosscheck});
+        out.push_back({name, duration, canonical, *physical, embedded, crosscheck,
+                       std::optional<metadb_handle_ptr>{handle}});
     }
     // Deterministic ordering; this is a PROPOSAL and never a verified
     // disc-to-file mapping. The UI must display each chosen basename.
@@ -528,6 +534,7 @@ std::vector<std::int64_t> provider_disc_totals(
 void invalidate_cue_copy(Workspace& state) {
     ++state.review_revision;
     state.history_preview_sequence=0;
+    state.structured_review.reset();
     state.disc_report_text.clear();
     state.disc_report_positions.clear();
     state.reviewed_cues.clear();
@@ -818,6 +825,84 @@ void publish_precision_preview_history(Workspace& state,std::size_t discs,std::s
     }
 }
 
+// Bind the opaque OS physical identity and re-read the SDK duration. The
+// underlying file snapshot is checked on both sides of that SDK observation.
+// The QA-only injected duration is used exclusively by disposable byte fixtures.
+std::string precision_studio_identity(const LocalFile& file) {
+    return std::to_string(file.snapshot.volume_id)+":"+std::to_string(file.snapshot.file_id);
+}
+djmeta::PrecisionCueStudioSourceView probe_precision_studio_source(const LocalFile& file) {
+    const auto unchanged=[&] {
+        return djmeta::precision_cue_external_detail::physical_source_unchanged(
+            file.snapshot,file.physical_absolute_path,file.physical_absolute_path.parent_path(),file.basename);
+    };
+    if(!unchanged()) throw std::invalid_argument("Physical MP3 changed before structured review.");
+    auto duration=file.duration_ms;
+    if(file.host_handle) {
+        const auto& handle=*file.host_handle;
+        pfc::string8 resolved;
+        if(handle->get_subsong_index()!=0 ||
+           !filesystem::g_get_native_path(handle->get_path(),resolved))
+            throw std::invalid_argument("Physical Studio handle is no longer qualified.");
+        const auto parsed=djmeta::precision_cue_foobar_local_windows_mp3_path(resolved.get_ptr());
+        if(!parsed || djmeta::precision_cue_external_detail::utf8_path(*parsed).lexically_normal()!=
+            file.physical_absolute_path)
+            throw std::invalid_argument("Physical Studio handle changed.");
+        const auto seconds=handle->get_length();
+        duration=std::isfinite(seconds) && seconds>0 && seconds<24*60*60
+            ? static_cast<std::int64_t>(std::llround(seconds*1000.0)):0;
+    }
+#ifndef MMS_DIALOG_DISPATCH_QA
+    else throw std::invalid_argument("Physical Studio handle is unavailable.");
+#endif
+    if(!unchanged()) throw std::invalid_argument("Physical MP3 changed during structured review.");
+    return {0,true,precision_studio_identity(file),duration};
+}
+
+std::wstring render_precision_studio_track_evidence(const djmeta::PrecisionCueStudioReviewRow& row) {
+    using ReferenceState=djmeta::PrecisionCueStudioReferenceState;
+    const auto signed_text=[](std::int64_t value) {
+        return std::wstring(value>=0?L"+":L"")+std::to_wstring(value);
+    };
+    std::wstring result=L"Track "+std::to_wstring(row.track_number)+
+        L": Apple catalog duration "+std::to_wstring(row.catalog_track_duration_ms)+
+        L" ms; start "+std::to_wstring(row.elapsed_ms)+L" ms -> "+
+        from_utf8(djmeta::cue_frame_to_index(row.cue_frame))+
+        L"; frame rounding "+signed_text(row.signed_quantization_offset_us)+L" us\r\n";
+    if(row.signed_corroborating_start_delta_ms && row.signed_corroborating_track_delta_ms &&
+       row.signed_corroborating_cumulative_delta_ms)
+        result+=L"  Deezer minus Apple (whole seconds, not frame proof): start "+
+            signed_text(*row.signed_corroborating_start_delta_ms)+L" ms; duration "+
+            signed_text(*row.signed_corroborating_track_delta_ms)+L" ms; end "+
+            signed_text(*row.signed_corroborating_cumulative_delta_ms)+L" ms\r\n";
+    const wchar_t* reference=L"not supplied";
+    switch(row.reference_state) {
+    case ReferenceState::NotProvided: break;
+    case ReferenceState::ExactFrameNotAudioProof: reference=L"EXACT FRAME, not audio proof"; break;
+    case ReferenceState::WithinOneFrameNotAudioProof: reference=L"WITHIN ONE FRAME, review"; break;
+    case ReferenceState::ReviewRequired: reference=L"REVIEW"; break;
+    case ReferenceState::Unqualified: reference=L"UNQUALIFIED"; break;
+    }
+    result+=std::wstring(L"  Captured reference: ")+reference;
+    if(row.signed_reference_delta_frames)
+        result+=L"; generated minus reference "+signed_text(*row.signed_reference_delta_frames)+L" frame(s)";
+    if(row.reference_album_metadata_conflict || row.reference_track_metadata_conflict)
+        result+=L"; reference text metadata differs";
+    if(row.reference_has_extra_index_or_pregap) result+=L"; extra disc structure requires review";
+    result+=L"\r\n";
+    if(row.reference_track_structure) {
+        const auto& structure=*row.reference_track_structure;
+        const auto append=[&](const wchar_t* label,const std::optional<std::int64_t>& value) {
+            if(value) result+=std::wstring(L"  ")+label+L": "+std::to_wstring(*value)+L" frame(s)\r\n";
+        };
+        append(L"INDEX 00",structure.index_00_frame);
+        append(L"INDEX 00 to 01",structure.index_00_to_01_frames);
+        append(L"PREGAP",structure.pregap_frames);
+        append(L"POSTGAP",structure.postgap_frames);
+    }
+    return result;
+}
+
 void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
                     std::optional<std::vector<std::size_t>> reviewed = std::nullopt) {
     if(state.rendering_candidate || !precision_workspace_is_current(state.dialog,&state)) return;
@@ -858,7 +943,21 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
         throw std::invalid_argument("Ambiguous MP3-to-disc assignment; review required");
     if (mapping.state == djmeta::PrecisionCueMatchState::Rejected)
         throw std::invalid_argument("Local MP3s incompatible with provider disc durations");
-    std::vector<djmeta::PrecisionCuePlan> plans;
+    // The existing pure assembly engine is now the sole generator for both
+    // this native report and the structured Studio handoff. Apple-only is an
+    // explicit uncorroborated review, never a fabricated reference match.
+    djmeta::PrecisionCuePreviewRequest request;
+    request.apple_only_review=!state.deezer_reference.has_value();
+    if(state.deezer_reference) request.reference=*state.deezer_reference;
+    request.candidates={release};
+    request.physical_discs=physicals;
+    if(reviewed) request.reviewed_physical_index_by_disc=*reviewed;
+    for(const auto& file:state.files)
+        request.physical_source_identity_by_selection.push_back(precision_studio_identity(file));
+    const auto assembled=djmeta::make_precision_cue_release_preview(request);
+    if(assembled.discs.size()!=count || assembled.physical_index_by_disc!=mapping.physical_index_by_disc)
+        throw std::invalid_argument("Catalog assembly or physical mapping is not qualified for review.");
+    const auto& plans=assembled.discs;
     std::vector<djmeta::PrecisionCuePhysicalBoundsAudit> bounds_by_disc;
     std::vector<djmeta::PrecisionCueExternalExportPlan> exports;
     std::vector<std::string> validated_cues;
@@ -869,19 +968,7 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
     bool catalog_date_precision_review = false;
     for (unsigned d = 1; d <= count; ++d) {
         const LocalFile& physical = state.files[mapping.physical_index_by_disc[d - 1]];
-        djmeta::PrecisionCueDisc disc;
-        disc.album_title = release.album_title;
-        disc.album_performer = release.album_performer;
-        disc.genre = release.genre;
-        disc.release_date = release.release_date;
-        disc.audio_file_basename = physical.basename;
-        disc.disc_number = d;
-        disc.total_discs = count;
-        for (const auto& track : release.tracks) {
-            if (track.disc_number == d)
-                disc.tracks.push_back({track.title, track.performer, track.duration_ms});
-        }
-        auto plan = djmeta::make_precision_cue(disc);
+        const auto& plan=plans[d-1];
         // A valid catalog total is not proof that the final INDEX fits
         // the selected physical MP3. Uncertain bounds disable create only.
         const auto bounds = djmeta::audit_precision_cue_physical_bounds(
@@ -909,10 +996,34 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
         exports.push_back(std::move(export_plan));
         bounds_by_disc.push_back(bounds);
         validated_cues.push_back(plan.external_cue_utf8);
-        plans.push_back(std::move(plan));
     }
     if (!djmeta::precision_cue_export_targets_unique(exports))
         throw std::invalid_argument("Two proposed external CUE target names collide");
+    // Observe the sibling once. The structured core consumes only actual,
+    // bounded captured reference bytes, never the generated CUE as a reference.
+    std::vector<djmeta::PrecisionCueExistingTargetInspection> inspections;
+    std::vector<std::optional<std::string>> references(state.files.size());
+    for(std::size_t disc=0;disc<plans.size();++disc) {
+        const auto source=mapping.physical_index_by_disc[disc];
+        const auto& file=state.files[source];
+        auto inspection=djmeta::inspect_precision_cue_existing_target(
+            plans[disc],file.physical_absolute_path,file.basename);
+        references[source]=inspection.observed_different_cue;
+        inspections.push_back(std::move(inspection));
+    }
+    std::optional<djmeta::PrecisionCueStudioHandoff> structured;
+    if(reviewed) {
+        std::vector<djmeta::PrecisionCueStudioSourceView> sources;
+        for(std::size_t index=0;index<state.files.size();++index) {
+            const auto file=state.files[index]; // owns handle across SDK call
+            sources.push_back(probe_precision_studio_source(file));
+            if(!current()) return;
+        }
+        structured=djmeta::prepare_precision_cue_studio_review(request,assembled,sources,references);
+        if(structured->state==djmeta::PrecisionCueStudioHandoffState::Blocked ||
+           structured->rows.size()!=release.tracks.size())
+            throw std::invalid_argument("Structured CUE review could not be bound to the current source and edition.");
+    }
     details += L"READ-ONLY PREVIEW / REVIEW REQUIRED\r\n";
     details += L"Apple catalog metadata are not independent proof of the exact mixed edition.\r\n";
     details += L"Do not treat frame-aligned CUE markers as sample-exact audio boundaries.\r\n";
@@ -1070,8 +1181,7 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
         }
         // The existing sibling target is inspected read-only and is NEVER
         // opened with write access. Results are only valid at preview time.
-        const auto inspection = djmeta::inspect_precision_cue_existing_target(
-            plans[i], file.physical_absolute_path, file.basename);
+        const auto& inspection=inspections[i];
         if (reviewed) {
             if (!bounds_allow_create || catalog_date_precision_review ||
                 file.embedded_crosscheck.state ==
@@ -1148,6 +1258,14 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
             break;
         }
         details += L"Target inspection is read-only and must be repeated before writing.\r\n";
+        if(structured) {
+            details+=L"\r\nSTRUCTURED TRACK REVIEW (read-only; not audio proof):\r\n";
+            details+=L"Physical selection slot "+std::to_wstring(mapping.physical_index_by_disc[i]+1)+L"\r\n";
+            for(const auto& row:structured->rows) {
+                if(row.disc_number!=i+1) continue;
+                details+=render_precision_studio_track_evidence(row);
+            }
+        } else {
         details += L"\r\n75-FPS QUANTIZATION AUDIT (catalog timing, NOT audio-verified):\r\n";
         for (const auto& boundary : plans[i].boundaries) {
             const auto offset_us = djmeta::precision_cue_quantization_offset_microseconds(boundary);
@@ -1157,6 +1275,7 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
                        L"; frame rounding " + (offset_us >= 0 ? L"+" : L"") +
                        std::to_wstring(offset_us) + L" us\r\n";
         }
+        }
     }
     if(!current()) return;
     show_text(state.dialog, details);
@@ -1164,6 +1283,7 @@ void show_candidate(Workspace& state, djmeta::PrecisionCueRelease release,
     state.disc_report_text=std::move(details);
     state.disc_report_positions=std::move(disc_positions);
     if (reviewed) {
+        state.structured_review=std::move(structured);
         state.reviewed_cues = std::move(validated_cues);
         state.reviewed_exports = std::move(reviewed_exports);
         bind_precision_release_review(state,release);
@@ -2662,7 +2782,8 @@ HWND studio_precision_cue_view(HWND studio) {
 // Explicit Studio Audit/Copy audit shares the current native CUE decision.
 // Fixed status text only: never copy provider data, paths, raw CUE text or
 // callback diagnostics into the path-free batch receipt. No new approval.
-std::wstring studio_precision_cue_audit_summary(HWND studio) {
+std::wstring studio_precision_cue_audit_summary(HWND studio,std::wstring* structured_summary) {
+    if(structured_summary) structured_summary->clear();
     const HWND pane=studio_precision_cue_view(studio);
     if(!pane) return L"Precision CUE: no active preview.";
     const auto audit_lease=g_precision_owner;
@@ -2670,9 +2791,50 @@ std::wstring studio_precision_cue_audit_summary(HWND studio) {
     if(!state || audit_lease.get()!=state || state->retired) return L"Precision CUE: review evidence unavailable.";
     if(state->job) return L"Precision CUE: lookup pending; no current postimage.";
     try {
+        const auto revision=state->review_revision;
+        const auto action=state->action_revision;
         const auto decision=current_cue_review_decision(*state);
-        if(decision.all_postimages_current)
+        if(decision.all_postimages_current) {
+            if(structured_summary && state->structured_review) {
+                const auto current=[&] {
+                    return precision_workspace_is_current(pane,state) &&
+                        state->review_revision==revision && state->action_revision==action &&
+                        state->structured_review.has_value();
+                };
+                if(!current()) return L"Precision CUE: review evidence unavailable.";
+                const auto evidence=*state->structured_review;
+                std::vector<djmeta::PrecisionCueStudioSourceView> sources;
+                bool fresh=true;
+                try {
+                    for(std::size_t i=0;i<state->files.size();++i) {
+                        const auto file=state->files[i];
+                        sources.push_back(probe_precision_studio_source(file));
+                        if(!current()) return L"Precision CUE: review evidence unavailable.";
+                    }
+                    fresh=state->release && evidence.rows.size()==state->release->tracks.size() &&
+                        evidence.state!=djmeta::PrecisionCueStudioHandoffState::Blocked;
+                    for(const auto& row:evidence.rows) {
+                        const auto source=row.physical_selection_index;
+                        if(source>=sources.size() || row.disc_number==0 ||
+                           row.disc_number>state->reviewed_mapping.size() ||
+                           state->reviewed_mapping[row.disc_number-1]!=source ||
+                           row.physical_source_identity!=sources[source].physical_source_identity ||
+                           row.measured_physical_disc_duration_ms!=sources[source].measured_duration_ms) {
+                            fresh=false; break;
+                        }
+                    }
+                } catch(...) { fresh=false; }
+                if(!current()) return L"Precision CUE: review evidence unavailable.";
+                if(fresh) *structured_summary=L"Precision CUE structured review: "+
+                    std::to_wstring(evidence.rows.size())+L" track rows, "+
+                    std::to_wstring(sources.size())+L" physical sources; "+
+                    (evidence.state==djmeta::PrecisionCueStudioHandoffState::RowsRequireReview?
+                        L"REVIEW required; ":L"read-only evidence; ")+
+                    L"inspect the current Precision CUE tab. No write permission.";
+                else *structured_summary=L"Precision CUE structured review: stale or unavailable; preview again.";
+            }
             return L"Precision CUE: all disc postimages verified; read-only.";
+        }
         if(decision.copy_ready)
             return L"Precision CUE: selected disc verified; full disc set not verified.";
         return L"Precision CUE: blocked or not confirmed; inspect the Precision CUE tab.";

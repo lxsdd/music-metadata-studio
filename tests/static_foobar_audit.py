@@ -3198,6 +3198,21 @@ assert "state->retired=true;" in precision
 precision_timer=precision.split("if (message == WM_TIMER && wp == kPollTimer) {",1)[1].split("if (message == kNativeQueryKeyMessage)",1)[0]
 for marker in ("const auto job=state->job;", "state->completing_lookup", "precision_lookup_owned(*state,*job)", "if(still_owned()) state->job.reset();"):
     assert marker in precision_timer, "Precision completion ownership missing: "+marker
+# The native child must consume the shared pure CUE generator and its
+# structured evidence, without adding an independently qualified Apple match.
+structured_render=precision.split("void show_candidate(",1)[1].split("void clear_search_results(",1)[0]
+for marker in ("request.apple_only_review=!state.deezer_reference.has_value()",
+               "make_precision_cue_release_preview(request)",
+               "prepare_precision_cue_studio_review(request,assembled,sources,references)",
+               "references[source]=inspection.observed_different_cue",
+               "state.structured_review=std::move(structured)",
+               "render_precision_studio_track_evidence(row)"):
+    assert marker in structured_render, "Missing shared native structured review: "+marker
+assert "make_precision_cue(disc)" not in structured_render
+assert "state.structured_review.reset();" in precision.split("void invalidate_cue_copy(",1)[1].split("void bind_precision_release_review(",1)[0]
+assert "studio_precision_cue_audit_summary(state.dialog,&precision_structured)" in batch_rules_guard
+assert "if(!precision_structured.empty())" in batch_rules_guard
+print("PASS: shared native generator and current structured Precision CUE evidence wiring")
 print("PASS: Studio stale/confirmed-refresh/close retire the owned CUE preview")
 
 # SDK filename variants are local, bounded and never promoted to a FilePlan.

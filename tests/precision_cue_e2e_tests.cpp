@@ -2086,6 +2086,56 @@ void single_disc_readonly_review_regressions() {
     CHECK(baseline.rows.front().reference_state ==
           PrecisionCueStudioReferenceState::NotProvided);
 
+    // Apple-only is a distinct, explicit uncorroborated review route.
+    // The existing matched-edition contract still refuses an absent reference.
+    auto apple_only=request;
+    apple_only.reference={};
+    CHECK(make_precision_cue_release_preview(apple_only).discs.empty());
+    apple_only.apple_only_review=true;
+    const auto apple_preview=make_precision_cue_release_preview(apple_only);
+    CHECK(apple_preview.state==PrecisionCueMatchState::Review && !apple_preview.preview_qualified);
+    CHECK(apple_preview.discs.size()==1 && apple_preview.discs[0].external_cue_utf8==
+        preview.discs[0].external_cue_utf8);
+    const auto apple_rows=prepare_precision_cue_studio_review(
+        apple_only,apple_preview,sources,no_reference);
+    CHECK(apple_rows.state==PrecisionCueStudioHandoffState::RowsRequireReview);
+    CHECK(apple_rows.rows.size()==15 && apple_rows.rows[0].provider=="apple" &&
+        apple_rows.rows[0].corroborating_provider.empty() &&
+        !apple_rows.rows[0].signed_corroborating_track_delta_ms &&
+        apple_rows.rows[0].physical_source_identity=="synthetic-single-source" &&
+        apple_rows.rows[0].catalog_track_duration_ms==apple.tracks[0].duration_ms);
+    CHECK(apple_rows.catalog_consensus_state==PrecisionCueConsensusState::Rejected);
+    auto forged_apple_preview=apple_preview;
+    forged_apple_preview.preview_qualified=true;
+    CHECK(prepare_precision_cue_studio_review(apple_only,forged_apple_preview,sources,no_reference).rows.empty());
+    auto changed_sources=sources;
+    changed_sources[0].physical_source_identity+="other";
+    CHECK(prepare_precision_cue_studio_review(apple_only,apple_preview,changed_sources,no_reference).rows.empty());
+    changed_sources=sources; ++changed_sources[0].measured_duration_ms;
+    CHECK(prepare_precision_cue_studio_review(apple_only,apple_preview,changed_sources,no_reference).rows.empty());
+    changed_sources=sources; changed_sources[0].subsong=1;
+    CHECK(prepare_precision_cue_studio_review(apple_only,apple_preview,changed_sources,no_reference).rows.empty());
+    auto forged_reference=apple_only; forged_reference.reference=apple;
+    CHECK(make_precision_cue_release_preview(forged_reference).discs.empty());
+    CHECK(prepare_precision_cue_studio_review(forged_reference,apple_preview,sources,no_reference).rows.empty());
+    auto multiple=apple_only; multiple.candidates.push_back(apple);
+    CHECK(make_precision_cue_release_preview(multiple).discs.empty());
+    auto invalid=apple_only; invalid.candidates[0].tracks[0].track_number=2;
+    CHECK(make_precision_cue_release_preview(invalid).discs.empty());
+    invalid=apple_only; invalid.candidates[0].provider="deezer";
+    CHECK(make_precision_cue_release_preview(invalid).discs.empty());
+    invalid=apple_only; invalid.candidates[0].provider_release_id.clear();
+    CHECK(make_precision_cue_release_preview(invalid).discs.empty());
+    // An actually supplied local CUE remains reference-only, not independent
+    // provider corroboration, even when its generated frame grid agrees.
+    const std::vector<std::optional<std::string>> local_reference{preview.discs[0].external_cue_utf8};
+    const auto local_rows=prepare_precision_cue_studio_review(
+        apple_only,apple_preview,sources,local_reference);
+    CHECK(local_rows.state==PrecisionCueStudioHandoffState::RowsRequireReview);
+    CHECK(local_rows.rows.size()==15 && local_rows.rows[0].reference_state==
+        PrecisionCueStudioReferenceState::ExactFrameNotAudioProof &&
+        local_rows.rows[0].corroborating_provider.empty());
+
     // An explicitly recorded single-disc mapping is still review-only.
     auto explicit_mapping = request;
     explicit_mapping.reviewed_physical_index_by_disc = {0};
