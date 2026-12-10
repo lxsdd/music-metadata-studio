@@ -3,6 +3,7 @@
 #include "djmeta/cue_metadata.h"
 #include "djmeta/online_fields.h"
 #include <cstddef>
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -29,6 +30,9 @@ inline std::vector<FieldReviewRow> cue_original_inventory_rows(
         inventory.encoding == CueTextEncoding::Unknown ||
         inventory.encoding == CueTextEncoding::UnsupportedUtf16)
         throw std::invalid_argument("Original CUE source is not readable.");
+    if(std::find(inventory.diagnostics.begin(),inventory.diagnostics.end(),
+        "CUE_LINE_LIMIT_EXCEEDED")!=inventory.diagnostics.end())
+        throw std::invalid_argument("Original CUE source exceeds the complete inventory line limit.");
     constexpr std::size_t maximum_rows = 10000;
     const std::string carrier =
         inventory.carrier == CueCarrierKind::ExternalText
@@ -67,6 +71,20 @@ inline std::vector<FieldReviewRow> cue_original_inventory_rows(
         add("FILE #" + std::to_string(i + 1) + " / FILE",
             inventory.files[i].filename, inventory.files[i].line_number,
             EvidenceScope::Edition, true);
+    // Retain the established grouped metadata/FILE rows and append the
+    // raw structure lane in source line order. Each row has its exact source
+    // line identity, so sorting/filtering cannot turn it into a proposal.
+    for(const auto& raw:inventory.structure_lines) {
+        const bool track=raw.track_ordinal<inventory.tracks.size();
+        std::string label=track ? "Track "+std::to_string(inventory.tracks[raw.track_ordinal].declared_track_number)+
+            " (CUE ordinal "+std::to_string(raw.track_ordinal+1)+
+            ", FILE #"+std::to_string(raw.file_reference_index+1)+")"
+            : raw.file_reference_index<inventory.files.size() ?
+                "FILE #"+std::to_string(raw.file_reference_index+1) : "Album";
+        label+=" / Raw line "+std::to_string(raw.line_number)+" / "+raw.command;
+        add(std::move(label),raw.raw_line,raw.line_number,
+            track ? EvidenceScope::Recording : EvidenceScope::Edition,true);
+    }
     return result;
 }
 

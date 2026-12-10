@@ -77,6 +77,33 @@ int main() {
           alias_original.fields[1].values==std::vector<std::string>{"keep","ordered"} &&
           alias_analysis.ruleset_revision=="unchanged-revision" && !alias_draft.enabled,
           "same engine impact preserves originals, case, source order and excluded multivalues");
+    check(alias_impact.active_non_idempotent==0 && alias_impact.draft_non_idempotent==0 &&
+          alias_impact.rows[0].draft_second_pass==alias_impact.rows[0].draft_preview &&
+          alias_impact.rows[0].draft_first_rules==std::vector<std::string>{alias_draft.id} &&
+          alias_impact.rows[0].draft_second_rules.empty(),
+          "stable detached alias has one first-pass trace and no second-pass change");
+    Rule later; later.id="qa.reverse"; later.fields={"ARTIST"}; later.match=MatchKind::Exact;
+    later.match_value=alias_draft.replacement; later.case_sensitive=true;
+    later.transform=TransformKind::ReplaceWith; later.replacement="C";
+    later.priority=10;
+    const auto reverse_draft=draft_rule_from_correction(alias_original,alias_analysis,alias_manual,0,{later});
+    const auto reverse_impact=preview_correction_rule_impact(reverse_draft,{later},{{alias_original,true}});
+    check(reverse_impact.active_non_idempotent==0 && reverse_impact.draft_non_idempotent==1 &&
+          reverse_impact.rows[0].draft_preview==alias_draft.replacement &&
+          reverse_impact.rows[0].draft_second_pass=="C" &&
+          reverse_impact.rows[0].draft_first_rules==std::vector<std::string>{reverse_draft.id} &&
+          reverse_impact.rows[0].draft_second_rules==std::vector<std::string>{later.id},
+          "reverse-order alias exposes second-pass change and exact rule identities");
+    later.replacement=alias_draft.match_value;
+    const auto returning=preview_correction_rule_impact(reverse_draft,{later},{{alias_original,true}});
+    check(returning.rows[0].draft_second_pass==returning.rows[0].draft_preview &&
+          returning.rows[0].draft_second_rules.size()==2,
+          "second pass returning to first postimage retains transient rule trace");
+    later.enabled=false;
+    const auto disabled_repeat=preview_correction_rule_impact(reverse_draft,{later},{{alias_original,true}});
+    check(disabled_repeat.draft_non_idempotent==0 &&
+          disabled_repeat.rows[0].draft_second_rules.empty(),
+          "disabled rule does not execute during second-pass diagnosis");
     // A detached editor must preserve scope and all original review state.
     const auto edit_before_json=serialize_correction_rule_draft(alias_draft);
     const auto edit_candidate=revise_detached_correction_rule(alias_draft,"Revised Ω",no_alias_rules);

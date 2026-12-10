@@ -34,6 +34,14 @@ struct CueTrackMetadata {
     std::vector<CueMetadataField> local_fields;
 };
 
+// Non-field source occurrences: exact decoded line, not an editable span.
+struct CueOriginalStructureLine {
+    std::size_t line_number=0;
+    std::size_t track_ordinal=static_cast<std::size_t>(-1);
+    std::size_t file_reference_index=static_cast<std::size_t>(-1);
+    std::string command;
+    std::string raw_line;
+};
 struct CueMetadataInventory {
     CueSyntaxStatus status = CueSyntaxStatus::Invalid;
     CueTextEncoding encoding = CueTextEncoding::Unknown;
@@ -43,6 +51,7 @@ struct CueMetadataInventory {
     std::vector<CueTrackMetadata> tracks;
     std::vector<std::string> diagnostics; // Reason codes; never raw personal tag values.
     std::size_t source_bytes = 0;
+    std::vector<CueOriginalStructureLine> structure_lines;
 };
 
 // C1: no paths, file reads, SDK operations, timestamps, writes or networking.

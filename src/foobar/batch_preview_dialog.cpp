@@ -7784,7 +7784,7 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_ONLINE_RESET_FIELDS,L"Clear every included online field for this exact edition. Does not modify any file or saved metadata."},
         {IDC_ONLINE_WRITE_SELECTED,L"QA-only: submit the exact displayed physical tag differences for this one verified file after a separate final confirmation. No CUE or file move."},
         {IDC_METADATA_GENERATE_CUE,L"Mark 1-8 visible qualified physical MP3s in the Find source grid (Ctrl/Shift selection). Sort/filter preserves source identities; hidden and unmarked sources are excluded. Read-only preview; creation locked."},
-        {IDC_METADATA_INSPECT_CUE,L"Inspect original CUE FILE sources and sidecar actions. Double-click/Enter a linked FILE routing row to jump to its exact physical source, or the carrier row to stage its sidecar action in File locations. No file changes."},
+        {IDC_METADATA_INSPECT_CUE,L"Inspect original CUE metadata, structure, FILE sources and sidecar actions. Double-click/Enter a linked FILE routing row to jump to its exact physical source, or the carrier row to stage its sidecar action in File locations. No file changes."},
         {IDC_METADATA_IMPORT_CANDIDATE,L"Import structured clipboard evidence for Beatport/Crates, MusicBrainz, Discogs, Deezer or Spotify. Manual @provider claims are unverified, even if an ID is supplied. No authentication claim, tag change or file write."},
         {IDC_METADATA_LIST,L"Select a candidate or proposed change to inspect its source and status."},
         {IDC_METADATA_MB_DETAILS,L"Read-only field evidence: click a header to sort without changing source identities. Right-click or Ctrl+C copies provenance and ordered values."},
@@ -10039,6 +10039,10 @@ std::wstring capture_correction_rule_impact_report(const PreviewState& state,
     line(L"Effective changes versus current rules (not staged decisions): ",std::to_wstring(impact.effective_changes));
     line(L"Additional changes matched only after existing transformations: ",std::to_wstring(impact.indirect_matches));
     line(L"Matches not reaching replacement due to existing rule ordering: ",std::to_wstring(impact.shadowed));
+    line(L"Second-pass changes with active rules: ",std::to_wstring(impact.active_non_idempotent));
+    line(L"Second-pass changes with draft: ",std::to_wstring(impact.draft_non_idempotent));
+    if(impact.active_non_idempotent || impact.draft_non_idempotent)
+        line(L"Review required: ",L"Rules are not stable after one pass for some captured values. Check ordering and interactions; do not activate from this report.");
     for(const auto source:impact.matching_sources) line(L"Exact-match source #: ",std::to_wstring(source+1));
     for(const auto source:impact.affected_sources) line(L"Effective-change source #: ",std::to_wstring(source+1));
     line(L"Per-source comparison: ",L"Original -> active rules -> active rules plus temporary draft; never staged decisions");
@@ -10050,6 +10054,16 @@ std::wstring capture_correction_rule_impact_report(const PreviewState& state,
             line(L"Original value: ",from_utf8(*row.original));
             line(L"Active rules: ",from_utf8(*row.active_preview));
             line(L"With draft: ",from_utf8(*row.draft_preview));
+            if(row.active_second_pass && row.draft_second_pass) {
+                line(L"Active rules, second pass: ",from_utf8(*row.active_second_pass));
+                line(L"With draft, second pass: ",from_utf8(*row.draft_second_pass));
+                line(L"Repeat result: ",row.active_preview!=row.active_second_pass ||
+                    row.draft_preview!=row.draft_second_pass ? L"REVIEW - value changes again" : L"Same postimage");
+                for(const auto& id:row.active_first_rules) line(L"Active pass 1 rule: ",from_utf8(id));
+                for(const auto& id:row.active_second_rules) line(L"Active pass 2 rule: ",from_utf8(id));
+                for(const auto& id:row.draft_first_rules) line(L"Draft pass 1 rule: ",from_utf8(id));
+                for(const auto& id:row.draft_second_rules) line(L"Draft pass 2 rule: ",from_utf8(id));
+            }
         } else line(L"Values: ",L"Not simulated; excluded values omitted, not deleted or flattened");
     }
     out+=L"\r\nThis is a human-readable draft, not an importable ruleset or approval. "

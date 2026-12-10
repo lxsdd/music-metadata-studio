@@ -132,9 +132,11 @@ CueMetadataInventory inspect_cue_metadata(
         const auto line = source.substr(offset, end - offset);
         std::size_t pos = 0;
         const auto command = upper(next_word(line, pos));
+        bool represented=false;
         if (command == "FILE") {
             ++file_count;
             current_track = none;
+            represented=true; // existing exact FILE inventory row
         } else if (command == "TRACK") {
             const auto number_text = next_word(line, pos);
             const auto type_text = next_word(line, pos);
@@ -178,6 +180,7 @@ CueMetadataInventory inspect_cue_metadata(
                     field.value_begin = offset + value.begin;
                     field.value_end = offset + value.end;
                     field.quoted = value.quoted;
+                    represented=true;
                     if (current_track == none) out.globals.push_back(std::move(field));
                     else out.tracks[current_track].local_fields.push_back(std::move(field));
                 }
@@ -186,6 +189,13 @@ CueMetadataInventory inspect_cue_metadata(
             } else if (command == "CATALOG" && current_track != none) {
                 review(out, "CUE_CATALOG_WITHIN_TRACK");
             }
+        }
+        // Preserve all otherwise unrepresented nonblank source lines,
+        // including malformed known commands and unknown commands. They are
+        // raw facts, never inferred timing or editable metadata.
+        if(!represented && !command.empty()) {
+            out.structure_lines.push_back({line_number,current_track,
+                file_count ? file_count-1 : none,command,std::string(line)});
         }
         if (eol == std::string_view::npos) break;
         offset = eol + 1;
