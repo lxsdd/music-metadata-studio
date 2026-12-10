@@ -10,6 +10,7 @@
 #include "precision_cue_workspace.h"
 #include "resource.h"
 #include "native_preview_controls.h"
+#include "batch_table_settings.h"
 
 #include "djmeta/precision_cue.h"
 #include "djmeta/precision_cue_assemble.h"
@@ -202,6 +203,7 @@ struct Workspace {
     const char* track_table_stage="not initialized"; // Path-free native diagnostic, static literal.
     int track_table_diagnostic_row=-1;
     int track_table_diagnostic_column=-1;
+    djmeta::ReviewGridLayout<8> track_grid=default_precision_track_grid_layout();
     int track_sort_column=-1; // -1 uses the existing view/filter order.
     bool track_sort_descending=false;
     std::vector<std::optional<djmeta::PrecisionCueReviewedExternalCreate>> reviewed_exports;
@@ -336,9 +338,9 @@ void install_precision_tooltips(Workspace& state) noexcept {
         {IDC_PRECISION_ASSIGN_DISC, L"Explicitly assign the selected MP3 to the selected disc. The complete mapping must remain possible. This discards the previous CUE preview and edition confirmation; duration compatibility alone does not prove disc identity."},
         {IDC_PRECISION_PREVIEW_ASSIGNED, L"Review every physical MP3-to-disc assignment before export."},
         {IDC_PRECISION_CLEAR_DISC, L"Remove only the selected disc-to-MP3 assignment in memory, so that MP3 can be reassigned. Discard the CUE preview and edition confirmation; other assignments and source files stay unchanged. Choose an assigned disc first."},
-        {IDC_PRECISION_TRACK_FILTER, L"Filter or order tracks of the selected disc by reference CUE findings. Missing references are separate; an exact frame is not audio proof. The full report and CUE bytes remain unchanged."},
+        {IDC_PRECISION_TRACK_FILTER, L"Filter or order the selected disc by CUE findings or catalog differences. Nonzero coarse catalog differences are not proof of a frame mismatch. Missing references are separate. The full report and CUE bytes remain unchanged."},
         {IDC_PRECISION_TRACK_PICKER, L"Choose a track to jump to its exact captured timing and reference evidence. Does not change disc assignment, edition confirmation or Copy/Save readiness."},
-        {IDC_PRECISION_TRACK_TABLE, L"Select a track for its full timing evidence below. Click column headings to sort; click again to reverse. Provider columns show duration differences from Apple in ms, n/a means absent and ! marks an advisory finding. Coarse catalog values are not frame or audio proof."},
+        {IDC_PRECISION_TRACK_TABLE, L"Select a track for its full timing evidence below. Click column headings to sort; click again to reverse. Drag headings to reorder and resize columns; display layout is remembered in this foobar profile. Provider columns show duration differences from Apple in ms, n/a means absent and ! marks an advisory finding. Coarse catalog values are not frame or audio proof."},
         {IDC_PRECISION_OPTIONAL_IMPORT, L"Import one complete, explicitly reviewed Spotify or Amazon offline release from clipboard. Use Copy format for the tab-separated template. No online requests or audio access. Re-preview the mapping after import."},
         {IDC_PRECISION_OPTIONAL_CLEAR, L"Remove all optional offline references from this album. Previous preview and edition confirmation are discarded. No files change."},
         {IDC_PRECISION_OPTIONAL_FORMAT, L"Copy a synthetic tab-separated format template. Replace every example field with independently reviewed release evidence. No provider data is fetched."},
@@ -413,8 +415,7 @@ std::wstring url_entry(HWND dialog) {
 void reset_precision_track_navigation(Workspace& state) noexcept {
     state.track_view_order.clear();
     state.track_report_positions.clear();
-    state.track_sort_column=-1;
-    state.track_sort_descending=false;
+    // Display sort survives review invalidation; consent and row identities do not.
     const auto lease=g_precision_owner;
     if(lease.get()!=&state || state.retired) return;
     const auto dialog=state.dialog;
@@ -914,6 +915,31 @@ const djmeta::PrecisionCueStudioOptionalTrackEvidence* precision_optional_track(
     return nullptr;
 }
 
+// A difference is a measured catalog disagreement, not a frame-accuracy
+// verdict. Advisory findings reuse the structured report classifications.
+bool precision_optional_track_finding(const djmeta::PrecisionCueStudioOptionalTrackEvidence& item) noexcept {
+    using Start=djmeta::PrecisionCueStudioOptionalStartState;
+    return item.disc_tail_duration_disagreement || item.same_frame_duration_disagreement ||
+        item.start_state==Start::WithinOneFrameReview ||
+        item.start_state==Start::StartBoundaryDisagreementReview;
+}
+bool precision_track_has_catalog_difference(const djmeta::PrecisionCueStudioReviewRow& row) noexcept {
+    if(row.signed_corroborating_track_delta_ms.value_or(0)!=0 ||
+       row.signed_corroborating_start_delta_ms.value_or(0)!=0 ||
+       row.signed_corroborating_cumulative_delta_ms.value_or(0)!=0) return true;
+    for(const auto& item:row.optional_track_evidence)
+        if(item.signed_track_duration_delta_ms!=0 ||
+           item.signed_start_cumulative_delta_ms!=0 ||
+           item.signed_end_cumulative_delta_ms!=0) return true;
+    return false;
+}
+bool precision_track_has_advisory_finding(const djmeta::PrecisionCueStudioReviewRow& row) noexcept {
+    if(precision_reference_priority(row)<=1) return true;
+    for(const auto& item:row.optional_track_evidence)
+        if(precision_optional_track_finding(item)) return true;
+    return false;
+}
+
 std::optional<std::int64_t> precision_track_sort_value(
     const djmeta::PrecisionCueStudioReviewRow& row,int column) noexcept {
     switch(column) {
@@ -941,11 +967,8 @@ PrecisionTrackCells precision_track_cells(const djmeta::PrecisionCueStudioReview
         const auto* item=precision_optional_track(row,provider);
         if(!item) return std::wstring(L"n/a");
         auto text=delta(item->signed_track_duration_delta_ms);
-        using Start=djmeta::PrecisionCueStudioOptionalStartState;
         if(item->conservative_comparison_resolution_ms>1) text+=L" (coarse)";
-        if(item->disc_tail_duration_disagreement || item->same_frame_duration_disagreement ||
-           item->start_state==Start::WithinOneFrameReview ||
-           item->start_state==Start::StartBoundaryDisagreementReview) text+=L" !";
+        if(precision_optional_track_finding(*item)) text+=L" !";
         return text;
     };
     auto deezer=delta(row.signed_corroborating_track_delta_ms);
@@ -966,7 +989,8 @@ bool initialize_precision_track_table(Workspace& state) {
     const auto table=GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE);
     if(!table) throw std::runtime_error("Missing native track table");
     state.track_table_stage="initialize full-row style";
-    SendMessageW(table,LVM_SETEXTENDEDLISTVIEWSTYLE,LVS_EX_FULLROWSELECT,LVS_EX_FULLROWSELECT);
+    constexpr DWORD styles=LVS_EX_FULLROWSELECT|LVS_EX_HEADERDRAGDROP;
+    SendMessageW(table,LVM_SETEXTENDEDLISTVIEWSTYLE,styles,styles);
     if(!current()) return false;
     const auto style=SendMessageW(table,LVM_GETEXTENDEDLISTVIEWSTYLE,0,0);
     if(!current()) return false;
@@ -974,21 +998,53 @@ bool initialize_precision_track_table(Workspace& state) {
     state.track_table_stage="initialize columns";
     constexpr std::array<const wchar_t*,kPrecisionTrackColumns> names{
         L"#",L"Track",L"CUE start",L"Apple ms",L"Deezer diff ms",L"Spotify diff ms",L"Amazon diff ms",L"Reference CUE"};
-    constexpr std::array<int,kPrecisionTrackColumns> widths{22,105,52,50,73,73,73,80};
+    const auto layout=state.track_grid;
+    const auto dpi=native_window_dpi(table);
     for(int col=0;col<kPrecisionTrackColumns;++col) {
-        RECT units{0,0,widths[col],0};
-        MapDialogRect(dialog,&units);
         LVCOLUMNW item{};
-        item.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_FMT;
+        item.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_FMT|LVCF_SUBITEM;
+        item.iSubItem=col;
         item.pszText=const_cast<wchar_t*>(names[col]);
-        item.cx=units.right;
+        item.cx=MulDiv(layout.widths[col],dpi,96);
         item.fmt=col==1 || col==7?LVCFMT_LEFT:LVCFMT_RIGHT;
         const auto inserted=SendMessageW(table,LVM_INSERTCOLUMNW,col,reinterpret_cast<LPARAM>(&item));
         if(!current()) return false;
         if(inserted!=col) throw std::runtime_error("Cannot initialize native track table");
     }
+    state.track_table_stage="restore native column order";
+    const auto restored=SendMessageW(table,LVM_SETCOLUMNORDERARRAY,kPrecisionTrackColumns,
+        reinterpret_cast<LPARAM>(layout.order.data()));
+    if(!current()) return false;
+    if(!restored) throw std::runtime_error("Cannot restore Precision CUE column order");
     state.track_table_stage="initialized";
     return true;
+}
+
+// The same native HWND is captured at close. Only bounded visual geometry
+// and logical sort IDs are serialized by the shared foobar profile backend.
+std::optional<djmeta::ReviewGridLayout<8>> capture_precision_track_grid(Workspace& state) {
+    const auto lease=g_precision_owner;
+    const auto dialog=state.dialog;
+    const auto current=[&] { return lease.get()==&state &&
+        precision_workspace_is_current(dialog,&state); };
+    if(!current() || !state.track_table_initialized) return std::nullopt;
+    const auto table=GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE);
+    if(!table) return std::nullopt;
+    auto layout=state.track_grid;
+    const auto ordered=SendMessageW(table,LVM_GETCOLUMNORDERARRAY,kPrecisionTrackColumns,
+        reinterpret_cast<LPARAM>(layout.order.data()));
+    if(!current() || !ordered) return std::nullopt;
+    const auto dpi=native_window_dpi(table);
+    for(int col=0;col<kPrecisionTrackColumns;++col) {
+        const auto width=SendMessageW(table,LVM_GETCOLUMNWIDTH,col,0);
+        if(!current() || width<=0 || width>(std::numeric_limits<int>::max)()) return std::nullopt;
+        layout.widths[col]=(std::clamp)(MulDiv(static_cast<int>(width),96,dpi),48,3000);
+    }
+    layout.visible_mask=255u;
+    layout.sort_column=state.track_sort_column<0?0:state.track_sort_column;
+    layout.sort_descending=state.track_sort_column>=0 && state.track_sort_descending;
+    if(!djmeta::valid_review_grid_layout(layout)) return std::nullopt;
+    return layout;
 }
 
 void rebuild_precision_track_navigation(Workspace& state) {
@@ -1043,7 +1099,7 @@ void rebuild_precision_track_navigation(Workspace& state) {
     const auto mode=SendMessageW(filter,CB_GETCURSEL,0,0);
     if(!current()) return;
     if(disc<0 || static_cast<std::size_t>(disc)>=state.disc_report_positions.size() ||
-       mode<0 || mode>3) return;
+       mode<0 || mode>5) return;
     const auto& rows=state.structured_review->rows;
     std::vector<std::size_t> order;
     for(std::size_t i=0;i<rows.size();++i) {
@@ -1051,7 +1107,9 @@ void rebuild_precision_track_navigation(Workspace& state) {
         if(row.disc_number!=static_cast<unsigned>(disc+1)) continue;
         const auto priority=precision_reference_priority(row);
         if((mode==2 && priority>1) || (mode==3 && row.reference_state!=
-            djmeta::PrecisionCueStudioReferenceState::NotProvided)) continue;
+            djmeta::PrecisionCueStudioReferenceState::NotProvided) ||
+           (mode==4 && !precision_track_has_catalog_difference(row)) ||
+           (mode==5 && !precision_track_has_advisory_finding(row))) continue;
         order.push_back(i);
     }
     if(mode==1) std::stable_sort(order.begin(),order.end(),[&](auto a,auto b) {
@@ -2894,14 +2952,21 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         // DS_CONTROL participates in the single registered Studio dialog.
         state->dark.AddDialogWithControls(dialog);
         if(state->retired) return FALSE;
-        try { state->track_table_initialized=initialize_precision_track_table(*state); }
+        try {
+            state->track_grid=load_precision_track_grid_layout();
+            state->track_sort_column=state->track_grid.sort_column==0 &&
+                !state->track_grid.sort_descending?-1:state->track_grid.sort_column;
+            state->track_sort_descending=state->track_grid.sort_descending;
+            state->track_table_initialized=initialize_precision_track_table(*state);
+        }
         catch(...) { if(!state->retired) EnableWindow(GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE),FALSE); }
         if(state->retired) return FALSE;
         capture_precision_window_layout(*state);
         // Studio owns geometry and persistence; never restore popup bounds here.
         install_precision_tooltips(*state);
         if(state->retired) return FALSE;
-        for(const auto* label:{L"Disc order",L"Reference findings first",L"Reference findings only",L"No reference only"})
+        for(const auto* label:{L"Disc order",L"Reference findings first",L"Reference findings only",L"No reference only",
+                L"Catalog differences",L"All advisory findings"})
             SendDlgItemMessageW(dialog,IDC_PRECISION_TRACK_FILTER,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
         SendDlgItemMessageW(dialog,IDC_PRECISION_TRACK_FILTER,CB_SETCURSEL,0,0);
         if(state->retired) return FALSE;
@@ -3284,7 +3349,12 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
     }
     if (message == WM_DESTROY) {
         // Read normal/maximized placement before NCDESTROY invalidates the HWND.
-        // Only the outer Studio workspace persists geometry.
+        // Only the outer Studio workspace persists window geometry. This
+        // child owns its independent visual-only table profile.
+        try {
+            if(const auto layout=capture_precision_track_grid(*state))
+                store_precision_track_grid_layout(*layout);
+        } catch(...) { /* Invalid display configuration cannot block close. */ }
         return TRUE;
     }
     if (message == WM_NCDESTROY) {

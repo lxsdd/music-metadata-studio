@@ -66,6 +66,9 @@ cfg_string g_candidate_detail_grid(kCandidateDetailGridGuid,
 constexpr GUID kOnlineDetailGridGuid =
     {0x859caf22,0xb607,0x4ebe,{0xab,0x62,0xa1,0x2d,0x54,0x6f,0xd6,0x70}};
 cfg_string g_online_detail_grid(kOnlineDetailGridGuid,"");
+constexpr GUID kPrecisionTrackGridGuid =
+    {0x756b4b1f,0x2b74,0x4af9,{0x8a,0xd7,0x49,0x25,0xe6,0x31,0xc8,0x02}};
+cfg_string g_precision_track_grid(kPrecisionTrackGridGuid,"");
 
 } // namespace
 
@@ -273,5 +276,28 @@ void store_online_detail_grid_layout(const djmeta::ReviewGridLayout<4>& layout) 
         throw std::invalid_argument("Invalid online detail grid layout.");
     if(std::string_view(g_online_detail_grid.get().c_str())!=encoded)
         g_online_detail_grid.set(encoded.c_str());
+}
+} // namespace djmeta_foobar
+
+namespace djmeta_foobar {
+djmeta::ReviewGridLayout<8> default_precision_track_grid_layout() {
+    return djmeta::default_review_grid_layout<8>({48,160,80,74,108,108,108,120});
+}
+djmeta::ReviewGridLayout<8> load_precision_track_grid_layout() {
+    const auto raw=g_precision_track_grid.get();
+    auto result=djmeta::parse_review_grid_layout(
+        std::string_view(raw.c_str()),default_precision_track_grid_layout());
+    // A corrupted or foreign hidden-column profile cannot suppress evidence.
+    result.visible_mask=255u;
+    return result;
+}
+void store_precision_track_grid_layout(const djmeta::ReviewGridLayout<8>& layout) {
+    if(layout.visible_mask!=255u)
+        throw std::invalid_argument("Precision CUE evidence columns must remain available.");
+    const auto encoded=djmeta::serialize_review_grid_layout(layout);
+    if(encoded.empty()) throw std::invalid_argument("Invalid Precision CUE track layout.");
+    const auto before=g_precision_track_grid.get();
+    if(std::string_view(before.c_str())!=encoded)
+        g_precision_track_grid.set(encoded.c_str());
 }
 } // namespace djmeta_foobar
