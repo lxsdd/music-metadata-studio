@@ -657,10 +657,49 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             const HWND track_picker=GetDlgItem(dialog,IDC_PRECISION_TRACK_PICKER);
             const HWND track_report=GetDlgItem(dialog,IDC_PRECISION_PREVIEW_TEXT);
             const HWND track_table=GetDlgItem(dialog,IDC_PRECISION_TRACK_TABLE);
+            // Preserve all original conditions but report each native value
+            // if the initial projection cannot be populated.
+            const auto table_style=GetWindowLongPtrW(track_table,GWL_STYLE);
+            const auto table_extended=SendMessageW(track_table,LVM_GETEXTENDEDLISTVIEWSTYLE,0,0);
+            const auto table_rows=SendMessageW(track_table,LVM_GETITEMCOUNT,0,0);
+            if(!track_table || !state->track_table_initialized || !IsWindowEnabled(track_table) ||
+               !(table_style&WS_TABSTOP) || !(table_extended&LVS_EX_FULLROWSELECT) ||
+               table_rows!=1) {
+                throw std::runtime_error(std::string("Precision track table first projection: stage=")+
+                    state->track_table_stage+" hwnd="+std::to_string(track_table!=nullptr)+
+                    " initialized="+std::to_string(state->track_table_initialized)+
+                    " enabled="+std::to_string(IsWindowEnabled(track_table)!=FALSE)+
+                    " tabstop="+std::to_string((table_style&WS_TABSTOP)!=0)+
+                    " fullrow="+std::to_string((table_extended&LVS_EX_FULLROWSELECT)!=0)+
+                    " rows="+std::to_string(table_rows)+
+                    " order="+std::to_string(state->track_view_order.size()));
+            }
             require(track_table && IsWindowEnabled(track_table) &&
-                (GetWindowLongPtrW(track_table,GWL_STYLE)&WS_TABSTOP)!=0 &&
-                (SendMessageW(track_table,LVM_GETEXTENDEDLISTVIEWSTYLE,0,0)&LVS_EX_FULLROWSELECT)!=0 &&
-                SendMessageW(track_table,LVM_GETITEMCOUNT,0,0)==1);
+                (table_style&WS_TABSTOP)!=0 && (table_extended&LVS_EX_FULLROWSELECT)!=0 &&
+                table_rows==1);
+            // Rebuilding the same nonempty projection must not duplicate
+            // rows or change the reviewed model or native identity.
+            const auto first_table_cues=state->reviewed_cues;
+            rebuild_precision_track_navigation(*state);
+            require(SendMessageW(track_table,LVM_GETITEMCOUNT,0,0)==1 &&
+                state->track_view_order==std::vector<std::size_t>{0} &&
+                state->reviewed_cues==first_table_cues &&
+                state->history_preview_sequence==first_history_sequence);
+            // The dialog must not veto an ordinary native selection-change
+            // notification, including when a projection is being rebuilt.
+            NMLISTVIEW changing{};
+            changing.hdr.hwndFrom=track_table;
+            changing.hdr.idFrom=IDC_PRECISION_TRACK_TABLE;
+            changing.hdr.code=LVN_ITEMCHANGING;
+            changing.iItem=0; changing.uChanged=LVIF_STATE;
+            changing.uNewState=LVIS_SELECTED;
+            require(SendMessageW(dialog,WM_NOTIFY,IDC_PRECISION_TRACK_TABLE,
+                reinterpret_cast<LPARAM>(&changing))==0);
+            state->track_navigation_busy=true;
+            const auto busy_result=SendMessageW(dialog,WM_NOTIFY,IDC_PRECISION_TRACK_TABLE,
+                reinterpret_cast<LPARAM>(&changing));
+            state->track_navigation_busy=false;
+            require(busy_result==0);
             const auto track_cell=[&](int row,int column) {
                 wchar_t buffer[256]{};
                 LVITEMW item{}; item.iSubItem=column; item.pszText=buffer; item.cchTextMax=256;

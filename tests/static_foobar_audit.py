@@ -3234,6 +3234,13 @@ for marker in ("IDC_PRECISION_TRACK_TABLE", "LVM_INSERTITEMW", "LVM_SETITEMTEXTW
                "LVN_ITEMCHANGED", "precision_track_sort_value(", "precision_track_cells(",
                "navigate_precision_table_selection(", "LVS_EX_FULLROWSELECT"):
     assert marker in precision, "Missing native Precision track table wiring: "+marker
+# ListView notifications without a handled action retain native default
+# results; empty-list cleanup is a no-op with a verified row postcondition.
+for marker in ("if(previous_count>0)", "if(remaining!=0)",
+               "if(item.fmt!=original_format)", "if(rendered_count!=",
+               "header->code!=LVN_COLUMNCLICK && header->code!=LVN_ITEMCHANGED",
+               "SetWindowLongPtrW(dialog,DWLP_MSGRESULT,0)"):
+    assert marker in precision, "Missing native track projection boundary: "+marker
 # Explicit offline evidence is read only after the actual command, never
 # through a network provider or automatic Apple/Deezer completion.
 offline_import=precision.split("void edit_precision_optional_references(",1)[1].split("void reset_disc_controls(",1)[0]
