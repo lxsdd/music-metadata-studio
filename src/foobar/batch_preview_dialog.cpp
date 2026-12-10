@@ -1511,9 +1511,11 @@ std::wstring workflow_audit_summary(
         L". Detached SDK tag checks include "+std::to_wstring(sdk_exact_noops)+
         L" exact no-op sources. Raw names remain advisory, not final FileOps targets.";
     report+=L"\n"+cue_inspection_summary(state);
-    const auto precision_summary=studio_precision_cue_audit_summary(state.dialog);
+    std::wstring precision_structured;
+    const auto precision_summary=studio_precision_cue_audit_summary(state.dialog,&precision_structured);
     fence.require_current();
     report+=L"\n"+precision_summary;
+    if(!precision_structured.empty()) report+=L"\n"+precision_structured;
     if(state.cue_value_preview)
         report+=L"\nCUE: independent read-only postimage; not a batch write.";
     std::size_t listed=0;

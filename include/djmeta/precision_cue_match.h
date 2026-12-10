@@ -69,6 +69,10 @@ struct PrecisionCueMatchReport {
     std::vector<std::string> diagnostics;
 };
 
+// Structural validation of one explicitly selected Apple catalog payload.
+// This is not a match, independent corroboration or write permission.
+bool precision_cue_valid_apple_review_candidate(const PrecisionCueRelease& candidate);
+
 // No fuzzy substitutions: mixed/original/remix titles remain distinct.
 // Normalize only ASCII case and horizontal/vertical ASCII whitespace.
 // A single strong match is withheld if another plausible edition exists.

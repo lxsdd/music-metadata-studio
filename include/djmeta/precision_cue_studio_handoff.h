@@ -84,6 +84,8 @@ struct PrecisionCueStudioReviewRow {
     unsigned track_number = 0;
     std::size_t physical_selection_index = 0;
     std::string physical_basename;
+    // Opaque exact physical identity for native freshness, never report text.
+    std::string physical_source_identity;
     // Local physical duration evidence is distinct from catalog timings.
     // Signed delta = local measured duration minus planned disc duration.
     // Unknown local duration has no delta; neither value is audio proof.
@@ -103,6 +105,7 @@ struct PrecisionCueStudioReviewRow {
     // Difference at the actual CUE INDEX 01 track start, not its end.
     // Whole-second Deezer corroboration is never a frame-accurate clock.
     std::optional<std::int64_t> signed_corroborating_start_delta_ms;
+    std::int64_t catalog_track_duration_ms = 0;
     std::int64_t elapsed_ms = 0;
     std::int64_t cue_frame = 0;
     // Quantization error is a signed integer microsecond audit only, not
@@ -212,15 +215,24 @@ inline PrecisionCueStudioHandoff prepare_precision_cue_studio_review(
             return out;
         }
     }
-    const auto matched = match_precision_cue_releases(
-        request.reference, request.candidates);
-    if (matched.state != PrecisionCueMatchState::Selected ||
-        !matched.selected_candidate_index ||
-        *matched.selected_candidate_index >= request.candidates.size()) {
-        out.diagnostic = "STUDIO_RELEASE_EDITION_NOT_UNIQUE";
-        return out;
+    std::size_t edition_index = 0;
+    if (request.apple_only_review) {
+        if (!precision_cue_apple_only_request_valid(request)) {
+            out.diagnostic = "STUDIO_APPLE_ONLY_REVIEW_INPUT_INVALID";
+            return out;
+        }
+    } else {
+        const auto matched = match_precision_cue_releases(
+            request.reference, request.candidates);
+        if (matched.state != PrecisionCueMatchState::Selected ||
+            !matched.selected_candidate_index ||
+            *matched.selected_candidate_index >= request.candidates.size()) {
+            out.diagnostic = "STUDIO_RELEASE_EDITION_NOT_UNIQUE";
+            return out;
+        }
+        edition_index = *matched.selected_candidate_index;
     }
-    const auto& edition = request.candidates[*matched.selected_candidate_index];
+    const auto& edition = request.candidates[edition_index];
     // Deezer whole-second data may corroborate identity but may not become
     // the frame-accurate primary CUE clock.
     if (edition.provider != "apple" || edition.provider_release_id.empty()) {
@@ -404,6 +416,7 @@ inline PrecisionCueStudioHandoff prepare_precision_cue_studio_review(
                 row.physical_selection_index = source_index;
                 row.physical_basename =
                     request.physical_discs[source_index].mp3_basename;
+                row.physical_source_identity = sources[source_index].physical_source_identity;
                 row.measured_physical_disc_duration_ms =
                     sources[source_index].measured_duration_ms;
                 if (row.measured_physical_disc_duration_ms > 0)
@@ -434,6 +447,7 @@ inline PrecisionCueStudioHandoff prepare_precision_cue_studio_review(
                     row.signed_corroborating_start_delta_ms =
                         evidence.signed_start_cumulative_delta_ms;
                 }
+                row.catalog_track_duration_ms = item.duration_ms;
                 row.elapsed_ms = boundary.elapsed_ms;
                 row.cue_frame = boundary.cue_frame;
                 row.signed_quantization_offset_us =

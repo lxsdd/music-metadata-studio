@@ -187,6 +187,11 @@ PrecisionCueCandidateMatch assess(
 
 } // namespace
 
+bool precision_cue_valid_apple_review_candidate(const PrecisionCueRelease& candidate) {
+    return candidate.provider == "apple" && valid_release(candidate, false) &&
+        valid_field(candidate.provider_release_id);
+}
+
 PrecisionCueMatchReport match_precision_cue_releases(
     const PrecisionCueRelease& reference,
     const std::vector<PrecisionCueRelease>& candidates) {

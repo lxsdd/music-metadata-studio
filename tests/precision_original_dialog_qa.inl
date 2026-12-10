@@ -652,6 +652,16 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 return state->history_preview_sequence;
             };
             const auto first_history_sequence=preview_history_report();
+            require(state->structured_review.has_value() &&
+                    state->structured_review->state==djmeta::PrecisionCueStudioHandoffState::RowsRequireReview &&
+                    state->structured_review->rows.size()==1);
+            const auto& structured_row=state->structured_review->rows.front();
+            require(structured_row.provider=="apple" && structured_row.corroborating_provider.empty() &&
+                    structured_row.physical_selection_index==0 && structured_row.catalog_track_duration_ms==60000 &&
+                    structured_row.reference_state==djmeta::PrecisionCueStudioReferenceState::NotProvided);
+            require(state->disc_report_text.find(L"STRUCTURED TRACK REVIEW")!=std::wstring::npos &&
+                    state->disc_report_text.find(L"Apple catalog duration 60000 ms")!=std::wstring::npos &&
+                    state->disc_report_text.find(L"Captured reference: not supplied")!=std::wstring::npos);
             const auto audit_status=[&](std::wstring_view expected) {
                 const auto status=studio_precision_cue_audit_summary(studio);
                 require(status==expected);
@@ -679,6 +689,10 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                     IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
             select_tab(2); // Audit is read while the CUE child is hidden.
             audit_status(ready_audit);
+            require(audit_qa().find(L"Precision CUE structured review: 1 track rows, 1 physical sources; REVIEW required")!=std::wstring::npos);
+            ++state->files[0].duration_ms;
+            require(audit_qa().find(L"Precision CUE structured review: stale or unavailable")!=std::wstring::npos);
+            --state->files[0].duration_ms;
             {
                 // The actual CUE callback reenters the parent File locations
                 // command. Even a same-filter rebuild retires the old audit.
@@ -811,7 +825,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 native_copy_audit_text_to_clipboard(dialog,L"Synthetic edition clipboard marker");
                 change(); update_reviewed_actions(*state);
                 require(!state->reviewed_preview_ready && state->history_preview_sequence==0 &&
-                        !state->reviewed_release && state->reviewed_cues.empty() &&
+                        !state->reviewed_release && !state->structured_review && state->reviewed_cues.empty() &&
                         IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
                         !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)) &&
                         !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_CUE)));
@@ -897,6 +911,25 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             require(!state->reviewed_preview_ready && state->history_preview_sequence==0 &&
                     IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED);
             require(fs::remove(cue_target));
+            // The same native preview consumes a real observed sibling CUE,
+            // not a fabricated provider reference. Extra structure stays REVIEW.
+            {
+                const auto clean=preview_history_report();
+                auto reference=state->reviewed_cues.front();
+                const auto index=reference.find("    INDEX 01");
+                require(index!=std::string::npos);
+                reference.insert(index,"    PREGAP 00:01:00\n");
+                { std::ofstream out(cue_target,std::ios::binary); out<<reference; require(out.good()); }
+                const auto compared=preview_history_report();
+                require(compared>clean && state->structured_review &&
+                        state->structured_review->rows.size()==1 &&
+                        state->structured_review->rows[0].reference_state==djmeta::PrecisionCueStudioReferenceState::ReviewRequired &&
+                        state->structured_review->rows[0].reference_track_structure &&
+                        state->structured_review->rows[0].reference_track_structure->pregap_frames==75 &&
+                        state->disc_report_text.find(L"PREGAP: 75 frame(s)")!=std::wstring::npos);
+                require(!IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_CUE)));
+                require(fs::remove(cue_target));
+            }
             const auto third_history_sequence=preview_history_report();
             { std::ofstream out(physical.physical_absolute_path,std::ios::binary|std::ios::app);
               out<<"changed"; require(out.good()); }
@@ -1088,6 +1121,11 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 require(preview_notices==before+(recorded?1:0));
             };
             preview();
+            require(state->structured_review && state->structured_review->rows.size()==2 &&
+                    state->structured_review->rows[0].physical_selection_index==1 &&
+                    state->structured_review->rows[1].physical_selection_index==0 &&
+                    state->structured_review->rows[0].cue_frame==0 &&
+                    state->structured_review->rows[1].cue_frame==0);
             {
                 // Native EDIT notifications can reenter Preview or retire the
                 // reviewed album during publication of the outer report.
@@ -1108,7 +1146,7 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                             state->reviewed_mapping==saved_mapping && state->disc_report_positions.size()==2);
                     } else {
                         require(!state->release && !state->reviewed_preview_ready &&
-                            state->reviewed_cues.empty() && state->reviewed_exports.empty() &&
+                            state->reviewed_cues.empty() && state->reviewed_exports.empty() && !state->structured_review &&
                             state->disc_report_positions.empty() && state->history_preview_sequence==0 &&
                             preview_notices==before && !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
                     }

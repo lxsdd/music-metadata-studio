@@ -217,6 +217,12 @@ PrecisionCueDiscMapping review_precision_cue_disc_mapping(
     return result;
 }
 
+bool precision_cue_apple_only_request_valid(const PrecisionCuePreviewRequest& request) {
+    return request.apple_only_review && request.candidates.size() == 1 &&
+        same_precision_cue_release_review(request.reference, PrecisionCueRelease{}) &&
+        precision_cue_valid_apple_review_candidate(request.candidates.front());
+}
+
 PrecisionCuePreviewResult make_precision_cue_release_preview(
     const PrecisionCuePreviewRequest& request) {
     PrecisionCuePreviewResult result;
@@ -226,16 +232,26 @@ PrecisionCuePreviewResult make_precision_cue_release_preview(
         result.diagnostics.emplace_back("CUE_DATE_INVALID");
         return result;
     }
-    const auto match = match_precision_cue_releases(request.reference, request.candidates);
-    result.state = match.state;
-    result.diagnostics = match.diagnostics;
-    if (match.state != PrecisionCueMatchState::Selected ||
-        !match.selected_candidate_index ||
-        *match.selected_candidate_index >= request.candidates.size()) {
-        result.diagnostics.emplace_back("RELEASE_NOT_UNAMBIGUOUSLY_MATCHED");
-        return result;
+    std::size_t selected_index = 0;
+    if (request.apple_only_review) {
+        if (!precision_cue_apple_only_request_valid(request)) {
+            result.diagnostics.emplace_back("APPLE_ONLY_REVIEW_INPUT_INVALID");
+            return result;
+        }
+        result.diagnostics.emplace_back("APPLE_ONLY_EDITION_REVIEW_REQUIRED");
+    } else {
+        const auto match = match_precision_cue_releases(request.reference, request.candidates);
+        result.state = match.state;
+        result.diagnostics = match.diagnostics;
+        if (match.state != PrecisionCueMatchState::Selected ||
+            !match.selected_candidate_index ||
+            *match.selected_candidate_index >= request.candidates.size()) {
+            result.diagnostics.emplace_back("RELEASE_NOT_UNAMBIGUOUSLY_MATCHED");
+            return result;
+        }
+        selected_index = *match.selected_candidate_index;
     }
-    const auto& selected = request.candidates[*match.selected_candidate_index];
+    const auto& selected = request.candidates[selected_index];
     // A caller-supplied REM GENRE/DATE must not masquerade as Apple catalog
     // evidence. Empty request fields inherit only actually sourced metadata.
     const auto header_origin = [](const std::string& requested,
@@ -354,10 +370,10 @@ PrecisionCuePreviewResult make_precision_cue_release_preview(
         request.physical_source_identity_by_selection;
     result.provider = selected.provider;
     result.provider_release_id = selected.provider_release_id;
-    result.state = header_requires_review
+    result.state = header_requires_review || request.apple_only_review
         ? PrecisionCueMatchState::Review : mapping.state;
     result.preview_qualified = mapping.state == PrecisionCueMatchState::Selected &&
-        !header_requires_review;
+        !header_requires_review && !request.apple_only_review;
     return result;
 }
 

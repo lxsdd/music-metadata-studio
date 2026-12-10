@@ -17,7 +17,9 @@ void run_precision_original_dialog_qa(HWND studio, void (*invalidate)(HWND),
 inline constexpr UINT kPrecisionCueBackToStudio = WM_APP + 0x6B0;
 HWND studio_precision_cue_view(HWND studio);
 // Path-free current review status; never an export or write approval.
-std::wstring studio_precision_cue_audit_summary(HWND studio);
+// Optional path-free structured-row counts share the same live decision.
+// Never copies catalog text, source IDs, CUE bytes or grants permission.
+std::wstring studio_precision_cue_audit_summary(HWND studio,std::wstring* structured_summary=nullptr);
 HWND studio_precision_cue_history_view(HWND studio,std::size_t sequence) noexcept;
 void open_studio_precision_cue_generator(HWND studio, metadb_handle_list_cref handles,
                                        StudioCueReviewCheck review_check,

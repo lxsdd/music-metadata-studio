@@ -29,6 +29,9 @@ struct PrecisionCuePreviewRequest {
     std::vector<std::size_t> reviewed_physical_index_by_disc;
     std::string genre;
     std::string release_date;
+    // Explicit, single selected Apple catalog payload with NO reference.
+    // Never a selected/matched edition or preview-qualified result.
+    bool apple_only_review = false;
 };
 
 // Header REM metadata must retain its catalog-vs-manual provenance.
@@ -90,6 +93,9 @@ PrecisionCueDiscMapping validate_precision_cue_partial_disc_mapping(
     const std::vector<std::int64_t>& provider_disc_durations_ms,
     const std::vector<PrecisionCuePhysicalDisc>& physical_discs,
     const std::vector<std::size_t>& chosen_physical_index_by_disc);
+
+// Same structural gate is used by assembly and the Studio row handoff.
+bool precision_cue_apple_only_request_valid(const PrecisionCuePreviewRequest& request);
 
 // All disc plans are created in memory, or none is returned on rejection.
 // Unknown physical durations cause REVIEW; >1 s deviation causes REVIEW;
