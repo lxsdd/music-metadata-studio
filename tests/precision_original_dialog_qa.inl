@@ -666,7 +666,9 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                !(table_style&WS_TABSTOP) || !(table_extended&LVS_EX_FULLROWSELECT) ||
                table_rows!=1) {
                 throw std::runtime_error(std::string("Precision track table first projection: stage=")+
-                    state->track_table_stage+" hwnd="+std::to_string(track_table!=nullptr)+
+                    state->track_table_stage+" row="+std::to_string(state->track_table_diagnostic_row)+
+                    " column="+std::to_string(state->track_table_diagnostic_column)+
+                    " hwnd="+std::to_string(track_table!=nullptr)+
                     " initialized="+std::to_string(state->track_table_initialized)+
                     " enabled="+std::to_string(IsWindowEnabled(track_table)!=FALSE)+
                     " tabstop="+std::to_string((table_style&WS_TABSTOP)!=0)+
@@ -720,6 +722,15 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             };
             require(track_cell(0,0)==L"1" && track_cell(0,2)==L"00:00:00" &&
                 track_cell(0,7)==L"No reference");
+            require(state->structured_review && state->structured_review->rows.size()==1);
+            const auto first_cells=precision_track_cells(state->structured_review->rows.front());
+            for(int col=0;col<kPrecisionTrackColumns;++col)
+                require(track_cell(0,col)==first_cells[col]);
+            LVITEMW stored_identity{};
+            stored_identity.mask=LVIF_PARAM;
+            stored_identity.iItem=0;
+            require(SendMessageW(track_table,LVM_GETITEMW,0,
+                reinterpret_cast<LPARAM>(&stored_identity))!=0 && stored_identity.lParam==0);
             require(track_filter && track_picker &&
                 (GetWindowLongPtrW(track_filter,GWL_STYLE)&WS_TABSTOP)!=0 &&
                 (GetWindowLongPtrW(track_picker,GWL_STYLE)&WS_TABSTOP)!=0 &&

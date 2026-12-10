@@ -3229,11 +3229,20 @@ assert "IDC_PRECISION_TRACK_FILTER && HIWORD(wp)==CBN_SELCHANGE" in precision
 assert "IDC_PRECISION_TRACK_PICKER && HIWORD(wp)==CBN_SELCHANGE" in precision
 assert "reset_precision_track_navigation(state);" in precision
 # Table and alternate picker use the same immutable structured row order.
-for marker in ("IDC_PRECISION_TRACK_TABLE", "LVM_INSERTITEMW", "LVM_SETITEMTEXTW",
+for marker in ("IDC_PRECISION_TRACK_TABLE", "LVM_INSERTITEMW", "LVM_SETITEMW", "LVM_GETITEMTEXTW",
                "LVM_GETITEMW", "LVM_DELETEALLITEMS", "LVN_COLUMNCLICK",
                "LVN_ITEMCHANGED", "precision_track_sort_value(", "precision_track_cells(",
                "navigate_precision_table_selection(", "LVS_EX_FULLROWSELECT"):
     assert marker in precision, "Missing native Precision track table wiring: "+marker
+# Stored list-view cells must carry explicit row, subitem and LVIF_TEXT;
+# every inserted cell and stable identity must be read back before publication.
+track_projection=precision.split("void rebuild_precision_track_navigation(",1)[1].split(
+    "void navigate_precision_track_selection(",1)[0]
+for marker in ("cell.mask=LVIF_TEXT", "cell.iItem=static_cast<int>(i)",
+               "cell.iSubItem=col", "LVM_SETITEMW", "LVM_GETITEMTEXTW",
+               "Track table cell readback differs", "Track table row identity differs"):
+    assert marker in track_projection, "Missing stored track table contract: "+marker
+assert "LVM_SETITEMTEXTW" not in track_projection
 # ListView notifications without a handled action retain native default
 # results; empty-list cleanup is a no-op with a verified row postcondition.
 for marker in ("if(previous_count>0)", "if(remaining!=0)",

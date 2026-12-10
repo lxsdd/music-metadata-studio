@@ -200,6 +200,8 @@ struct Workspace {
     bool track_navigation_busy=false;
     bool track_table_initialized=false;
     const char* track_table_stage="not initialized"; // Path-free native diagnostic, static literal.
+    int track_table_diagnostic_row=-1;
+    int track_table_diagnostic_column=-1;
     int track_sort_column=-1; // -1 uses the existing view/filter order.
     bool track_sort_descending=false;
     std::vector<std::optional<djmeta::PrecisionCueReviewedExternalCreate>> reviewed_exports;
@@ -1008,6 +1010,8 @@ void rebuild_precision_track_navigation(Workspace& state) {
         reset_precision_track_navigation(state);
         return;
     }
+    state.track_table_diagnostic_row=-1;
+    state.track_table_diagnostic_column=-1;
     state.track_table_stage="disable and clear old rows";
     EnableWindow(table,FALSE);
     if(!current()) return;
@@ -1088,6 +1092,8 @@ void rebuild_precision_track_navigation(Workspace& state) {
     }
     for(std::size_t i=0;i<order.size();++i) {
         state.track_table_stage="insert native row";
+        state.track_table_diagnostic_row=static_cast<int>(i);
+        state.track_table_diagnostic_column=0;
         LVITEMW item{};
         item.mask=LVIF_TEXT|LVIF_PARAM;
         item.iItem=static_cast<int>(i);
@@ -1096,18 +1102,52 @@ void rebuild_precision_track_navigation(Workspace& state) {
         const auto inserted=SendMessageW(table,LVM_INSERTITEMW,0,reinterpret_cast<LPARAM>(&item));
         if(!current()) return;
         if(inserted!=static_cast<LRESULT>(i)) throw std::runtime_error("Cannot insert track table row");
-        state.track_table_stage="write native subitems";
-        for(int col=1;col<kPrecisionTrackColumns;++col) {
-            LVITEMW cell{};
-            cell.iSubItem=col;
-            cell.pszText=cells[i][col].data();
-            const auto written=SendMessageW(table,LVM_SETITEMTEXTW,i,reinterpret_cast<LPARAM>(&cell));
+        for(int col=0;col<kPrecisionTrackColumns;++col) {
+            state.track_table_diagnostic_column=col;
+            const auto& expected=cells[i][col];
+            // Use the same stored-item contract as Studio's native Rule
+            // Browser. The shorter SETITEMTEXT route failed in both hosts.
+            if(col!=0) {
+                state.track_table_stage="write native stored subitem";
+                LVITEMW cell{};
+                cell.mask=LVIF_TEXT;
+                cell.iItem=static_cast<int>(i);
+                cell.iSubItem=col;
+                cell.pszText=cells[i][col].data();
+                const auto written=SendMessageW(table,LVM_SETITEMW,0,reinterpret_cast<LPARAM>(&cell));
+                if(!current()) return;
+                if(!written) throw std::runtime_error("Cannot render track table cell");
+            }
+            state.track_table_stage="verify native stored cell";
+            if(expected.size()>static_cast<std::size_t>((std::numeric_limits<int>::max)())-2)
+                throw std::runtime_error("Track table cell exceeds native text range");
+            // Include room for an unexpected additional character; an
+            // equal prefix of a longer native value is not a valid match.
+            std::vector<wchar_t> actual(expected.size()+2,L'\0');
+            LVITEMW readback{};
+            readback.iSubItem=col;
+            readback.pszText=actual.data();
+            readback.cchTextMax=static_cast<int>(actual.size());
+            const auto copied=SendMessageW(table,LVM_GETITEMTEXTW,static_cast<WPARAM>(i),
+                reinterpret_cast<LPARAM>(&readback));
             if(!current()) return;
-            if(!written) throw std::runtime_error("Cannot render track table cell");
+            if(copied<0 || static_cast<std::size_t>(copied)!=expected.size() ||
+               std::wstring_view(actual.data(),expected.size())!=expected)
+                throw std::runtime_error("Track table cell readback differs");
         }
+        state.track_table_stage="verify native row identity";
+        LVITEMW identity{};
+        identity.mask=LVIF_PARAM;
+        identity.iItem=static_cast<int>(i);
+        const auto read=SendMessageW(table,LVM_GETITEMW,0,reinterpret_cast<LPARAM>(&identity));
+        if(!current()) return;
+        if(!read || identity.lParam!=static_cast<LPARAM>(order[i]))
+            throw std::runtime_error("Track table row identity differs");
     }
     SendMessageW(picker,CB_SETCURSEL,0,0);
     if(!current()) return;
+    state.track_table_diagnostic_row=-1;
+    state.track_table_diagnostic_column=-1;
     state.track_table_stage="read native header";
     const auto header=reinterpret_cast<HWND>(SendMessageW(table,LVM_GETHEADER,0,0));
     if(!current()) return;
