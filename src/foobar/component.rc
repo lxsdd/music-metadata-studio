@@ -159,7 +159,7 @@ BEGIN
     PUSHBUTTON      "Assign disc", IDC_PRECISION_ASSIGN_DISC, 413, 82, 137, 18, WS_TABSTOP
     PUSHBUTTON      "Preview reviewed mapping", IDC_PRECISION_PREVIEW_ASSIGNED, 10, 109, 175, 18, WS_TABSTOP
     PUSHBUTTON      "Clear selected disc", IDC_PRECISION_CLEAR_DISC, 413, 109, 137, 18, WS_TABSTOP | WS_DISABLED
-    LTEXT           "Assign each disc, then preview.", IDC_PRECISION_TRACK_STATUS, 198, 112, 205, 14
+    LTEXT           "Search for an album to begin.", IDC_PRECISION_TRACK_STATUS, 198, 112, 205, 14
     LTEXT           "Track view:", -1, 10, 136, 53, 12
     COMBOBOX        IDC_PRECISION_TRACK_FILTER, 65, 133, 143, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_DISABLED
     LTEXT           "Track:", -1, 216, 136, 32, 12
