@@ -137,6 +137,24 @@ int main() {
     rejects([&]{(void)parse_beatport_public_jsonld_clipboard(
                 with_public_credits(too_many));},
             "public artist array cannot silently truncate at 32 credits");
+    const auto with_catalog_credits=[&](const std::string& value) {
+        auto text=raw;
+        const std::string token=R"([{"name":"DJ Example"}])";
+        const auto at=text.find(token);
+        check(at!=std::string::npos,"catalog fixture artist token");
+        text.replace(at,token.size(),value);
+        return text;
+    };
+    for(const auto& malformed:{std::string(R"([{"name":"DJ Example"},{}])"),
+        std::string(R"([{"name":"DJ Example"},null])"),too_many}) {
+        rejects([&]{(void)parse_beatport_user_json_clipboard(with_catalog_credits(malformed));},
+            "manual catalog credit cannot silently drop malformed or excess artists");
+    }
+    const auto repeated_catalog=parse_beatport_user_json_clipboard(
+        with_catalog_credits(R"([{"name":"DJ Example"},{"name":"DJ Example"}])"));
+    check(repeated_catalog.artists==std::vector<std::string>{"DJ Example","DJ Example"} &&
+          beatport::to_candidate(repeated_catalog).identity.primary_artist.empty(),
+          "catalog repeated credit preserved, never a guessed scalar identity");
     // No silent content-type prefix match or legacy-charset misdecoding.
     for(const char* valid:{
         "text/html", "TEXT/HTML", " text/html \t",

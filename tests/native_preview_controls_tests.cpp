@@ -813,6 +813,27 @@ int main() {
           "History Ctrl+C only with exact modifiers on visible native tab");
     using djmeta_foobar::PreviewHistoryFilter;
     using djmeta_foobar::preview_history_visible_indices;
+    SessionPreviewHistory field_history;
+    for(const auto kind:{PreviewHistoryKind::Accept,PreviewHistoryKind::Reject,
+            PreviewHistoryKind::Reset,PreviewHistoryKind::Manual}) {
+        for(unsigned scope:{4u,5u})
+            check(field_history.append(kind,2,3,scope),"same-field review action retained");
+        check(!field_history.append(kind,2,3,6),"unknown review scope rejected");
+    }
+    check(!field_history.append(PreviewHistoryKind::UndoReview,1,1,4) &&
+          !field_history.append(PreviewHistoryKind::DiscogsEdition,1,1,5) &&
+          !field_history.append(PreviewHistoryKind::BeatportTrack,1,1,0) &&
+          !field_history.append(PreviewHistoryKind::PrecisionCuePreview,1,1,4),
+          "field scopes never authorize unrelated history action kinds");
+    const auto field_visible=preview_history_visible_indices(field_history,PreviewHistoryFilter::Review);
+    const auto field_summary=djmeta_foobar::preview_history_impact_summary(field_history,field_visible);
+    const auto field_tsv=djmeta_foobar::preview_history_export_tsv(
+        field_history,PreviewHistoryFilter::Review,std::nullopt,2);
+    check(field_summary && field_summary->actions==8 && field_summary->review==8 &&
+          field_summary->track_action_touches==16 && field_summary->item_action_touches==24 &&
+          field_tsv && field_tsv->find(L"Field: visible")!=std::wstring::npos &&
+          field_tsv->find(L"Field: all")!=std::wstring::npos,
+          "field scopes survive filtering, totals and path-free TSV");
     using djmeta_foobar::preview_history_single_source;
     check(preview_history_visible_indices(history,PreviewHistoryFilter::Routing).size()==
               SessionPreviewHistory::limit &&

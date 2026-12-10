@@ -2440,6 +2440,50 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 state->review_decisions[0][1].action==djmeta::ReviewAction::Accept &&
                 metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
             bulk_baseline();
+            // The original modal path must record successful field scopes,
+            // not merely pass the portable History container test.
+            state->review_pending_only=false;
+            state->review_group_expanded={true,true,true};
+            for(int field_scope:{4,5}) {
+                for(const auto action:{djmeta::ReviewAction::Accept,djmeta::ReviewAction::Reject,
+                        djmeta::ReviewAction::Pending,djmeta::ReviewAction::ManualValue}) {
+                    update_metadata_table(*state);
+                    ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                    bool found=false;
+                    for(std::size_t visible=0;visible<state->metadata_view_order.size();++visible) {
+                        if(state->metadata_view_group[visible]!=-1) continue;
+                        const auto row=state->metadata_view_order[visible];
+                        if(state->focused_metadata_rows[row].proposal_index!=0) continue;
+                        ListView_SetItemState(state->metadata_list,static_cast<int>(visible),
+                            LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+                        found=true; break;
+                    }
+                    require(found);
+                    select_review_scope(field_scope);
+                    if(action==djmeta::ReviewAction::ManualValue)
+                        SetDlgItemTextW(dialog,IDC_METADATA_MANUAL_INPUT,L"Field scope QA");
+                    const auto previous=state->preview_history.total_actions();
+                    const auto invoke=[&] {apply_review_action(dialog,*state,action);};
+                    modal_review(L"Confirm bulk metadata review",IDNO,[] {},invoke);
+                    require(state->preview_history.total_actions()==previous);
+                    modal_review(L"Confirm bulk metadata review",IDYES,[] {},invoke);
+                    const auto& event=state->preview_history.events().back();
+                    const auto expected_kind=action==djmeta::ReviewAction::Accept?PreviewHistoryKind::Accept:
+                        action==djmeta::ReviewAction::Reject?PreviewHistoryKind::Reject:
+                        action==djmeta::ReviewAction::Pending?PreviewHistoryKind::Reset:PreviewHistoryKind::Manual;
+                    require(state->preview_history.total_actions()==previous+1 &&
+                        event.kind==expected_kind && event.scope==static_cast<unsigned>(field_scope) &&
+                        event.sources==1 && event.items==1 &&
+                        state->review_decisions[0][0].action==action &&
+                        metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
+                    if(action!=djmeta::ReviewAction::ManualValue) {
+                        // True no-op returns before any confirmation.
+                        invoke();
+                        require(state->preview_history.total_actions()==previous+1);
+                    }
+                }
+                bulk_baseline();
+            }
             select_review_scope(3);
             // The real Next issue button must expose exactly one pending
             // proposal and never create a marked master batch scope.

@@ -190,6 +190,32 @@ void test_detached_correction_transfer_through_native_abi() {
             "transfer cannot change producer revision, decisions or ABI");
 }
 
+void test_new_rule_utf8_contract() {
+    const char* metadata=R"([{"name":"LABEL","values":["A"]}])";
+    const auto rules=[](const std::string& value) {
+        return std::string(R"({"schema_version":1,"ruleset_id":"unicode","revision":"r1","rules":[{"id":"review.alias","enabled":true,"priority":1,"fields":["LABEL"],"match":{"kind":"exact","value":"A"},"transform":{"kind":"replace_with","replacement":")")+
+            value+R"("},"safety":"REVIEW","source":{"kind":"manual","rationale":"alias"}}]})";
+    };
+    for(const std::string& value: {std::string("\xff",1),std::string("\x80",1),
+            std::string("\xc0\xaf",2),std::string("\xed\xa0\x80",3),
+            std::string("\xe2\x82",2),std::string("\xf4\x90\x80\x80",4)}) {
+        char* output=nullptr; char* error=nullptr;
+        const auto text=rules(value);
+        require(djmeta_analyze_json_v1(metadata,text.c_str(),&output,&error)==DJMETA_STATUS_ANALYSIS_ERROR &&
+                !output && error && std::string(error).find("UTF-8")!=std::string::npos,
+                "malformed newly authored rule must fail before ABI analysis");
+        djmeta_free_string_v1(error);
+    }
+    for(const auto& value:{std::string("Ti\xc3\xabsto"),std::string(R"(Ti\u00ebsto)")}) {
+        char* output=nullptr; char* error=nullptr;
+        const auto text=rules(value);
+        require(djmeta_analyze_json_v1(metadata,text.c_str(),&output,&error)==DJMETA_STATUS_OK &&
+            output && !error && std::string(output).find("Ti\xc3\xabsto")!=std::string::npos,
+            "valid raw and escaped Unicode rule remains usable through ABI");
+        djmeta_free_string_v1(output);
+    }
+}
+
 void test_errors_do_not_cross_abi() {
     char* output = nullptr;
     char* error = nullptr;
@@ -217,6 +243,7 @@ int main() {
     test_native_abi_no_implicit_blank_tag_deletion();
     test_malformed_utf8_value_has_no_partial_safe_proposals();
     test_detached_correction_transfer_through_native_abi();
+    test_new_rule_utf8_contract();
     test_errors_do_not_cross_abi();
     std::cout << "PASS: djmeta native analysis ABI\n";
     return 0;

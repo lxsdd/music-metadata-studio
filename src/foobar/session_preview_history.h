@@ -14,6 +14,24 @@ enum class PreviewHistoryKind {
     Accept, Reject, Reset, Manual, Route, UndoReview, UndoRoute,
     DiscogsEdition, MusicBrainzEdition, BeatportTrack, PrecisionCuePreview
 };
+// Match the actual native dispatch ordinals; never broaden other action
+// kinds merely to admit the two review field scopes.
+inline constexpr bool preview_history_scope_valid(PreviewHistoryKind kind,unsigned scope) noexcept {
+    switch(kind) {
+    case PreviewHistoryKind::Accept:
+    case PreviewHistoryKind::Reject:
+    case PreviewHistoryKind::Reset:
+    case PreviewHistoryKind::Manual: return scope<=5;
+    case PreviewHistoryKind::Route: return scope<=3;
+    case PreviewHistoryKind::BeatportTrack: return scope==1;
+    case PreviewHistoryKind::UndoReview:
+    case PreviewHistoryKind::UndoRoute:
+    case PreviewHistoryKind::DiscogsEdition:
+    case PreviewHistoryKind::MusicBrainzEdition:
+    case PreviewHistoryKind::PrecisionCuePreview: return scope==0;
+    }
+    return false;
+}
 enum class PreviewHistoryFilter { All, Review, Routing, Undo, Lookup, Discogs, MusicBrainz, Beatport, PrecisionCue };
 struct PreviewHistoryEvent {
     std::size_t sequence=0;
@@ -31,21 +49,7 @@ public:
                 std::size_t source_index=static_cast<std::size_t>(-1)) {
         // Reject malformed native History events before they reach UI/TSV.
         if(sources==0 || items==0 || sources>1000000 || items>1000000 ||
-           scope>3) return false;
-        switch(kind) {
-        case PreviewHistoryKind::Accept:
-        case PreviewHistoryKind::Reject:
-        case PreviewHistoryKind::Reset:
-        case PreviewHistoryKind::Manual:
-        case PreviewHistoryKind::Route:
-        case PreviewHistoryKind::UndoReview:
-        case PreviewHistoryKind::UndoRoute:
-        case PreviewHistoryKind::DiscogsEdition:
-        case PreviewHistoryKind::MusicBrainzEdition:
-        case PreviewHistoryKind::BeatportTrack:
-        case PreviewHistoryKind::PrecisionCuePreview: break;
-        default: return false;
-        }
+           !preview_history_scope_valid(kind,scope)) return false;
         if(events_.size()==limit) events_.erase(events_.begin());
         events_.push_back({++sequence_,kind,sources,items,scope,
             sources==1 ? source_index : static_cast<std::size_t>(-1)});
@@ -157,7 +161,7 @@ inline std::optional<PreviewHistoryImpactSummary> preview_history_impact_summary
         if(index>=history.events().size()) return std::nullopt;
         const auto& event=history.events()[index];
         if(event.sequence<=previous || event.sources==0 || event.items==0 ||
-           event.sources>1000000 || event.items>1000000 || event.scope>3)
+           event.sources>1000000 || event.items>1000000 || !preview_history_scope_valid(event.kind,event.scope))
             return std::nullopt;
         previous=event.sequence;
         if(selected_row && row!=*selected_row) continue;
@@ -253,6 +257,7 @@ inline const wchar_t* preview_history_receipt_action(PreviewHistoryKind kind) no
     return L"Unknown";
 }
 inline const wchar_t* preview_history_receipt_scope(const PreviewHistoryEvent& event) noexcept {
+    if(!preview_history_scope_valid(event.kind,event.scope)) return L"Unknown";
     if(event.kind==PreviewHistoryKind::PrecisionCuePreview) return L"Reviewed disc mapping";
     if(preview_history_is_lookup(event.kind))
         return event.kind==PreviewHistoryKind::BeatportTrack
@@ -273,6 +278,8 @@ inline const wchar_t* preview_history_receipt_scope(const PreviewHistoryEvent& e
     case 1: return L"Selected tracks";
     case 2: return L"All tracks";
     case 3: return L"Visible queue";
+    case 4: return L"Field: visible";
+    case 5: return L"Field: all";
     default: return L"Unknown";
     }
 }
@@ -312,7 +319,7 @@ inline std::optional<std::wstring> preview_history_export_tsv(
         const auto& event=history.events()[index];
         if(event.sequence<=previous_sequence || event.sources==0 ||
            event.sources>captured_batch_size || event.items==0 ||
-           event.items>1000000 || event.scope>3 ||
+           event.items>1000000 || !preview_history_scope_valid(event.kind,event.scope) ||
            std::wstring_view(preview_history_receipt_action(event.kind))==L"Unknown" ||
            (event.sources!=1 &&
             event.source_index!=static_cast<std::size_t>(-1)) ||
