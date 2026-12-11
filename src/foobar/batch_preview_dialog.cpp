@@ -11418,13 +11418,25 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         return FALSE;
     }
     if (message == kPrecisionCueBackToStudio) {
+        const HWND pane=studio_precision_cue_view(dialog);
+        if(wp!=0 || !pane || reinterpret_cast<HWND>(lp)!=pane ||
+           !state->precision_page_visible || TabCtrl_GetCurSel(state->tabs)!=4 ||
+           !IsWindowVisible(pane)) return TRUE;
         if(state->checking_snapshot) {
             SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
             return TRUE;
         }
+        const auto context=state->online_context_version.current();
+        dismiss_workspace_tooltips(*state);
+        if(state->retired || g_workspace_owner!=dispatch_lease || g_workspace!=dialog ||
+           studio_precision_cue_view(dialog)!=pane || !state->precision_page_visible ||
+           TabCtrl_GetCurSel(state->tabs)!=4 || !IsWindowVisible(pane) ||
+           !state->online_context_version.matches(context)) return TRUE;
         TabCtrl_SetCurSel(state->tabs,0);
         show_preview_page(dialog,*state,true,true);
-        SetFocus(state->metadata_track_list);
+        if(!state->retired && g_workspace_owner==dispatch_lease && g_workspace==dialog &&
+           TabCtrl_GetCurSel(state->tabs)==0)
+            SetFocus(state->metadata_track_list);
         return TRUE;
     }
     if (message == kDeferredCueTargetDoneMessage) {
@@ -11717,14 +11729,30 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         }
         if (header && header->idFrom == IDC_BATCH_TABS &&
             header->code == TCN_SELCHANGE) {
-            dismiss_workspace_tooltips(*state);
-            if(state->retired || g_workspace_owner!=dispatch_lease || g_workspace!=dialog)
-                return TRUE;
-            invalidate_online_request(*state);
+            if(header->hwndFrom!=state->tabs || !IsWindow(state->tabs)) return TRUE;
             const int selected_tab = TabCtrl_GetCurSel(state->tabs);
+            if(selected_tab<0 || selected_tab>4) {
+                // No valid selection: restore the currently projected page,
+                // without retiring evidence or cancelling provider work.
+                const int shown=state->precision_page_visible?4:
+                    (state->history_list && (GetWindowLongPtrW(state->history_list,GWL_STYLE)&WS_VISIBLE))?3:
+                    !state->show_metadata?2:state->show_candidate?0:1;
+                TabCtrl_SetCurSel(state->tabs,shown);
+                return TRUE;
+            }
+            const auto context=state->online_context_version.current();
+            dismiss_workspace_tooltips(*state);
+            if(state->retired || g_workspace_owner!=dispatch_lease || g_workspace!=dialog ||
+               TabCtrl_GetCurSel(state->tabs)!=selected_tab ||
+               !state->online_context_version.matches(context)) return TRUE;
+            invalidate_online_request(*state);
+            if(state->retired || g_workspace_owner!=dispatch_lease || g_workspace!=dialog ||
+               TabCtrl_GetCurSel(state->tabs)!=selected_tab) return TRUE;
             if(selected_tab==4) {
                 revalidate_workspace(*state,true);
                 if(state->retired) return TRUE;
+                if(g_workspace_owner!=dispatch_lease || g_workspace!=dialog ||
+                   TabCtrl_GetCurSel(state->tabs)!=selected_tab) return TRUE;
                 if(show_precision_page(*state)) return TRUE;
                 TabCtrl_SetCurSel(state->tabs,0);
                 show_preview_page(dialog,*state,true,true);

@@ -354,6 +354,15 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
         GetWindowRect(GetDlgItem(dialog,IDC_PRECISION_APPLE_LINK),&aligned_after);
         require(EqualRect(&aligned_before,&aligned_after)!=FALSE && GetFocus()==focus_before_alignment);
         require_precision_alignment();
+        // Only the visible owned CUE child can navigate back. Wrong or
+        // absent sender and a delayed hidden child close are inert.
+        SendMessageW(studio,kPrecisionCueBackToStudio,0,0);
+        SendMessageW(studio,kPrecisionCueBackToStudio,0,reinterpret_cast<LPARAM>(tabs));
+        require(IsWindowVisible(dialog) && TabCtrl_GetCurSel(tabs)==4);
+        select_tab(1);
+        SendMessageW(dialog,WM_CLOSE,0,0);
+        require(IsWindow(dialog) && !IsWindowVisible(dialog) && TabCtrl_GetCurSel(tabs)==1);
+        select_tab(4);
         // Back navigates in the original parent; it does not discard CUE input.
         SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDCANCEL,BN_CLICKED),
             reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDCANCEL)));

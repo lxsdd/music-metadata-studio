@@ -3712,12 +3712,14 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
                 cancel_pending_lookup(*state, true);
                 return TRUE;
             }
-            SendMessageW(GetParent(dialog), kPrecisionCueBackToStudio, 0, 0);
+            SendMessageW(GetParent(dialog), kPrecisionCueBackToStudio, 0,
+                reinterpret_cast<LPARAM>(dialog));
             return TRUE;
         }
     }
     if (message == WM_CLOSE) {
-        SendMessageW(GetParent(dialog), kPrecisionCueBackToStudio, 0, 0);
+        SendMessageW(GetParent(dialog), kPrecisionCueBackToStudio, 0,
+            reinterpret_cast<LPARAM>(dialog));
         return TRUE;
     }
     if (message == WM_DESTROY) {
