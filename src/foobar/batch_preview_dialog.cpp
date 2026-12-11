@@ -4948,6 +4948,13 @@ void capture_resize_layout(PreviewState& state) {
             id == IDC_BATCH_PLAN_REVIEW ||
             id == IDC_BATCH_TABS || id == IDC_BATCH_PROFILE_PICKER ||
             id == IDC_BATCH_DESTINATION || id == IDC_BATCH_PATTERN ||
+            // Keep each resizable editor with its own right-anchored actions.
+            // Full-row status and token fields have no trailing action.
+            id == IDC_BATCH_HINT || id == IDC_BATCH_GUIDE ||
+            id == IDC_METADATA_MB_QUERY || id == IDC_METADATA_DISCOGS_TOKEN ||
+            id == IDC_METADATA_NAME_QUERY || id == IDC_METADATA_TAG_QUERY ||
+            id == IDC_BATCH_LOCATION_FILTER || id == IDC_BATCH_HISTORY_FILTER ||
+            id == IDC_METADATA_TRACK_FILTER ||
             id == IDC_METADATA_MANUAL_INPUT ||
             (id == -1 && layout.original.right >
              current.initial_client_width - 24);
@@ -4962,8 +4969,13 @@ void capture_resize_layout(PreviewState& state) {
             id != IDC_METADATA_TRACK_LIST &&
             id != IDC_BATCH_TABS &&
             layout.original.top >= current.initial_list_bottom;
-        if (id == IDC_BATCH_GUIDE) layout.stretch_width=true;
-        layout.shift_right = id == IDC_METADATA_GENERATE_CUE ||
+        layout.shift_right = id == IDC_METADATA_MB_SEARCH ||
+                             id == IDC_METADATA_NAME_CLEAR ||
+                             id == IDC_METADATA_TAG_CLEAR ||
+                             id == IDC_METADATA_VISIBLE_WHITESPACE ||
+                             id == IDC_BATCH_HISTORY_SOURCE_LABEL ||
+                             id == IDC_BATCH_HISTORY_SOURCE ||
+                             id == IDC_METADATA_GENERATE_CUE ||
                              id == IDC_METADATA_INSPECT_CUE ||
                              id == IDC_METADATA_MB_LOAD_RELEASE ||
                              id == IDC_METADATA_IMPORT_CANDIDATE ||
@@ -7907,7 +7919,7 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_BATCH_APPLY_VISIBLE,L"Preview all currently visible filtered File queue rows; hidden rows excluded, no writes."},
         {IDC_BATCH_APPLY_ALL,L"Preview every captured source, including hidden File queue rows; no writes."},
         {IDC_BATCH_REFRESH,L"Reload the original selection after a confirmation. Discards pending decisions, search hits and routing previews. Does not import a different selection."},
-        {IDC_BATCH_HELP,L"Open the three-stage walkthrough and explain what each tab can and cannot do."},
+        {IDC_BATCH_HELP,L"Open the walkthrough of all five workspace views and explain what each can and cannot do."},
         {IDC_BATCH_AUDIT,L"Recheck the whole batch and show the scrollable read-only metadata, File plan and CUE review in Studio. Back to files restores the existing selection. No approval."},
         {IDC_BATCH_NEXT_ISSUE,L"Navigate to pending REVIEW/CONFIDENT/SAFE proposals and raw route blockers; never searches, approves or writes."},
         {IDC_BATCH_COPY_AUDIT,L"Recheck every captured physical source and copy all source-order audit rows, including 54k+ libraries. No paths, tags, tokens or write approval."},

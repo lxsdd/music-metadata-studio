@@ -56,6 +56,78 @@ void run_studio_original_dialog_qa(HWND dialog) {
             " at line "+std::to_string(where.line()));
     };
     require(state && !state->entries.empty() && !state->stale);
+    // Real native controls and the production resize implementation.
+    // The test uses an explicit client-size delta, independent of the
+    // disposable host's monitor bounds or saved maximized placement.
+    {
+        RECT client{};
+        require(GetClientRect(dialog,&client)!=FALSE);
+        const auto bounds=[&](int id) {
+            RECT rect{};
+            require(GetWindowRect(GetDlgItem(dialog,id),&rect)!=FALSE);
+            MapWindowPoints(HWND_DESKTOP,dialog,reinterpret_cast<POINT*>(&rect),2);
+            return rect;
+        };
+        struct Row { int field,action; };
+        const std::array<Row,7> rows{{
+            {IDC_METADATA_MB_QUERY,IDC_METADATA_MB_SEARCH},
+            {IDC_METADATA_NAME_QUERY,IDC_METADATA_NAME_CLEAR},
+            {IDC_METADATA_TAG_QUERY,IDC_METADATA_TAG_CLEAR},
+            {IDC_METADATA_TRACK_FILTER,IDC_METADATA_VISIBLE_WHITESPACE},
+            {IDC_BATCH_LOCATION_FILTER,IDC_BATCH_LOCATION_NOTE},
+            {IDC_BATCH_HISTORY_FILTER,IDC_BATCH_HISTORY_SOURCE_LABEL},
+            {IDC_METADATA_MANUAL_INPUT,IDC_METADATA_USE_VALUE}
+        }};
+        const std::array<int,3> search_actions{{IDC_METADATA_INSPECT_CUE,
+            IDC_METADATA_GENERATE_CUE,IDC_METADATA_IMPORT_CANDIDATE}};
+        std::array<RECT,7> fields{},actions{};
+        std::array<RECT,3> search{};
+        for(std::size_t i=0;i<rows.size();++i) {
+            fields[i]=bounds(rows[i].field);
+            actions[i]=bounds(rows[i].action);
+            require(fields[i].right<=actions[i].left);
+        }
+        for(std::size_t i=0;i<search.size();++i) search[i]=bounds(search_actions[i]);
+        const auto hint=bounds(IDC_BATCH_HINT),guide=bounds(IDC_BATCH_GUIDE);
+        const auto token=bounds(IDC_METADATA_DISCOGS_TOKEN);
+        const auto hint_text=read_control(dialog,IDC_BATCH_HINT);
+        const auto query_text=read_control(dialog,IDC_METADATA_MB_QUERY);
+        const auto revision=state->workflow_revision;
+        const auto context=state->online_context_version.current();
+        const int dx=MulDiv(160,state->active_dpi,96);
+        const int dy=MulDiv(40,state->active_dpi,96);
+        for(int repeat=0;repeat<2;++repeat) {
+            resize_batch_dialog(*state,client.right+dx,client.bottom+dy);
+            for(std::size_t i=0;i<rows.size();++i) {
+                const auto f=bounds(rows[i].field),b=bounds(rows[i].action);
+                require(f.left==fields[i].left && f.right==fields[i].right+dx &&
+                    b.left==actions[i].left+dx && b.right==actions[i].right+dx &&
+                    b.left-f.right==actions[i].left-fields[i].right);
+            }
+            for(std::size_t i=0;i<search.size();++i) {
+                const auto b=bounds(search_actions[i]);
+                require(b.left==search[i].left+dx && b.right==search[i].right+dx);
+            }
+            const auto grown_hint=bounds(IDC_BATCH_HINT),grown_guide=bounds(IDC_BATCH_GUIDE);
+            const auto grown_token=bounds(IDC_METADATA_DISCOGS_TOKEN);
+            require(grown_hint.left==hint.left && grown_hint.right==hint.right+dx &&
+                grown_hint.top==hint.top+dy && grown_hint.bottom==hint.bottom+dy &&
+                grown_guide.left==guide.left && grown_guide.right==guide.right+dx &&
+                grown_guide.top==guide.top && grown_token.left==token.left &&
+                grown_token.right==token.right+dx);
+            resize_batch_dialog(*state,client.right,client.bottom);
+            for(std::size_t i=0;i<rows.size();++i) {
+                const auto f=bounds(rows[i].field),b=bounds(rows[i].action);
+                require(f.left==fields[i].left && f.right==fields[i].right &&
+                    b.left==actions[i].left && b.right==actions[i].right);
+            }
+            const auto restored=bounds(IDC_BATCH_HINT);
+            require(EqualRect(&restored,&hint)!=FALSE);
+        }
+        require(read_control(dialog,IDC_BATCH_HINT)==hint_text &&
+            read_control(dialog,IDC_METADATA_MB_QUERY)==query_text &&
+            state->workflow_revision==revision && state->online_context_version.matches(context));
+    }
     // Original foobar translation unit: the same edition review, staging
     // and grouped presentation used by the live Discogs completion path.
     // Detached synthetic metadata, not an authenticated provider response.
