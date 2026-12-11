@@ -19,38 +19,56 @@ LRESULT CALLBACK qa_bulk_review_dialog_hook(int code,WPARAM wp,LPARAM lp) {
     return CallNextHookEx(nullptr,code,wp,lp);
 }
 
-// The long Help MessageBox can be visible without receiving foreground
-// activation in the disposable host. Drive that real modal from its own
-// UI thread's message loop instead of relying on HCBT_ACTIVATE. Match only
-// the exact visible owned dialog; never dismiss unrelated host windows.
+// Help QA binds to the real dialog after WM_INITDIALOG rather than
+// foreground activation or an unowned thread timer. The dialog's own
+// timer delivers the test action in its modal loop. Diagnostic phases
+// are restricted to the disposable QA workspace title.
 thread_local HWND qa_help_modal_owner=nullptr;
-struct QaHelpModalSearch {
-    HWND found=nullptr;
-    unsigned matches=0;
-};
-BOOL CALLBACK qa_find_visible_help_modal(HWND window,LPARAM data) {
-    if(!IsWindowVisible(window) || GetWindow(window,GW_OWNER)!=qa_help_modal_owner)
-        return TRUE;
-    wchar_t title[128]{},class_name[32]{};
-    GetWindowTextW(window,title,128);
-    GetClassNameW(window,class_name,32);
-    if(std::wstring_view(title)!=qa_review_modal_title ||
-       std::wstring_view(class_name)!=L"#32770") return TRUE;
-    auto& search=*reinterpret_cast<QaHelpModalSearch*>(data);
-    search.found=window;
-    ++search.matches;
-    return TRUE;
+thread_local HWND qa_help_modal_window=nullptr;
+constexpr UINT_PTR kQaHelpTimer=0x4D4D53;
+void qa_help_phase(const wchar_t* phase) {
+    if(qa_help_modal_owner && IsWindow(qa_help_modal_owner))
+        SetWindowTextW(qa_help_modal_owner,phase);
 }
-void CALLBACK qa_visible_help_modal_tick(HWND,UINT,UINT_PTR,DWORD) {
-    if(!qa_help_modal_owner || !qa_bulk_review_dialog_action) return;
-    QaHelpModalSearch search;
-    if(!EnumThreadWindows(GetCurrentThreadId(),qa_find_visible_help_modal,
-        reinterpret_cast<LPARAM>(&search)) || search.matches!=1) return;
-    const HWND button=GetDlgItem(search.found,IDOK);
-    if(!button || !IsWindowVisible(button) || !IsWindowEnabled(button)) return;
+void CALLBACK qa_visible_help_modal_tick(HWND window,UINT,UINT_PTR timer,DWORD) {
+    if(window!=qa_help_modal_window || timer!=kQaHelpTimer ||
+       !qa_help_modal_owner || !qa_bulk_review_dialog_action) return;
+    if(!IsWindowVisible(window)) return;
+    const HWND button=GetDlgItem(window,IDOK);
+    if(!button || !IsWindowEnabled(button)) {
+        qa_help_phase(L"Studio QA Help: awaiting OK control");
+        return;
+    }
+    KillTimer(window,timer);
+    qa_help_phase(L"Studio QA Help: running modal assertions");
     auto action=std::move(qa_bulk_review_dialog_action);
     qa_bulk_review_dialog_action={};
-    action(search.found);
+    action(window);
+}
+LRESULT CALLBACK qa_help_modal_init_hook(int code,WPARAM wp,LPARAM lp) {
+    if(code>=0 && qa_help_modal_owner && qa_bulk_review_dialog_action &&
+       !qa_help_modal_window && lp) {
+        const auto& notice=*reinterpret_cast<const CWPRETSTRUCT*>(lp);
+        if(notice.message==WM_INITDIALOG) {
+            const HWND window=notice.hwnd;
+            wchar_t title[128]{},class_name[32]{};
+            GetWindowTextW(window,title,128);
+            GetClassNameW(window,class_name,32);
+            if(std::wstring_view(title)==qa_review_modal_title &&
+               std::wstring_view(class_name)==L"#32770") {
+                if(GetWindow(window,GW_OWNER)!=qa_help_modal_owner &&
+                   GetAncestor(window,GA_ROOTOWNER)!=qa_help_modal_owner) {
+                    qa_help_phase(L"Studio QA Help: unexpected modal owner");
+                } else {
+                    qa_help_modal_window=window;
+                    qa_help_phase(L"Studio QA Help: dialog initialized");
+                    if(!SetTimer(window,kQaHelpTimer,15,qa_visible_help_modal_tick))
+                        qa_help_phase(L"Studio QA Help: modal timer failed");
+                }
+            }
+        }
+    }
+    return CallNextHookEx(nullptr,code,wp,lp);
 }
 
 // Real synchronous control callbacks on the original dialog.
@@ -224,18 +242,28 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 }
                 mutation();
             } catch(...) {callback_error=std::current_exception(); reply=answer==IDOK?IDOK:IDNO;}
-            PostMessageW(modal,WM_COMMAND,MAKEWPARAM(reply,BN_CLICKED),
-                reinterpret_cast<LPARAM>(GetDlgItem(modal,reply)));
+            if(answer==IDOK) {
+                qa_help_phase(L"Studio QA Help: closing through native command");
+                SendMessageW(modal,WM_COMMAND,MAKEWPARAM(reply,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(GetDlgItem(modal,reply)));
+                qa_help_phase(L"Studio QA Help: close command returned");
+            } else {
+                PostMessageW(modal,WM_COMMAND,MAKEWPARAM(reply,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(GetDlgItem(modal,reply)));
+            }
         };
         HHOOK hook=nullptr;
-        UINT_PTR help_timer=0;
+        wchar_t original_title[512]{};
         if(answer==IDOK) {
+            GetWindowTextW(dialog,original_title,512);
             qa_help_modal_owner=dialog;
-            help_timer=SetTimer(nullptr,0,15,qa_visible_help_modal_tick);
+            qa_help_phase(L"Studio QA Help: observer armed");
+            hook=SetWindowsHookExW(WH_CALLWNDPROCRET,qa_help_modal_init_hook,nullptr,GetCurrentThreadId());
         } else {
             hook=SetWindowsHookExW(WH_CBT,qa_bulk_review_dialog_hook,nullptr,GetCurrentThreadId());
         }
-        if(!hook && !help_timer) {
+        if(!hook) {
+            if(qa_help_modal_owner && IsWindow(dialog)) SetWindowTextW(dialog,original_title);
             qa_help_modal_owner=nullptr;
             qa_bulk_review_dialog_action={};
             qa_review_modal_title=L"Confirm bulk metadata review";
@@ -244,8 +272,11 @@ void run_studio_original_dialog_qa(HWND dialog) {
         std::exception_ptr application_error;
         try {invoke();}
         catch(...) {application_error=std::current_exception();}
-        if(hook) UnhookWindowsHookEx(hook);
-        if(help_timer) KillTimer(nullptr,help_timer);
+        UnhookWindowsHookEx(hook);
+        if(qa_help_modal_window && IsWindow(qa_help_modal_window))
+            KillTimer(qa_help_modal_window,kQaHelpTimer);
+        qa_help_modal_window=nullptr;
+        if(qa_help_modal_owner && IsWindow(dialog)) SetWindowTextW(dialog,original_title);
         qa_help_modal_owner=nullptr;
         qa_bulk_review_dialog_action={};
         qa_review_modal_title=L"Confirm bulk metadata review";
