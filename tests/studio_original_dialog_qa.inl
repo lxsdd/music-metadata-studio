@@ -1908,7 +1908,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeRuleBrowserCommand,0),0);
             };
             const auto browser_apply=[&] {
-                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_SEARCH,BN_CLICKED),0);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_SEARCH,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_RULE_BROWSER_SEARCH)));
             };
             const auto browser_expected_count=djmeta::parse_ruleset_json(correction_rules_before).rules.size();
             require(browser_expected_count>0);
@@ -1968,7 +1969,19 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SetWindowTextW(browser_query,L"no-rule-with-this-unmatched-id-12345");
             require(!state->rule_browser->applied && ListView_GetItemCount(browser_list)==0 &&
                 !IsWindowEnabled(browser_list));
-            browser_apply();
+            // Unbound or wrong-control commands cannot apply a dirty filter.
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_SEARCH,BN_CLICKED),0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_SEARCH,BN_CLICKED),
+                reinterpret_cast<LPARAM>(browser_query));
+            require(!state->rule_browser->applied && !IsWindowEnabled(browser_list));
+            SetFocus(browser_query);
+            require((SendMessageW(browser_query,WM_GETDLGCODE,VK_RETURN,0)&DLGC_WANTMESSAGE)!=0);
+            require((SendMessageW(browser_query,WM_GETDLGCODE,VK_ESCAPE,0)&DLGC_WANTMESSAGE)!=0);
+            SendMessageW(browser_query,WM_IME_STARTCOMPOSITION,0,0);
+            SendMessageW(dialog,kNativeQueryKeyMessage,VK_RETURN,reinterpret_cast<LPARAM>(browser_query));
+            require(!state->rule_browser->applied);
+            SendMessageW(browser_query,WM_IME_ENDCOMPOSITION,0,0);
+            SendMessageW(browser_query,WM_KEYDOWN,VK_RETURN,0);
             require(state->rule_browser->applied && state->rule_browser->ids.empty() &&
                 read_control(dialog,IDC_RULE_BROWSER_DETAIL).find(L"Shown rules: 0")!=std::wstring::npos);
             SetWindowTextW(browser_query,from_utf8(browser_rule_id).c_str());
@@ -1976,7 +1989,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(state->rule_browser->applied && !state->rule_browser->ids.empty() &&
                 state->rule_browser->ids.front()==browser_rule_id);
             SendDlgItemMessageW(dialog,IDC_RULE_BROWSER_FILTER,CB_SETCURSEL,2,0);
-            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_FILTER,CBN_SELCHANGE),0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_FILTER,CBN_SELCHANGE),
+                reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDC_RULE_BROWSER_FILTER)));
             require(!state->rule_browser->applied && ListView_GetItemCount(browser_list)==0);
             browser_apply();
             require(state->rule_browser->applied &&
@@ -1984,7 +1998,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     NativeRuleInventoryFilter::Disabled,from_utf8(browser_rule_id)));
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_ACCEPT,BN_CLICKED),0);
             require(state->review_decisions==rule_inventory_decisions);
-            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_AUDIT,BN_CLICKED),0);
+            SetFocus(browser_query);
+            SendMessageW(browser_query,WM_KEYDOWN,VK_ESCAPE,0);
+            require(GetFocus()==browse_button);
             require(!state->rule_browser && !state->rule_report_visible &&
                 rule_view_style(browse_button) && IsWindowEnabled(browse_button) &&
                 !rule_view_style(browser_list) && GetWindowTextLengthW(browser_detail)==0 &&
@@ -2093,7 +2109,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
             const auto editor_decisions_before=state->review_decisions;
             const auto editor_history_before=state->preview_history.events().size();
             const auto editor_send=[&](int editor_id) {
-                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(editor_id,BN_CLICKED),0);
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(editor_id,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(GetDlgItem(dialog,editor_id)));
             };
             const auto editor_input=GetDlgItem(dialog,IDC_RULE_DRAFT_REPLACEMENT);
             const auto editor_copy_button=GetDlgItem(dialog,IDC_RULE_DRAFT_COPY);
@@ -2126,8 +2143,17 @@ void run_studio_original_dialog_qa(HWND dialog) {
             editor_send(IDC_RULE_DRAFT_COPY);
             require(read_manual_clipboard_text(dialog)=="Keep editor clipboard" &&
                 !IsWindowEnabled(editor_copy_button));
-            editor_send(IDC_RULE_DRAFT_PREVIEW);
+            // Only the real preview control or focused plain Enter can
+            // validate a dirty detached draft; Enter never copies JSON.
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_DRAFT_PREVIEW,BN_CLICKED),0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_DRAFT_PREVIEW,BN_CLICKED),
+                reinterpret_cast<LPARAM>(editor_input));
+            require(!IsWindowEnabled(editor_copy_button));
+            SetFocus(editor_input);
+            require((SendMessageW(editor_input,WM_GETDLGCODE,VK_RETURN,0)&DLGC_WANTMESSAGE)!=0);
+            SendMessageW(editor_input,WM_KEYDOWN,VK_RETURN,0);
             require(IsWindowEnabled(editor_copy_button) &&
+                read_manual_clipboard_text(dialog)=="Keep editor clipboard" &&
                 read_control(dialog,IDC_BATCH_PLAN_REVIEW).find(L"With draft: Edited Ω value")!=std::wstring::npos);
             editor_send(IDC_RULE_DRAFT_COPY);
             const auto editor_export=djmeta::parse_correction_rule_draft_transfer(read_manual_clipboard_text(dialog));
@@ -2145,7 +2171,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 read_control(dialog,IDC_BATCH_PLAN_REVIEW)==correction_report);
             editor_send(IDC_METADATA_ACCEPT);
             require(state->review_decisions==editor_decisions_before);
-            editor_send(IDC_BATCH_AUDIT);
+            SetFocus(editor_input);
+            SendMessageW(editor_input,WM_KEYDOWN,VK_ESCAPE,0);
             require(!state->rule_editor && !state->rule_report_visible &&
                 !rule_view_style(editor_input) && GetWindowTextLengthW(editor_input)==0 &&
                 ListView_GetSelectedCount(state->metadata_list)==1 &&
