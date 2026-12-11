@@ -17,6 +17,8 @@ void run_precision_original_dialog_qa(HWND studio, void (*invalidate)(HWND),
 #endif
 inline constexpr UINT kPrecisionCueBackToStudio = WM_APP + 0x6B0;
 HWND studio_precision_cue_view(HWND studio);
+// Presentation only: dismiss native CUE popups for this exact Studio owner.
+void dismiss_studio_precision_cue_tooltips(HWND studio) noexcept;
 // Path-free current review status; never an export or write approval.
 // Optional path-free structured-row counts share the same live decision.
 // Never copies catalog text, source IDs, CUE bytes or grants permission.

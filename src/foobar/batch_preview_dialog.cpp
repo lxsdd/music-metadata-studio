@@ -7967,7 +7967,11 @@ void install_workspace_tooltips(PreviewState& state) {
 void dismiss_workspace_tooltips(PreviewState& state) {
     native_workspace_pop_tooltips(state.help_tooltips,
         {state.metadata_track_list,state.metadata_list,
-         state.musicbrainz_details,state.list});
+         state.musicbrainz_details,state.list,state.history_list});
+    // The embedded CUE page owns its own native tooltip HWNDs. Forward the
+    // outer activation/close/cancel policy to the exact surviving child.
+    if(!state.retired && g_workspace==state.dialog)
+        dismiss_studio_precision_cue_tooltips(state.dialog);
 }
 
 // Tool info is HWND-identified exactly as when initially registered.
@@ -11151,8 +11155,11 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             consume_beatport_public_network(dialog,*state);
         return TRUE;
     }
-    if (native_workspace_dismisses_tooltip(message,wp))
+    if (native_workspace_dismisses_tooltip(message,wp)) {
         dismiss_workspace_tooltips(*state);
+        if(state->retired || g_workspace_owner!=dispatch_lease || g_workspace!=dialog)
+            return TRUE;
+    }
     if(message==WM_WINDOWPOSCHANGED) {
         RECT normal_screen{};
         if(native_capture_normal_screen_bounds(dialog,normal_screen)) {
@@ -11348,6 +11355,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         if (header && header->idFrom == IDC_BATCH_TABS &&
             header->code == TCN_SELCHANGE) {
             dismiss_workspace_tooltips(*state);
+            if(state->retired || g_workspace_owner!=dispatch_lease || g_workspace!=dialog)
+                return TRUE;
             invalidate_online_request(*state);
             const int selected_tab = TabCtrl_GetCurSel(state->tabs);
             if(selected_tab==4) {

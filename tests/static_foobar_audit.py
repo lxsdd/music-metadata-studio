@@ -1735,6 +1735,27 @@ if not (
         tooltip_wiring.index("ShowWindow(dialog,SW_HIDE)")
 ):
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: tooltip must pop before hidden close")
+# The embedded child has no independent top-level activation lifecycle.
+# Parent forwarding and child dispatch share the original native policy.
+studio_tooltip_dismiss=batch_rules_guard.split("void dismiss_workspace_tooltips(",1)[1].split(
+    "void update_workspace_search_tooltip(",1)[0]
+for marker in ("state.history_list", "dismiss_studio_precision_cue_tooltips(state.dialog)",
+               "!state.retired", "g_workspace==state.dialog"):
+    assert marker in studio_tooltip_dismiss, "Missing shared Studio tooltip dismissal: "+marker
+precision_help=precision.split("void install_precision_tooltips(",1)[1].split(
+    "std::wstring from_utf8(",1)[0]
+for marker in ("WS_POPUP | TTS_NOPREFIX", "TTDT_INITIAL,600", "TTDT_RESHOW,200",
+               "TTDT_AUTOPOP,5200", "native_workspace_pop_tooltips(state.tooltips",
+               "IDC_PRECISION_TRACK_TABLE"):
+    assert marker in precision_help, "Missing shared Precision tooltip behavior: "+marker
+assert "TTS_ALWAYSTIP" not in precision_help and "WS_EX_TOPMOST" not in precision_help
+precision_popup_owner=precision.split("void dismiss_studio_precision_cue_tooltips(",1)[1].split(
+    "std::wstring studio_precision_cue_audit_summary(",1)[0]
+for marker in ("studio_precision_cue_view(studio)", "g_precision_owner",
+               "precision_workspace_is_current(pane,lease.get())", "dismiss_precision_tooltips(*lease)"):
+    assert marker in precision_popup_owner, "Missing exact owner tooltip dispatch: "+marker
+assert "if(native_workspace_dismisses_tooltip(message,wp) ||" in precision
+assert "dismiss_precision_tooltips(*state);" in precision
 
 # Search-button hover help must follow the chosen online source rather
 # than leaving Beatport-only instructions visible on MusicBrainz/Discogs.
@@ -3315,6 +3336,21 @@ for begin,end in (("void apply_disc_mapping_history(", "void undo_disc_mapping("
     assert "invalidate_cue_copy(state)" not in edit
     assert edit.index("state.reviewed_mapping")<edit.index("present_committed_disc_mapping(state,report")
 assert "auto& assignment=state.reviewed_mapping" not in precision
+# Read-only status rows grow with their paired right-aligned actions.
+precision_layout=precision.split("void capture_precision_window_layout(",1)[1].split(
+    "void resize_precision_window_controls(",1)[0]
+for marker in ("{IDC_PRECISION_TRACK_STATUS, kGrowWidth}",
+               "{IDC_PRECISION_EDITION_CONFIRMED, kGrowWidth | kShiftY}",
+               "{IDC_PRECISION_OPTIONAL_STATUS, kGrowWidth | kShiftY}",
+               "{IDC_PRECISION_CLEAR_DISC, kShiftX}",
+               "{IDC_PRECISION_COPY_CUE, kShiftX | kShiftY}",
+               "{IDC_PRECISION_SAVE_ALL_CUES, kShiftX | kShiftY}"):
+    assert marker in precision_layout, "Missing adaptive CUE status anchor: "+marker
+for marker in ("{IDC_PRECISION_SOURCE_HINT, L", "{IDC_PRECISION_TRACK_STATUS, L",
+               "{IDC_PRECISION_PREVIEW_TEXT, L", "{IDC_PRECISION_OPTIONAL_STATUS, L",
+               "MulDiv(360,native_window_dpi(state.dialog),96)",
+               "MulDiv(360,native_window_dpi(dialog),96)"):
+    assert marker in precision, "Missing DPI-aware CUE status help: "+marker
 mapping_progress=precision.split("std::wstring precision_mapping_progress_text(",1)[1].split(
     "// Track controls are a view",1)[0]
 for marker in ("state.reviewed_mapping", "seen[index]", "assigned==total",

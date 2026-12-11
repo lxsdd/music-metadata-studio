@@ -167,7 +167,7 @@ struct Workspace {
         unsigned flags = 0;
         RECT original{};
     };
-    std::array<ControlAnchor, 22> anchors{};
+    std::array<ControlAnchor, 24> anchors{};
     int initial_client_width = 0;
     int initial_client_height = 0;
     int min_window_width = 0;
@@ -285,7 +285,7 @@ void capture_precision_window_layout(Workspace& state) noexcept {
     state.initial_client_height = client.bottom - client.top;
     state.min_window_width = outer.right - outer.left;
     state.min_window_height = outer.bottom - outer.top;
-    const std::array<std::pair<int, unsigned>, 22> controls{{
+    const std::array<std::pair<int, unsigned>, 24> controls{{
         {IDC_PRECISION_APPLE_LINK, kGrowWidth},
         {IDC_PRECISION_SEARCH, kShiftX},
         {IDC_PRECISION_ALBUM_RESULTS, kGrowWidth},
@@ -296,14 +296,17 @@ void capture_precision_window_layout(Workspace& state) noexcept {
         {IDC_PRECISION_ASSIGN_DISC, kShiftX},
         {IDC_PRECISION_CLEAR_DISC, kShiftX},
         {IDC_PRECISION_MAPPING_ACTIONS, kShiftX},
+        // Status occupies the free space before the right-anchored actions.
+        {IDC_PRECISION_TRACK_STATUS, kGrowWidth},
+        {IDC_PRECISION_FILTER_LABEL, 0},
         {IDC_PRECISION_TRACK_PICKER, kGrowWidth},
         {IDC_PRECISION_TRACK_TABLE, kGrowWidth | kGrowHalfHeight},
         {IDC_PRECISION_PREVIEW_TEXT, kGrowWidth | kShiftHalfY | kGrowRemainingHeight},
-        {IDC_PRECISION_EDITION_CONFIRMED, kShiftY},
+        {IDC_PRECISION_EDITION_CONFIRMED, kGrowWidth | kShiftY},
         {IDC_PRECISION_OPTIONAL_IMPORT, kShiftY},
         {IDC_PRECISION_OPTIONAL_CLEAR, kShiftY},
         {IDC_PRECISION_OPTIONAL_FORMAT, kShiftY},
-        {IDC_PRECISION_OPTIONAL_STATUS, kShiftY},
+        {IDC_PRECISION_OPTIONAL_STATUS, kGrowWidth | kShiftY},
         {IDC_PRECISION_COPY_CUE, kShiftX | kShiftY},
         {IDC_PRECISION_SAVE_CUE, kShiftX | kShiftY},
         {IDC_PRECISION_SAVE_ALL_CUES, kShiftX | kShiftY},
@@ -360,17 +363,27 @@ void resize_precision_window_controls(Workspace& state) noexcept {
 void install_precision_tooltips(Workspace& state) noexcept {
     INITCOMMONCONTROLSEX init{sizeof(init), ICC_WIN95_CLASSES};
     if (!InitCommonControlsEx(&init)) return;
-    const HWND tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
-        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0,
+    // Use Studio's active-window help behavior. The embedded page must
+    // not keep an always-on-top tooltip over another foobar window.
+    const HWND tip = CreateWindowExW(0, TOOLTIPS_CLASSW, nullptr,
+        WS_POPUP | TTS_NOPREFIX, 0, 0, 0, 0,
         state.dialog, nullptr, core_api::get_my_instance(), nullptr);
     if (!tip) return;
-    SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 360);
-    static constexpr std::array<std::pair<int, const wchar_t*>, 22> hints{{
+    SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0,
+        MulDiv(360,native_window_dpi(state.dialog),96));
+    SendMessageW(tip,TTM_SETDELAYTIME,TTDT_INITIAL,600);
+    SendMessageW(tip,TTM_SETDELAYTIME,TTDT_RESHOW,200);
+    SendMessageW(tip,TTM_SETDELAYTIME,TTDT_AUTOPOP,5200);
+    static constexpr std::array<std::pair<int, const wchar_t*>, 26> hints{{
         {IDC_PRECISION_APPLE_LINK, L"Enter an exact Apple/Deezer album URL or artist and album search terms. Enter searches text or looks up a URL; Escape cancels a lookup or returns to Find. IME and modifier chords do not start requests."},
         {IDC_PRECISION_ALBUM_RESULTS, L"Select one exact album edition. Enter on the closed list looks up that candidate; Enter/Escape in the open list only accepts/cancels its selection. No CUE is approved or written."},
         {IDC_PRECISION_SEARCH, L"Search the official Apple album catalog; select the exact edition."},
         {IDC_PRECISION_LOOKUP, L"Read the selected release tracklist. No CUE or audio is written."},
         {IDC_PRECISION_CANCEL_LOOKUP, L"Discard pending results. In-flight HTTPS may finish in the background."},
+        {IDC_PRECISION_SOURCE_HINT, L"Current readiness or blocker. Review the exact album, assignments and source evidence again if stale. This is not permission to write."},
+        {IDC_PRECISION_TRACK_STATUS, L"Shows disc assignment progress only. A complete mapping still needs a reviewed preview and exact edition confirmation."},
+        {IDC_PRECISION_PREVIEW_TEXT, L"Read-only timing and mapping evidence. Review the full report before confirming the exact edition. Displayed timings are not sample-exact audio proof."},
+        {IDC_PRECISION_OPTIONAL_STATUS, L"Number of reviewed offline reference releases. References are advisory; missing references are not guessed."},
         {IDC_PRECISION_DISC_PICKER, L"Choose a disc to reveal its physical MP3 and exact section in the current read-only report. Navigation never changes assignments, confirms an edition or writes a CUE. Right-click or Shift+F10 offers Undo/Redo or Swap with the selected MP3's assigned disc; review and confirmation must be repeated."},
         {IDC_PRECISION_MP3_PICKER, L"Before a reviewed CUE is active, selecting an MP3 shows captured millisecond durations and compatible completion choices in the read-only report. Selection does not assign a file or confirm an edition. A current reviewed CUE is retained until Assign or Clear. Right-click or Shift+F10 offers mapping-only Undo/Redo or Swap with the disc using the selected MP3. Swap discards preview and confirmation."},
         {IDC_PRECISION_ASSIGN_DISC, L"Explicitly assign the selected MP3 to the selected disc. The complete mapping must remain possible. This discards the previous CUE preview and edition confirmation; duration compatibility alone does not prove disc identity."},
@@ -405,6 +418,14 @@ void install_precision_tooltips(Workspace& state) noexcept {
         }
     }
     state.tooltips = tip;
+}
+
+// The child owns its help popup and the native track table may own an
+// additional infotip. Reuse Studio's one dismissal policy, never a timer.
+void dismiss_precision_tooltips(Workspace& state) noexcept {
+    if(!precision_workspace_is_current(state.dialog,&state)) return;
+    native_workspace_pop_tooltips(state.tooltips,
+        {GetDlgItem(state.dialog,IDC_PRECISION_TRACK_TABLE)});
 }
 
 std::wstring from_utf8(std::string_view value) {
@@ -3301,6 +3322,13 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
     const auto dispatch_lease=g_precision_owner;
     auto* state = reinterpret_cast<Workspace*>(GetWindowLongPtrW(dialog, GWLP_USERDATA));
     if (!state || dispatch_lease.get()!=state || state->retired) return FALSE;
+    // The parent also forwards loss of activation. A child HWND does not
+    // necessarily receive the top-level modeless window's activation events.
+    if(native_workspace_dismisses_tooltip(message,wp) ||
+       message==WM_DPICHANGED_AFTERPARENT) {
+        dismiss_precision_tooltips(*state);
+        if(!precision_workspace_is_current(dialog,state)) return TRUE;
+    }
     if (message == WM_DPICHANGED_AFTERPARENT) {
         // The dialog manager scales DS_CONTROL fonts/controls with Studio.
         // Re-align scaled native text fields, then rebase anchors at the
@@ -3308,11 +3336,13 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         align_precision_form(*state);
         if(!precision_workspace_is_current(dialog,state)) return TRUE;
         capture_precision_window_layout(*state);
+        if(state->tooltips && IsWindow(state->tooltips))
+            SendMessageW(state->tooltips,TTM_SETMAXTIPWIDTH,0,
+                MulDiv(360,native_window_dpi(dialog),96));
         return TRUE;
     }
     if (message == WM_SHOWWINDOW) {
         if (wp) update_reviewed_actions(*state);
-        else if (state->tooltips) SendMessageW(state->tooltips,TTM_POP,0,0);
     }
     if (message == WM_SIZE && wp != SIZE_MINIMIZED) {
         resize_precision_window_controls(*state);
@@ -3909,6 +3939,14 @@ void open_studio_precision_cue_generator(HWND studio, metadb_handle_list_cref ha
 HWND studio_precision_cue_view(HWND studio) {
     return studio && g_precision_workspace && IsWindow(g_precision_workspace) &&
         GetParent(g_precision_workspace) == studio ? g_precision_workspace : nullptr;
+}
+
+void dismiss_studio_precision_cue_tooltips(HWND studio) noexcept {
+    const HWND pane=studio_precision_cue_view(studio);
+    if(!pane) return;
+    const auto lease=g_precision_owner;
+    if(!lease || !precision_workspace_is_current(pane,lease.get())) return;
+    dismiss_precision_tooltips(*lease);
 }
 
 // Explicit Studio Audit/Copy audit shares the current native CUE decision.
