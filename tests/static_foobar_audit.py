@@ -271,7 +271,7 @@ assert "restore_protected_master_marks(*state,first,last," in batch_rules_guard
 assert "native_restore_online_master_marks(" in batch_rules_guard
 rule_inventory_check=batch_rules_guard.split("std::wstring checked_rule_inventory(",1)[1].split("void copy_rule_inventory(",1)[0]
 assert rule_inventory_check.count("verify_rules_snapshot(captured)")==2
-assert rule_inventory_check.index("fence.require_current()") < rule_inventory_check.index("capture_rule_inventory(state,filter)")
+assert rule_inventory_check.index("fence.require_current()") < rule_inventory_check.index("capture_rule_inventory(state,filter,query,selected_id)")
 assert "rules_snapshot_matches(captured,state.captured_rules.json" in rule_inventory_check
 rule_inventory_dispatch=batch_rules_guard.split("void copy_rule_inventory(",1)[1].split("void show_rule_inventory(",1)[0]
 assert rule_inventory_dispatch.index("checked_rule_inventory(state)") < rule_inventory_dispatch.index("fence.require_current()") < rule_inventory_dispatch.index("native_copy_audit_text_to_clipboard(dialog,report)")
@@ -300,6 +300,23 @@ assert editor_update.index("if(result!=capture())") < editor_update.index("nativ
 assert "state.rule_editor.reset()" in batch_rules_guard
 assert "command==kNativeCorrectionRuleEditCommand || command==kNativeClipboardRuleEditCommand" in batch_rules_guard
 assert "invalidate_rule_editor_report(*state)" in batch_rules_guard
+browser_populate=batch_rules_guard.split("void populate_rule_browser(",1)[1].split("void select_rule_browser_detail(",1)[0]
+assert browser_populate.index("checked_rule_inventory(state,browser_filter,query)") < browser_populate.index("ListView_InsertItem(")
+assert "native_rule_inventory_order(rules)" in browser_populate
+assert "native_rule_browser_matches(*rule,browser_filter,query,wide)" in browser_populate
+assert "cell.mask=LVIF_TEXT; cell.iItem=ordinal; cell.iSubItem=column" in browser_populate
+assert browser_populate.index("LVM_SETITEMW") < browser_populate.index("LVM_GETITEMTEXTW") < browser_populate.index("state.rule_browser->ids.push_back(rule->id)")
+assert "SetWindowLongPtrW(dialog,DWLP_MSGRESULT,0)" in batch_rules_guard
+browser_select=batch_rules_guard.split("void select_rule_browser_detail(",1)[1].split("void show_rule_browser(",1)[0]
+assert browser_select.index("if(!current_row())") < browser_select.index("checked_rule_inventory(state,browser_filter,query,selected_id)")
+assert "item.lParam==static_cast<LPARAM>(row+1)" in browser_select
+assert "state.rule_browser.reset()" in batch_rules_guard
+assert "invalidate_rule_browser(*state)" in batch_rules_guard
+assert "command==kNativeRuleBrowserCommand" in batch_rules_guard
+assert "native_copy_audit_text_to_clipboard(" not in browser_populate+browser_select
+browser_open=batch_rules_guard.split("void show_rule_browser(",1)[1].split("HMENU create_rule_inventory_filter_menu(",1)[0]
+assert browser_open.index("RuleBrowserBusy busy(state.rule_browser_busy)") < browser_open.index("SetFocus(GetDlgItem(dialog,IDC_RULE_BROWSER_QUERY))") < browser_open.index("ListView_SetItemState(list,-1,0,LVIS_SELECTED|LVIS_FOCUSED)") < browser_open.index("set_rule_browser_detail(state,report)")
+assert "ListView_GetSelectedCount(list)!=0" in browser_open
 precision_entry_dispatch=batch_rules_guard.split("if (id == IDC_METADATA_GENERATE_CUE && HIWORD(wp) == BN_CLICKED)",1)[1].split("if (id == IDC_BATCH_REFRESH",1)[0]
 assert precision_entry_dispatch.count("probe_host_file_readonly(entry.input.source_path)")==1
 assert "deny_entry(L\"BLOCKED: \"+from_utf8(error.what()));\n                return TRUE;" in precision_entry_dispatch
@@ -1369,12 +1386,19 @@ resize_anchors=batch_table_dialog.split("void capture_resize_layout(",1)[1].spli
 grow_anchors,shift_anchors=resize_anchors.split("layout.shift_right =",1)
 for id in ("IDC_BATCH_HINT", "IDC_BATCH_GUIDE", "IDC_METADATA_MB_QUERY",
            "IDC_METADATA_DISCOGS_TOKEN", "IDC_METADATA_NAME_QUERY", "IDC_METADATA_TAG_QUERY",
-           "IDC_BATCH_LOCATION_FILTER", "IDC_BATCH_HISTORY_FILTER", "IDC_METADATA_TRACK_FILTER"):
+           "IDC_BATCH_LOCATION_FILTER", "IDC_BATCH_HISTORY_FILTER", "IDC_METADATA_TRACK_FILTER",
+           "IDC_RULE_BROWSER_QUERY", "IDC_RULE_DRAFT_REPLACEMENT"):
     assert "id == "+id in grow_anchors, "Missing adaptive editor width: "+id
 for id in ("IDC_METADATA_MB_SEARCH", "IDC_METADATA_NAME_CLEAR", "IDC_METADATA_TAG_CLEAR",
            "IDC_METADATA_VISIBLE_WHITESPACE", "IDC_BATCH_HISTORY_SOURCE_LABEL",
-           "IDC_BATCH_HISTORY_SOURCE", "IDC_BATCH_LOCATION_NOTE"):
+           "IDC_BATCH_HISTORY_SOURCE", "IDC_BATCH_LOCATION_NOTE", "IDC_RULE_BROWSER_SEARCH",
+           "IDC_RULE_DRAFT_PREVIEW", "IDC_RULE_DRAFT_RESET", "IDC_RULE_DRAFT_COPY"):
     assert "id == "+id in shift_anchors, "Missing paired resize anchor: "+id
+# Discoverable Review-only rule browser shares the existing read-only action.
+for marker in ("IDC_RULE_BROWSER_OPEN", "EnableWindow(browse_rules,rule_inventory_context_current(state)",
+               "reinterpret_cast<HWND>(lp)!=button", "id==kNativeRuleBrowserCommand || id==IDC_RULE_BROWSER_OPEN",
+               "Browse rules opens the captured rule inventory"):
+    assert marker in batch_table_dialog, "Missing native rule browser entry point: "+marker
 # The visible guides must distinguish review, original inventory and CUE preview.
 for guide in ("1. Find: search one track; mark 1-8 physical MP3s for Preview CUE.",
               "2. Original tags: inspect or copy; choose Music, Extended or All to review proposals.",

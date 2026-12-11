@@ -24,6 +24,7 @@ inline constexpr unsigned kNativeRuleConfidentViewCommand=41557u;
 inline constexpr unsigned kNativeRuleReviewViewCommand=41558u;
 inline constexpr unsigned kNativeCorrectionRuleEditCommand=41559u;
 inline constexpr unsigned kNativeClipboardRuleEditCommand=41560u;
+inline constexpr unsigned kNativeRuleBrowserCommand=41561u;
 
 enum class NativeRuleInventoryFilter { All, Enabled, Disabled, Safe, Confident, Review };
 inline std::optional<NativeRuleInventoryFilter> native_rule_inventory_view_filter(unsigned command) {
@@ -60,24 +61,54 @@ inline bool native_rule_inventory_matches(const djmeta::Rule& rule,NativeRuleInv
     }
 }
 
+inline std::vector<const djmeta::Rule*> native_rule_inventory_order(const djmeta::Ruleset& rules) {
+    std::vector<const djmeta::Rule*> ordered;
+    ordered.reserve(rules.rules.size());
+    for(const auto& rule:rules.rules) ordered.push_back(&rule);
+    std::stable_sort(ordered.begin(),ordered.end(),[](const auto* lhs,const auto* rhs) {
+        if(lhs->priority!=rhs->priority) return lhs->priority<rhs->priority;
+        return lhs->id<rhs->id;
+    });
+    return ordered;
+}
+
+inline bool native_rule_browser_query_valid(std::wstring_view query) {
+    return query.size()<=128 && std::none_of(query.begin(),query.end(),
+        [](wchar_t ch) { return ch<32 || ch==127; });
+}
+inline bool native_rule_browser_contains(std::wstring_view value,std::wstring_view query) {
+    const auto fold=[](wchar_t ch) {
+        return ch>=L'A' && ch<=L'Z' ? static_cast<wchar_t>(ch-L'A'+L'a') : ch;
+    };
+    return query.empty() || std::search(value.begin(),value.end(),query.begin(),query.end(),
+        [&](wchar_t lhs,wchar_t rhs) { return fold(lhs)==fold(rhs); })!=value.end();
+}
+template<typename ToWide>
+bool native_rule_browser_matches(const djmeta::Rule& rule,NativeRuleInventoryFilter filter,
+    std::wstring_view query,ToWide&& wide) {
+    if(!native_rule_inventory_matches(rule,filter)) return false;
+    if(query.empty()) return true;
+    const auto matches=[&](const std::string& value) {
+        return native_rule_browser_contains(wide(value),query);
+    };
+    return matches(rule.id) || matches(rule.rationale) || matches(rule.source_kind) ||
+        matches(rule.source_reference) || matches(rule.match_value) || matches(rule.replacement) ||
+        std::any_of(rule.fields.begin(),rule.fields.end(),matches);
+}
+
 // Present the captured canonical ruleset, including disabled rules, in the
 // engine's priority/ID order. No source track, rules file path or decision
 // is part of this receipt. Convert text through the caller's UTF-8 adapter.
 template <typename ToWide>
 std::optional<std::wstring> native_render_rule_inventory(
     const djmeta::Ruleset& rules,ToWide&& wide,
-    NativeRuleInventoryFilter filter=NativeRuleInventoryFilter::All) {
+    NativeRuleInventoryFilter filter=NativeRuleInventoryFilter::All,
+    std::wstring_view query={},std::string_view selected_id={}) {
     const auto* filter_label=native_rule_inventory_filter_label(filter);
-    if(!filter_label) return std::nullopt;
+    if(!filter_label || !native_rule_browser_query_valid(query)) return std::nullopt;
     if(rules.id.empty() || rules.revision.empty() || rules.rules.size()>512 ||
        (rules.schema_version!=1 && rules.schema_version!=2)) return std::nullopt;
-    std::vector<const djmeta::Rule*> ordered;
-    ordered.reserve(rules.rules.size());
-    for(const auto& rule:rules.rules) ordered.push_back(&rule);
-    std::stable_sort(ordered.begin(),ordered.end(),[](const auto* a,const auto* b) {
-        if(a->priority!=b->priority) return a->priority<b->priority;
-        return a->id<b->id;
-    });
+    const auto ordered=native_rule_inventory_order(rules);
     const auto enabled=std::count_if(ordered.begin(),ordered.end(),
         [](const auto* r) { return r->enabled; });
     std::wstring out=L"Music Metadata Studio - captured normalization rule inventory\r\n";
@@ -92,11 +123,21 @@ std::optional<std::wstring> native_render_rule_inventory(
         line(L"Configured rules: ",std::to_wstring(ordered.size()));
         line(L"Enabled: ",std::to_wstring(enabled));
         line(L"Disabled: ",std::to_wstring(ordered.size()-static_cast<std::size_t>(enabled)));
-        const auto shown=std::count_if(ordered.begin(),ordered.end(),
-            [filter](const auto* rule) { return native_rule_inventory_matches(*rule,filter); });
-        if(filter!=NativeRuleInventoryFilter::All) {
+        const auto matches=[&](const auto* rule) {
+            return native_rule_browser_matches(*rule,filter,query,wide);
+        };
+        const auto shown=std::count_if(ordered.begin(),ordered.end(),matches);
+        if(!selected_id.empty() && std::count_if(ordered.begin(),ordered.end(),
+            [&](const auto* rule) { return matches(rule) && rule->id==selected_id; })!=1)
+            return std::nullopt;
+        if(filter!=NativeRuleInventoryFilter::All || !query.empty() || !selected_id.empty()) {
             line(L"Display filter: ",filter_label);
-            line(L"Shown rules: ",std::to_wstring(shown));
+            if(!query.empty()) line(L"Search (ASCII case-insensitive): ",query);
+            if(!selected_id.empty()) {
+                line(L"Selected rule: ",wide(std::string(selected_id)));
+                line(L"Matching rules: ",std::to_wstring(shown));
+                line(L"Shown rules: ",L"1");
+            } else line(L"Shown rules: ",std::to_wstring(shown));
             if(!shown) out+=L"\r\nNo configured rules match this display filter.\r\n";
         }
         std::size_t ordinal=0,execution=0;
@@ -127,7 +168,7 @@ std::optional<std::wstring> native_render_rule_inventory(
             ++ordinal;
             if(rule->enabled) ++execution;
             // Keep canonical positions, including rules hidden by the view.
-            if(!native_rule_inventory_matches(*rule,filter)) continue;
+            if(!matches(rule) || (!selected_id.empty() && rule->id!=selected_id)) continue;
             out+=L"\r\nRule #"+std::to_wstring(ordinal)+L"\r\n";
             line(L"ID: ",wide(rule->id));
             line(L"Priority: ",std::to_wstring(rule->priority));
@@ -146,7 +187,7 @@ std::optional<std::wstring> native_render_rule_inventory(
             line(L"Reason: ",wide(rule->rationale));
             line(L"Source kind: ",wide(rule->source_kind));
         }
-        if(filter!=NativeRuleInventoryFilter::All)
+        if(filter!=NativeRuleInventoryFilter::All || !query.empty() || !selected_id.empty())
             out+=L"\r\nFiltered rules are omitted from this display only. Counts and rule numbers refer to the full captured ruleset.\r\n";
         out+=L"\r\nConfigured scope is not a guarantee of application: structural and no-op guards still apply. "
              L"Disabled rules do not execute. This is a read-only inventory, not an importable ruleset or approval.\r\n";

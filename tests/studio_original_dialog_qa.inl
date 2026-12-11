@@ -69,19 +69,22 @@ void run_studio_original_dialog_qa(HWND dialog) {
             return rect;
         };
         struct Row { int field,action; };
-        const std::array<Row,7> rows{{
+        const std::array<Row,9> rows{{
             {IDC_METADATA_MB_QUERY,IDC_METADATA_MB_SEARCH},
             {IDC_METADATA_NAME_QUERY,IDC_METADATA_NAME_CLEAR},
             {IDC_METADATA_TAG_QUERY,IDC_METADATA_TAG_CLEAR},
             {IDC_METADATA_TRACK_FILTER,IDC_METADATA_VISIBLE_WHITESPACE},
             {IDC_BATCH_LOCATION_FILTER,IDC_BATCH_LOCATION_NOTE},
             {IDC_BATCH_HISTORY_FILTER,IDC_BATCH_HISTORY_SOURCE_LABEL},
-            {IDC_METADATA_MANUAL_INPUT,IDC_METADATA_USE_VALUE}
+            {IDC_METADATA_MANUAL_INPUT,IDC_METADATA_USE_VALUE},
+            {IDC_RULE_BROWSER_QUERY,IDC_RULE_BROWSER_SEARCH},
+            {IDC_RULE_DRAFT_REPLACEMENT,IDC_RULE_DRAFT_PREVIEW}
         }};
-        const std::array<int,3> search_actions{{IDC_METADATA_INSPECT_CUE,
-            IDC_METADATA_GENERATE_CUE,IDC_METADATA_IMPORT_CANDIDATE}};
-        std::array<RECT,7> fields{},actions{};
-        std::array<RECT,3> search{};
+        const std::array<int,5> search_actions{{IDC_METADATA_INSPECT_CUE,
+            IDC_METADATA_GENERATE_CUE,IDC_METADATA_IMPORT_CANDIDATE,
+            IDC_RULE_DRAFT_RESET,IDC_RULE_DRAFT_COPY}};
+        std::array<RECT,9> fields{},actions{};
+        std::array<RECT,5> search{};
         for(std::size_t i=0;i<rows.size();++i) {
             fields[i]=bounds(rows[i].field);
             actions[i]=bounds(rows[i].action);
@@ -1749,7 +1752,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 state->preview_history.events().size()==draft_view_history &&
                 state->captured_rules.json==correction_rules_before);
             const HMENU correction_menu=create_normalization_review_copy_menu(false,false,false,false,true);
-            require(correction_menu && GetMenuItemCount(correction_menu)==13 &&
+            require(correction_menu && GetMenuItemCount(correction_menu)==14 &&
                     GetMenuItemID(correction_menu,3)==kNativeCorrectionRuleDraftCommand &&
                     (GetMenuState(correction_menu,3,MF_BYPOSITION)&MF_GRAYED)==0);
             require(GetMenuItemID(correction_menu,4)==kNativeCorrectionRuleJsonCommand &&
@@ -1804,7 +1807,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(!state->rule_report_visible && !state->plan_review_visible &&
                 read_manual_clipboard_text(dialog)=="Not a correction draft");
             const HMENU clipboard_impact_menu=create_normalization_review_copy_menu(false,false,true,false,false,true);
-            require(clipboard_impact_menu && GetMenuItemCount(clipboard_impact_menu)==13 &&
+            require(clipboard_impact_menu && GetMenuItemCount(clipboard_impact_menu)==14 &&
                     GetMenuItemID(clipboard_impact_menu,5)==kNativeClipboardRuleImpactCommand &&
                     (GetMenuState(clipboard_impact_menu,5,MF_BYPOSITION)&MF_GRAYED)==0 &&
                     (GetMenuState(clipboard_impact_menu,3,MF_BYPOSITION)&MF_GRAYED)!=0);
@@ -1834,7 +1837,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 state->preview_history.events().size()==rule_inventory_history);
             const HMENU rule_inventory_menu=create_normalization_review_copy_menu(
                 false,false,false,false,false,false,true);
-            require(rule_inventory_menu && GetMenuItemCount(rule_inventory_menu)==13 &&
+            require(rule_inventory_menu && GetMenuItemCount(rule_inventory_menu)==14 &&
                 GetMenuItemID(rule_inventory_menu,6)==kNativeRuleInventoryCommand &&
                 (GetMenuState(rule_inventory_menu,6,MF_BYPOSITION)&MF_GRAYED)==0 &&
                 GetMenuItemID(rule_inventory_menu,7)==kNativeRuleInventoryViewCommand &&
@@ -1844,6 +1847,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 GetMenuItemID(filters_menu,0)==kNativeRuleEnabledViewCommand &&
                 GetMenuItemID(filters_menu,1)==kNativeRuleDisabledViewCommand &&
                 GetMenuItemID(filters_menu,4)==kNativeRuleReviewViewCommand);
+            require(GetMenuItemID(rule_inventory_menu,13)==kNativeRuleBrowserCommand &&
+                (GetMenuState(rule_inventory_menu,13,MF_BYPOSITION)&MF_GRAYED)==0);
             DestroyMenu(rule_inventory_menu);
             // The original HWND shows the exact same evidence without
             // clipboard mutation or another window. Hidden commands cannot
@@ -1894,6 +1899,112 @@ void run_studio_original_dialog_qa(HWND dialog) {
             hide_plan_review(*state);
             require(!state->rule_report_visible && !state->plan_review_visible &&
                 !rule_view_style(state->plan_review) && rule_view_style(state->metadata_list));
+            // Original native table browser: explicit filter, stable rule
+            // identity, detail, empty results and no hidden Review dispatch.
+            const HWND browser_list=GetDlgItem(dialog,IDC_RULE_BROWSER_LIST);
+            const HWND browser_query=GetDlgItem(dialog,IDC_RULE_BROWSER_QUERY);
+            const HWND browser_detail=GetDlgItem(dialog,IDC_RULE_BROWSER_DETAIL);
+            const auto browser_open=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(kNativeRuleBrowserCommand,0),0);
+            };
+            const auto browser_apply=[&] {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_SEARCH,BN_CLICKED),0);
+            };
+            const auto browser_expected_count=djmeta::parse_ruleset_json(correction_rules_before).rules.size();
+            require(browser_expected_count>0);
+            const HWND browse_button=GetDlgItem(dialog,IDC_RULE_BROWSER_OPEN);
+            require(browse_button && rule_view_style(browse_button) &&
+                    IsWindowEnabled(browse_button));
+            // An unbound notification or hidden page cannot open the browser.
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_OPEN,BN_CLICKED),0);
+            require(!state->rule_browser);
+            const auto browser_tab=TabCtrl_GetCurSel(state->tabs);
+            TabCtrl_SetCurSel(state->tabs,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_OPEN,BN_CLICKED),
+                reinterpret_cast<LPARAM>(browse_button));
+            require(!state->rule_browser);
+            TabCtrl_SetCurSel(state->tabs,browser_tab);
+            // Actual resource-backed Review button, sharing the existing dispatch.
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_OPEN,BN_CLICKED),
+                reinterpret_cast<LPARAM>(browse_button));
+            if(!state->rule_browser) throw std::runtime_error(
+                "Rule browser failed to open: "+to_utf8(read_control(dialog,IDC_BATCH_HINT)));
+            require(state->rule_browser->applied);
+            require(!rule_view_style(browse_button));
+            require(rule_view_style(browser_list) && rule_view_style(browser_detail));
+            require(!rule_view_style(state->plan_review));
+            require(GetFocus()==browser_query);
+            require(ListView_GetSelectedCount(browser_list)==0);
+            require(static_cast<std::size_t>(ListView_GetItemCount(browser_list))==browser_expected_count);
+            require(state->rule_browser->ids.size()==browser_expected_count);
+            require(read_control(dialog,IDC_RULE_BROWSER_DETAIL)==rule_inventory_expected);
+            const auto browser_rule_id=state->rule_browser->ids.front();
+            const auto browser_rules=djmeta::parse_ruleset_json(correction_rules_before);
+            const auto browser_order=native_rule_inventory_order(browser_rules);
+            for(std::size_t browser_row=0;browser_row<browser_order.size();++browser_row) {
+                const auto* browser_rule=browser_order[browser_row];
+                require(state->rule_browser->ids[browser_row]==browser_rule->id);
+                const std::wstring browser_expected_cells[]{
+                    native_evidence_receipt_escape(from_utf8(browser_rule->id)),
+                    std::to_wstring(browser_rule->priority),
+                    browser_rule->enabled?L"Enabled":L"Disabled",
+                    from_utf8(djmeta::to_string(browser_rule->safety))};
+                for(int browser_column=0;browser_column<4;++browser_column) {
+                    std::wstring browser_cell(browser_expected_cells[browser_column].size()+2,L'\0');
+                    LVITEMW browser_read{};
+                    browser_read.iSubItem=browser_column;
+                    browser_read.pszText=browser_cell.data();
+                    browser_read.cchTextMax=static_cast<int>(browser_cell.size());
+                    const auto browser_length=SendMessageW(browser_list,LVM_GETITEMTEXTW,
+                        static_cast<WPARAM>(browser_row),reinterpret_cast<LPARAM>(&browser_read));
+                    require(browser_length>=0 &&
+                        static_cast<std::size_t>(browser_length)==browser_expected_cells[browser_column].size() &&
+                        std::wstring_view(browser_cell.c_str())==browser_expected_cells[browser_column]);
+                }
+            }
+            ListView_SetItemState(browser_list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+            require(read_control(dialog,IDC_RULE_BROWSER_DETAIL)==
+                capture_rule_inventory(*state,NativeRuleInventoryFilter::All,L"",browser_rule_id));
+            SetWindowTextW(browser_query,L"no-rule-with-this-unmatched-id-12345");
+            require(!state->rule_browser->applied && ListView_GetItemCount(browser_list)==0 &&
+                !IsWindowEnabled(browser_list));
+            browser_apply();
+            require(state->rule_browser->applied && state->rule_browser->ids.empty() &&
+                read_control(dialog,IDC_RULE_BROWSER_DETAIL).find(L"Shown rules: 0")!=std::wstring::npos);
+            SetWindowTextW(browser_query,from_utf8(browser_rule_id).c_str());
+            browser_apply();
+            require(state->rule_browser->applied && !state->rule_browser->ids.empty() &&
+                state->rule_browser->ids.front()==browser_rule_id);
+            SendDlgItemMessageW(dialog,IDC_RULE_BROWSER_FILTER,CB_SETCURSEL,2,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_FILTER,CBN_SELCHANGE),0);
+            require(!state->rule_browser->applied && ListView_GetItemCount(browser_list)==0);
+            browser_apply();
+            require(state->rule_browser->applied &&
+                read_control(dialog,IDC_RULE_BROWSER_DETAIL)==capture_rule_inventory(*state,
+                    NativeRuleInventoryFilter::Disabled,from_utf8(browser_rule_id)));
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_ACCEPT,BN_CLICKED),0);
+            require(state->review_decisions==rule_inventory_decisions);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_AUDIT,BN_CLICKED),0);
+            require(!state->rule_browser && !state->rule_report_visible &&
+                rule_view_style(browse_button) && IsWindowEnabled(browse_button) &&
+                !rule_view_style(browser_list) && GetWindowTextLengthW(browser_detail)==0 &&
+                ListView_GetSelectedCount(state->metadata_list)==rule_view_marks &&
+                from_utf8(read_manual_clipboard_text(dialog))==rule_inventory_expected);
+            browser_open();
+            require(state->rule_browser && ListView_GetItemCount(browser_list)>0);
+            LVITEMW browser_bad_identity{};
+            browser_bad_identity.mask=LVIF_PARAM; browser_bad_identity.iItem=0;
+            browser_bad_identity.lParam=0;
+            require(SendMessageW(browser_list,LVM_SETITEMW,0,
+                reinterpret_cast<LPARAM>(&browser_bad_identity))!=FALSE);
+            ListView_SetItemState(browser_list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+            require(!state->rule_browser && !state->rule_report_visible &&
+                from_utf8(read_manual_clipboard_text(dialog))==rule_inventory_expected);
+            browser_open();
+            require(state->rule_browser.has_value());
+            state->stale=true; browser_apply();
+            require(!state->rule_browser && !state->rule_report_visible);
+            state->stale=false;
             const auto rule_inventory_tab=TabCtrl_GetCurSel(state->tabs);
             TabCtrl_SetCurSel(state->tabs,0);
             rule_inventory_command();
@@ -1995,6 +2106,23 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SetWindowTextW(editor_input,L"Edited Ω value");
             require(!IsWindowEnabled(editor_copy_button) &&
                 read_control(dialog,IDC_BATCH_PLAN_REVIEW).find(L"Preview impact before copying JSON")!=std::wstring::npos);
+            // A resize must preserve dirty input, the displayed impact warning
+            // and the disabled Copy gate. This invokes the real layout path.
+            {
+                RECT editor_client{};
+                require(GetClientRect(dialog,&editor_client)!=FALSE);
+                const auto before_report=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
+                const auto before_revision=state->workflow_revision;
+                const auto before_context=state->online_context_version.current();
+                resize_batch_dialog(*state,editor_client.right+MulDiv(160,state->active_dpi,96),
+                    editor_client.bottom+MulDiv(40,state->active_dpi,96));
+                resize_batch_dialog(*state,editor_client.right,editor_client.bottom);
+                require(state->rule_editor && read_control(dialog,IDC_RULE_DRAFT_REPLACEMENT)==L"Edited Ω value" &&
+                    read_control(dialog,IDC_BATCH_PLAN_REVIEW)==before_report &&
+                    !IsWindowEnabled(editor_copy_button) &&
+                    state->workflow_revision==before_revision &&
+                    state->online_context_version.matches(before_context));
+            }
             editor_send(IDC_RULE_DRAFT_COPY);
             require(read_manual_clipboard_text(dialog)=="Keep editor clipboard" &&
                 !IsWindowEnabled(editor_copy_button));
@@ -2087,7 +2215,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&copy_key));
             require(read_manual_clipboard_text(dialog)=="Synthetic clipboard marker");
             const HMENU copy_probe_menu=create_normalization_review_copy_menu(true);
-            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==13 &&
+            require(copy_probe_menu && GetMenuItemCount(copy_probe_menu)==14 &&
                     GetMenuItemID(copy_probe_menu,0)==kNativeReviewReceiptCommand &&
                     GetMenuItemID(copy_probe_menu,1)==kNativeReviewSelectVisibleCommand);
             DestroyMenu(copy_probe_menu);
@@ -2185,7 +2313,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SendMessageW(dialog,WM_NOTIFY,IDC_METADATA_LIST,reinterpret_cast<LPARAM>(&foreign_select));
             require(select_rows_read()==selection_before);
             const HMENU select_menu=create_normalization_review_copy_menu(false,true);
-            require(select_menu && GetMenuItemCount(select_menu)==13 &&
+            require(select_menu && GetMenuItemCount(select_menu)==14 &&
                     GetMenuItemID(select_menu,1)==kNativeReviewSelectVisibleCommand &&
                     (GetMenuState(select_menu,0,MF_BYPOSITION)&MF_GRAYED)!=0 &&
                     (GetMenuState(select_menu,1,MF_BYPOSITION)&MF_GRAYED)==0);
@@ -2210,7 +2338,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->review_decisions[0][0].manual_value=="Manual Ω value");
             require(read_control(dialog,IDC_BATCH_HINT).find(L"Pending only (display)")==0);
             const HMENU pending_empty_menu=create_normalization_review_copy_menu(false,false,true,true);
-            require(pending_empty_menu && GetMenuItemCount(pending_empty_menu)==13 &&
+            require(pending_empty_menu && GetMenuItemCount(pending_empty_menu)==14 &&
                     GetMenuItemID(pending_empty_menu,2)==kNativeReviewPendingFilterCommand &&
                     (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_CHECKED)!=0 &&
                     (GetMenuState(pending_empty_menu,2,MF_BYPOSITION)&MF_GRAYED)==0);

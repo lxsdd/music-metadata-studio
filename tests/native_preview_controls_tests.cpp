@@ -928,6 +928,24 @@ int main() {
     check(!djmeta_foobar::native_render_rule_inventory(inventory_rules,ascii_wide,static_cast<RuleInventoryFilter>(99)) &&
         !djmeta_foobar::native_rule_inventory_view_filter(0u),
         "unknown inventory filter or command fails closed");
+    const auto search_inventory=djmeta_foobar::native_render_rule_inventory(inventory_rules,ascii_wide,
+        RuleInventoryFilter::All,L"album artist");
+    const auto selected_inventory=djmeta_foobar::native_render_rule_inventory(inventory_rules,ascii_wide,
+        RuleInventoryFilter::Enabled,L"ALBUM ARTIST","z-rule");
+    check(search_inventory && search_inventory->find(L"Shown rules: 3")!=std::wstring::npos &&
+        selected_inventory && selected_inventory->find(L"Selected rule: z-rule")!=std::wstring::npos &&
+        selected_inventory->find(L"Matching rules: 2")!=std::wstring::npos &&
+        selected_inventory->find(L"Shown rules: 1")!=std::wstring::npos &&
+        selected_inventory->find(L"Rule #3\r\nID: z-rule")!=std::wstring::npos &&
+        selected_inventory->find(L"Execution order: 2")!=std::wstring::npos &&
+        selected_inventory->find(L"ID: a-rule")==std::wstring::npos &&
+        !djmeta_foobar::native_render_rule_inventory(inventory_rules,ascii_wide,
+            RuleInventoryFilter::Enabled,L"","b-rule") &&
+        !djmeta_foobar::native_render_rule_inventory(inventory_rules,ascii_wide,
+            RuleInventoryFilter::All,L"missing","z-rule") &&
+        !djmeta_foobar::native_render_rule_inventory(inventory_rules,ascii_wide,
+            RuleInventoryFilter::All,L"bad\nquery"),
+        "rule browser search and exact selected identity preserve canonical positions and reject stale/invalid input");
     auto bad_inventory=inventory_rules;
     bad_inventory.rules[0].safety=static_cast<djmeta::SafetyClass>(99);
     check(!djmeta_foobar::native_render_rule_inventory(bad_inventory,ascii_wide),

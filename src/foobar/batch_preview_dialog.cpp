@@ -299,6 +299,15 @@ struct PreviewState {
     };
     std::optional<DetachedRuleEditor> rule_editor;
     bool rule_editor_busy=false;
+    struct RuleBrowser {
+        NativeRuleInventoryFilter filter=NativeRuleInventoryFilter::All;
+        std::wstring query;
+        std::vector<std::string> ids;
+        std::uint64_t generation=0,revision=0,context=0;
+        bool applied=false;
+    };
+    std::optional<RuleBrowser> rule_browser;
+    bool rule_browser_busy=false;
     HWND plan_review=nullptr;
     std::vector<HWND> plan_review_hidden_controls;
     HWND list = nullptr;
@@ -477,7 +486,15 @@ void hide_plan_review(PreviewState& state) {
     const bool was_rule_report=state.rule_report_visible;
     state.rule_report_visible=false;
     state.rule_editor.reset();
+    state.rule_browser.reset();
     if(IsWindow(state.dialog)) {
+        for(const int browser_id:{IDC_RULE_BROWSER_FILTER_LABEL,IDC_RULE_BROWSER_FILTER,
+                IDC_RULE_BROWSER_QUERY_LABEL,IDC_RULE_BROWSER_QUERY,IDC_RULE_BROWSER_SEARCH,
+                IDC_RULE_BROWSER_LIST,IDC_RULE_BROWSER_DETAIL})
+            ShowWindow(GetDlgItem(state.dialog,browser_id),SW_HIDE);
+        ListView_DeleteAllItems(GetDlgItem(state.dialog,IDC_RULE_BROWSER_LIST));
+        SetDlgItemTextW(state.dialog,IDC_RULE_BROWSER_QUERY,L"");
+        SetDlgItemTextW(state.dialog,IDC_RULE_BROWSER_DETAIL,L"");
         for(const int editor_id:{IDC_RULE_DRAFT_REPLACEMENT_LABEL,IDC_RULE_DRAFT_REPLACEMENT,
                 IDC_RULE_DRAFT_PREVIEW,IDC_RULE_DRAFT_RESET,IDC_RULE_DRAFT_COPY})
             ShowWindow(GetDlgItem(state.dialog,editor_id),SW_HIDE);
@@ -4082,6 +4099,8 @@ bool show_precision_page(PreviewState& state) {
     return true;
 }
 
+bool rule_inventory_context_current(const PreviewState& state);
+
 void show_preview_page(HWND dialog, PreviewState& state,
                        bool metadata, bool candidate = false,
                        bool preserve_query = false) {
@@ -4218,6 +4237,11 @@ void show_preview_page(HWND dialog, PreviewState& state,
             ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(dialog,IDC_BATCH_AUDIT),
         metadata ? SW_HIDE : SW_SHOW);
+    // The existing read-only rule inventory is now discoverable without a
+    // context menu. It shares the Audit slot only in normal Review.
+    const HWND browse_rules=GetDlgItem(dialog,IDC_RULE_BROWSER_OPEN);
+    ShowWindow(browse_rules,metadata && !candidate && !state.existing_tags_view ? SW_SHOW : SW_HIDE);
+    EnableWindow(browse_rules,rule_inventory_context_current(state)?TRUE:FALSE);
     ShowWindow(GetDlgItem(dialog,IDC_BATCH_COPY_AUDIT),
         metadata ? SW_HIDE : SW_SHOW);
     ShowWindow(GetDlgItem(dialog,IDC_BATCH_COPY_ISSUES),
@@ -4966,6 +4990,7 @@ void capture_resize_layout(PreviewState& state) {
             id == IDC_BATCH_PLAN_REVIEW ||
             id == IDC_BATCH_TABS || id == IDC_BATCH_PROFILE_PICKER ||
             id == IDC_BATCH_DESTINATION || id == IDC_BATCH_PATTERN ||
+            id == IDC_RULE_BROWSER_QUERY || id == IDC_RULE_DRAFT_REPLACEMENT ||
             // Keep each resizable editor with its own right-anchored actions.
             // Full-row status and token fields have no trailing action.
             id == IDC_BATCH_HINT || id == IDC_BATCH_GUIDE ||
@@ -4987,7 +5012,11 @@ void capture_resize_layout(PreviewState& state) {
             id != IDC_METADATA_TRACK_LIST &&
             id != IDC_BATCH_TABS &&
             layout.original.top >= current.initial_list_bottom;
-        layout.shift_right = id == IDC_METADATA_MB_SEARCH ||
+        layout.shift_right = id == IDC_RULE_BROWSER_SEARCH ||
+                             id == IDC_RULE_DRAFT_PREVIEW ||
+                             id == IDC_RULE_DRAFT_RESET ||
+                             id == IDC_RULE_DRAFT_COPY ||
+                             id == IDC_METADATA_MB_SEARCH ||
                              id == IDC_METADATA_NAME_CLEAR ||
                              id == IDC_METADATA_TAG_CLEAR ||
                              id == IDC_METADATA_VISIBLE_WHITESPACE ||
@@ -5040,6 +5069,36 @@ bool current_review_split_rects(const PreviewState& state,
     return true;
 }
 
+void layout_rule_browser(PreviewState& state) {
+    if(!state.rule_browser) return;
+    RECT client{};
+    if(!GetClientRect(state.dialog,&client)) return;
+    const HWND list=GetDlgItem(state.dialog,IDC_RULE_BROWSER_LIST);
+    const HWND detail=GetDlgItem(state.dialog,IDC_RULE_BROWSER_DETAIL);
+    std::vector<NativePreviewResizeChild> panes;
+    for(const auto& child:state.resize_controls)
+        if(child.window==list || child.window==detail) panes.push_back(child);
+    if(panes.size()==2)
+        (void)apply_native_preview_resize(panes,list,detail,
+            client.right-state.initial_client_width,client.bottom-state.initial_client_height,
+            0,MulDiv(160,state.active_dpi,96),MulDiv(180,state.active_dpi,96));
+    align_label_to_input(state.dialog,IDC_RULE_BROWSER_FILTER_LABEL,IDC_RULE_BROWSER_FILTER);
+    align_label_to_input(state.dialog,IDC_RULE_BROWSER_QUERY_LABEL,IDC_RULE_BROWSER_QUERY);
+    align_native_edit_to_action(state.dialog,IDC_RULE_BROWSER_QUERY,IDC_RULE_BROWSER_SEARCH);
+    RECT table{};
+    if(GetClientRect(list,&table)) {
+        const int priority_width=MulDiv(65,state.active_dpi,96);
+        const int state_width=MulDiv(75,state.active_dpi,96);
+        const int safety_width=MulDiv(90,state.active_dpi,96);
+        const int id_width=(std::max)(MulDiv(160,state.active_dpi,96),
+            static_cast<int>(table.right)-priority_width-state_width-safety_width);
+        const int widths[]{id_width,priority_width,state_width,safety_width};
+        for(int column=0;column<4;++column)
+            if(ListView_GetColumnWidth(list,column)!=widths[column])
+                ListView_SetColumnWidth(list,column,widths[column]);
+    }
+}
+
 void resize_batch_dialog(PreviewState& state, int width, int height) {
     if (state.resize_controls.empty() || width < 1 || height < 1) return;
     const int dx = width - state.initial_client_width;
@@ -5052,6 +5111,7 @@ void resize_batch_dialog(PreviewState& state, int width, int height) {
     align_native_preview_form(state.dialog);
     layout_musicbrainz_detail_pane(state);
     layout_precision_page(state);
+    layout_rule_browser(state);
     if (state.musicbrainz_live_view)
         update_musicbrainz_browse_headers(state);
     // Repaint moved siblings as a single region. Do not force synchronous
@@ -7539,7 +7599,7 @@ void mark_stale_workspace(PreviewState& state) {
                    IDC_ONLINE_RESET_FIELDS, IDC_ONLINE_DATE_TARGET_LABEL,
                    IDC_ONLINE_DATE_TARGET, IDC_ONLINE_WRITE_SELECTED,
                    IDC_METADATA_INSPECT_CUE, IDC_METADATA_GENERATE_CUE,
-                   IDC_METADATA_IMPORT_CANDIDATE})
+                   IDC_METADATA_IMPORT_CANDIDATE,IDC_RULE_BROWSER_OPEN})
         EnableWindow(GetDlgItem(state.dialog,id), FALSE);
     SetWindowTextW(state.dialog,L"Music Metadata Studio - STALE snapshot (Read-only)");
     SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,kNativeStaleWorkspaceHint);
@@ -7882,7 +7942,7 @@ void install_workspace_tooltips(PreviewState& state) {
     SendMessageW(tips,TTM_SETDELAYTIME,TTDT_AUTOPOP,5200);
     struct HelpText { int id; const wchar_t* text; };
     const HelpText texts[] = { // static-lifetime literal text, dynamic provider ID
-        {IDC_BATCH_TABS,L"Find and compare -> Review proposals -> Plan file locations -> History. Precision CUE is a separate preview for marked physical MP3s in Find. No writes."},
+        {IDC_BATCH_TABS,L"Find and compare, Review proposals, Plan file locations, History and Precision CUE share this workspace. Mark 1-8 physical MP3s in Find before Preview CUE. No writes."},
         {IDC_BATCH_GUIDE,L"Follow the current page's next step. Online matches are evidence, never approved edits. In Find/Review, drag the divider or use Ctrl+Shift+arrows to resize the panes."},
         {IDC_METADATA_TRACK_LIST,L"Find tab: double-click/Enter searches MusicBrainz or Discogs, or opens Crates in Beatport mode using full TITLE and qualified ARTIST credits where available. Other tabs only navigate to Find without launching an online action."},
         {IDC_METADATA_MB_QUERY,L"Enter explicitly searches MusicBrainz, Discogs or a public Beatport URL; Escape cancels a pending lookup, otherwise closes Studio. IME editing is preserved. MusicBrainz TITLE searches recordings; album: NAME searches releases. Exact release URLs compare qualified physical tracks read-only. CUEs require Inspect CUE."},
@@ -7938,6 +7998,15 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_BATCH_APPLY_ALL,L"Preview every captured source, including hidden File queue rows; no writes."},
         {IDC_BATCH_REFRESH,L"Reload the original selection after a confirmation. Discards pending decisions, search hits and routing previews. Does not import a different selection."},
         {IDC_BATCH_HELP,L"Open the walkthrough of all five workspace views and explain what each can and cannot do."},
+        {IDC_RULE_BROWSER_OPEN,L"Inspect captured normalization rules in execution order. No rules or review decisions change."},
+        {IDC_RULE_BROWSER_FILTER,L"Show all, enabled or disabled captured rules. Apply filter to refresh the read-only list."},
+        {IDC_RULE_BROWSER_QUERY,L"Filter the captured rule inventory by literal text. Apply filter before selecting a rule."},
+        {IDC_RULE_BROWSER_SEARCH,L"Validate the current review and show matching captured rules. No rule is installed."},
+        {IDC_RULE_BROWSER_DETAIL,L"Read the selected captured rule or inventory overview. No active rules or tags are changed."},
+        {IDC_RULE_DRAFT_REPLACEMENT,L"Edit only the detached disabled REVIEW draft replacement. Preview impact before copying JSON."},
+        {IDC_RULE_DRAFT_PREVIEW,L"Recheck the captured sources and preview the current detached replacement. No active rule changes."},
+        {IDC_RULE_DRAFT_RESET,L"Restore the original detached replacement and recheck its impact. No active rule changes."},
+        {IDC_RULE_DRAFT_COPY,L"Copy the freshly validated disabled REVIEW draft as JSON. This does not install a rule."},
         {IDC_BATCH_AUDIT,L"Recheck the whole batch and show the scrollable read-only metadata, File plan and CUE review in Studio. Back to files restores the existing selection. No approval."},
         {IDC_BATCH_NEXT_ISSUE,L"Navigate to pending REVIEW/CONFIDENT/SAFE proposals and raw route blockers; never searches, approves or writes."},
         {IDC_BATCH_COPY_AUDIT,L"Recheck every captured physical source and copy all source-order audit rows, including 54k+ libraries. No paths, tags, tokens or write approval."},
@@ -8014,6 +8083,8 @@ void show_workspace_help(HWND dialog) {
         L"Use Ctrl+A or Select visible proposals to select this track's visible values; "
         L"group headers and collapsed values are excluded. "
         L"Right-click Show pending proposals only to hide decided fields without changing the full preview or track/batch action scopes. "
+        L"Browse rules opens the captured rule inventory. Choose a filter and Apply filter, then select a rule to inspect it. "
+        L"Right-click a qualifying correction proposal to edit a detached rule draft; Preview impact then Copy JSON exports a disabled REVIEW draft, never installs it. "
         L"Press Ctrl+C or right-click to copy original, "
         L"rule proposal, current preview, rule reasons and decisions for review. "
         L"Copy never accepts or writes metadata; group headings are not proposals. "
@@ -10308,18 +10379,20 @@ bool rule_inventory_context_current(const PreviewState& state) {
 }
 
 std::wstring capture_rule_inventory(const PreviewState& state,
-    NativeRuleInventoryFilter filter=NativeRuleInventoryFilter::All) {
+    NativeRuleInventoryFilter filter=NativeRuleInventoryFilter::All,
+    std::wstring_view query={},std::string_view selected_id={}) {
     if(!rule_inventory_context_current(state))
         throw std::invalid_argument("Open current Review before inspecting its rules.");
     const auto rules=djmeta::parse_ruleset_json(state.captured_rules.json);
     const auto inventory=native_render_rule_inventory(rules,
-        [](const std::string& value) { return from_utf8(value); },filter);
+        [](const std::string& value) { return from_utf8(value); },filter,query,selected_id);
     if(!inventory) throw std::invalid_argument("Ruleset inventory is invalid or too large.");
     return *inventory;
 }
 
 std::wstring checked_rule_inventory(PreviewState& state,
-    NativeRuleInventoryFilter filter=NativeRuleInventoryFilter::All) {
+    NativeRuleInventoryFilter filter=NativeRuleInventoryFilter::All,
+    std::wstring_view query={},std::string_view selected_id={}) {
     if(!rule_inventory_context_current(state))
         throw std::invalid_argument("Open current Review before inspecting its rules.");
     const NativeWorkflowAuditFence fence(state);
@@ -10327,7 +10400,7 @@ std::wstring checked_rule_inventory(PreviewState& state,
     const auto captured=state.captured_rules;
     verify_rules_snapshot(captured);
     fence.require_current();
-    const auto report=capture_rule_inventory(state,filter);
+    const auto report=capture_rule_inventory(state,filter,query,selected_id);
     verify_rules_snapshot(captured);
     fence.require_current();
     if(!rule_inventory_context_current(state) ||
@@ -10500,6 +10573,205 @@ void show_rule_inventory(HWND dialog,PreviewState& state,NativeRuleInventoryFilt
     show_rule_report(dialog,state,report,fence);
 }
 
+constexpr std::array<NativeRuleInventoryFilter,6> kRuleBrowserFilters{
+    NativeRuleInventoryFilter::All,NativeRuleInventoryFilter::Enabled,
+    NativeRuleInventoryFilter::Disabled,NativeRuleInventoryFilter::Safe,
+    NativeRuleInventoryFilter::Confident,NativeRuleInventoryFilter::Review};
+
+bool rule_browser_current(const PreviewState& state) {
+    return state.rule_browser && state.rule_report_visible && state.plan_review_visible &&
+        rule_inventory_context_current(state) &&
+        state.workspace_generation==state.rule_browser->generation &&
+        state.workflow_revision==state.rule_browser->revision &&
+        state.online_context_version.matches(state.rule_browser->context);
+}
+struct RuleBrowserBusy {
+    bool& flag;
+    explicit RuleBrowserBusy(bool& value):flag(value) { flag=true; }
+    ~RuleBrowserBusy() { flag=false; }
+};
+void set_rule_browser_detail(PreviewState& state,const std::wstring& report) {
+    const HWND detail=GetDlgItem(state.dialog,IDC_RULE_BROWSER_DETAIL);
+    if(!SetWindowTextW(detail,report.c_str()) ||
+       GetWindowTextLengthW(detail)!=static_cast<int>(report.size()))
+        throw std::runtime_error("Cannot display complete rule detail.");
+    SendMessageW(detail,EM_SETSEL,0,0);
+    SendMessageW(detail,EM_SCROLLCARET,0,0);
+}
+void invalidate_rule_browser(PreviewState& state) {
+    if(!state.rule_browser) return;
+    RuleBrowserBusy busy(state.rule_browser_busy);
+    state.rule_browser->applied=false;
+    state.rule_browser->ids.clear();
+    const HWND list=GetDlgItem(state.dialog,IDC_RULE_BROWSER_LIST);
+    EnableWindow(list,FALSE);
+    ListView_DeleteAllItems(list);
+    set_rule_browser_detail(state,L"Filter changed. Choose Apply filter to inspect the captured rules.");
+}
+void populate_rule_browser(PreviewState& state) {
+    const NativeWorkflowAuditFence fence(state);
+    fence.require_current();
+    if(!rule_browser_current(state) || state.rule_browser_busy)
+        throw std::invalid_argument("Rule browser context changed; reopen.");
+    RuleBrowserBusy busy(state.rule_browser_busy);
+    const auto position=SendDlgItemMessageW(state.dialog,IDC_RULE_BROWSER_FILTER,CB_GETCURSEL,0,0);
+    if(position<0 || static_cast<std::size_t>(position)>=kRuleBrowserFilters.size())
+        throw std::invalid_argument("Select a rule filter.");
+    const auto browser_filter=kRuleBrowserFilters[static_cast<std::size_t>(position)];
+    const auto query=read_control(state.dialog,IDC_RULE_BROWSER_QUERY);
+    if(!native_rule_browser_query_valid(query))
+        throw std::invalid_argument("Rule search must contain at most 128 characters without control characters.");
+    const auto report=checked_rule_inventory(state,browser_filter,query);
+    fence.require_current();
+    if(!rule_browser_current(state)) return;
+    const auto rules=djmeta::parse_ruleset_json(state.captured_rules.json);
+    const auto ordered=native_rule_inventory_order(rules);
+    const auto wide=[](const std::string& value) { return from_utf8(value); };
+    const HWND list=GetDlgItem(state.dialog,IDC_RULE_BROWSER_LIST);
+    state.rule_browser->applied=false;
+    state.rule_browser->ids.clear();
+    EnableWindow(list,FALSE);
+    ListView_DeleteAllItems(list);
+    for(const auto* rule:ordered) {
+        if(!native_rule_browser_matches(*rule,browser_filter,query,wide)) continue;
+        if(!rule_browser_current(state)) return;
+        const auto ordinal=static_cast<int>(state.rule_browser->ids.size());
+        const auto name=native_evidence_receipt_escape(wide(rule->id));
+        LVITEMW item{};
+        item.mask=LVIF_TEXT|LVIF_PARAM;
+        item.iItem=ordinal; item.pszText=const_cast<LPWSTR>(name.c_str());
+        item.lParam=static_cast<LPARAM>(ordinal+1);
+        if(ListView_InsertItem(list,&item)!=ordinal)
+            throw std::runtime_error("Cannot display complete rule table.");
+        const auto priority=std::to_wstring(rule->priority);
+        const wchar_t* safety=rule->safety==djmeta::SafetyClass::Safe?L"SAFE":
+            rule->safety==djmeta::SafetyClass::Confident?L"CONFIDENT":L"REVIEW";
+        const wchar_t* cells[]{priority.c_str(),rule->enabled?L"Enabled":L"Disabled",safety};
+        for(int column=1;column<=3;++column) {
+            LVITEMW cell{};
+            cell.mask=LVIF_TEXT; cell.iItem=ordinal; cell.iSubItem=column;
+            cell.pszText=const_cast<LPWSTR>(cells[column-1]);
+            // Use the ordinary stored-item contract, not the owner-data
+            // callback path used by the main Review table.
+            if(!SendMessageW(list,LVM_SETITEMW,0,reinterpret_cast<LPARAM>(&cell)))
+                throw std::runtime_error("Cannot set rule table cell "+std::to_string(column)+
+                    " at row "+std::to_string(ordinal)+".");
+            wchar_t actual[64]{};
+            LVITEMW readback{}; readback.iSubItem=column;
+            readback.pszText=actual; readback.cchTextMax=64;
+            const auto copied=SendMessageW(list,LVM_GETITEMTEXTW,
+                static_cast<WPARAM>(ordinal),reinterpret_cast<LPARAM>(&readback));
+            if(copied<0 || static_cast<std::size_t>(copied)!=std::wstring_view(cells[column-1]).size() ||
+               std::wstring_view(actual)!=cells[column-1])
+                throw std::runtime_error("Rule table cell readback differs at column "+
+                    std::to_string(column)+".");
+        }
+        if(!rule_browser_current(state)) return;
+        state.rule_browser->ids.push_back(rule->id);
+    }
+    fence.require_current();
+    if(!rule_browser_current(state) ||
+       ListView_GetItemCount(list)!=static_cast<int>(state.rule_browser->ids.size()) ||
+       read_control(state.dialog,IDC_RULE_BROWSER_QUERY)!=query ||
+       SendDlgItemMessageW(state.dialog,IDC_RULE_BROWSER_FILTER,CB_GETCURSEL,0,0)!=position)
+        throw std::invalid_argument("Rule table or search changed during validation.");
+    set_rule_browser_detail(state,report);
+    fence.require_current();
+    if(!rule_browser_current(state)) return;
+    state.rule_browser->filter=browser_filter;
+    state.rule_browser->query=query;
+    state.rule_browser->applied=true;
+    EnableWindow(list,TRUE);
+}
+void select_rule_browser_detail(PreviewState& state) {
+    const NativeWorkflowAuditFence fence(state);
+    fence.require_current();
+    if(!rule_browser_current(state) || !state.rule_browser->applied || state.rule_browser_busy)
+        return;
+    RuleBrowserBusy busy(state.rule_browser_busy);
+    const HWND list=GetDlgItem(state.dialog,IDC_RULE_BROWSER_LIST);
+    const auto row=ListView_GetNextItem(list,-1,LVNI_SELECTED);
+    std::string selected_id;
+    const auto current_row=[&] {
+        if(!rule_browser_current(state) || !state.rule_browser->applied ||
+           ListView_GetItemCount(list)!=static_cast<int>(state.rule_browser->ids.size()) ||
+           ListView_GetNextItem(list,-1,LVNI_SELECTED)!=row) return false;
+        if(row<0) return true;
+        if(static_cast<std::size_t>(row)>=state.rule_browser->ids.size()) return false;
+        const auto& id=state.rule_browser->ids[static_cast<std::size_t>(row)];
+        if(!selected_id.empty() && id!=selected_id) return false;
+        const auto expected=native_evidence_receipt_escape(from_utf8(id));
+        if(expected.size()>16384) return false;
+        std::wstring actual(expected.size()+2,L'\0');
+        LVITEMW item{}; item.mask=LVIF_PARAM|LVIF_TEXT; item.iItem=row;
+        item.pszText=actual.data(); item.cchTextMax=static_cast<int>(actual.size());
+        return SendMessageW(list,LVM_GETITEMW,0,reinterpret_cast<LPARAM>(&item))!=FALSE &&
+            item.lParam==static_cast<LPARAM>(row+1) &&
+            std::wstring_view(actual.c_str())==expected;
+    };
+    if(!current_row()) throw std::invalid_argument("Rule row identity changed.");
+    if(row>=0) selected_id=state.rule_browser->ids[static_cast<std::size_t>(row)];
+    const auto browser_filter=state.rule_browser->filter;
+    const auto query=state.rule_browser->query;
+    const auto report=checked_rule_inventory(state,browser_filter,query,selected_id);
+    fence.require_current();
+    const auto position=SendDlgItemMessageW(state.dialog,IDC_RULE_BROWSER_FILTER,CB_GETCURSEL,0,0);
+    if(!current_row() || read_control(state.dialog,IDC_RULE_BROWSER_QUERY)!=query ||
+       position<0 || static_cast<std::size_t>(position)>=kRuleBrowserFilters.size() ||
+       kRuleBrowserFilters[static_cast<std::size_t>(position)]!=browser_filter)
+        throw std::invalid_argument("Rule selection or filter changed during validation.");
+    set_rule_browser_detail(state,report);
+}
+void show_rule_browser(HWND dialog,PreviewState& state) {
+    const NativeWorkflowAuditFence fence(state);
+    const auto report=checked_rule_inventory(state);
+    show_rule_report(dialog,state,report,fence);
+    fence.require_current();
+    if(!state.rule_report_visible || !state.plan_review_visible) return;
+    try {
+        PreviewState::RuleBrowser browser;
+        browser.generation=state.workspace_generation;
+        browser.revision=state.workflow_revision;
+        browser.context=state.online_context_version.current();
+        state.rule_browser=std::move(browser);
+        SendDlgItemMessageW(dialog,IDC_RULE_BROWSER_FILTER,CB_SETCURSEL,0,0);
+        SetDlgItemTextW(dialog,IDC_RULE_BROWSER_QUERY,L"");
+        populate_rule_browser(state);
+        fence.require_current();
+        if(!rule_browser_current(state)) return;
+        // Publish the overview as one transition. Focusing a native
+        // single-selection list may select a row implicitly; opening the
+        // browser must instead leave the overview visible until explicit
+        // list interaction. Suppress intermediate native notifications.
+        {
+            RuleBrowserBusy busy(state.rule_browser_busy);
+            for(const int browser_id:{IDC_RULE_BROWSER_FILTER_LABEL,IDC_RULE_BROWSER_FILTER,
+                    IDC_RULE_BROWSER_QUERY_LABEL,IDC_RULE_BROWSER_QUERY,IDC_RULE_BROWSER_SEARCH,
+                    IDC_RULE_BROWSER_LIST,IDC_RULE_BROWSER_DETAIL}) {
+                if(!rule_browser_current(state)) return;
+                ShowWindow(GetDlgItem(dialog,browser_id),SW_SHOW);
+            }
+            if(!rule_browser_current(state)) return;
+            layout_rule_browser(state);
+            SetFocus(GetDlgItem(dialog,IDC_RULE_BROWSER_QUERY));
+            if(!rule_browser_current(state)) return;
+            ShowWindow(state.plan_review,SW_HIDE);
+            const HWND list=GetDlgItem(dialog,IDC_RULE_BROWSER_LIST);
+            ListView_SetItemState(list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+            if(!rule_browser_current(state)) return;
+            set_rule_browser_detail(state,report);
+            fence.require_current();
+            if(!rule_browser_current(state) || !state.rule_browser->applied ||
+               ListView_GetSelectedCount(list)!=0 ||
+               ListView_GetItemCount(list)!=static_cast<int>(state.rule_browser->ids.size()))
+                throw std::runtime_error("Incomplete native rule browser publication.");
+        }
+    } catch(...) {
+        if(!state.retired) hide_plan_review(state);
+        throw;
+    }
+}
+
 HMENU create_rule_inventory_filter_menu() {
     const HMENU menu=CreatePopupMenu();
     if(!menu) return nullptr;
@@ -10572,7 +10844,9 @@ HMENU create_normalization_review_copy_menu(bool allowed,bool select_allowed=fal
     if(!AppendMenuW(menu,MF_STRING|(draft_allowed?MF_ENABLED:MF_GRAYED),
                     kNativeCorrectionRuleEditCommand,L"Edit my correction rule draft (preview only)") ||
        !AppendMenuW(menu,MF_STRING|(clipboard_impact_allowed?MF_ENABLED:MF_GRAYED),
-                    kNativeClipboardRuleEditCommand,L"Edit clipboard rule draft (preview only)")) {
+                    kNativeClipboardRuleEditCommand,L"Edit clipboard rule draft (preview only)") ||
+       !AppendMenuW(menu,MF_STRING|(inventory_allowed?MF_ENABLED:MF_GRAYED),
+                    kNativeRuleBrowserCommand,L"Browse normalization rules")) {
         DestroyMenu(menu); return nullptr;
     }
     return menu;
@@ -10804,6 +11078,30 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             ShowWindow(GetDlgItem(dialog,editor_id),SW_HIDE);
         }
         SendDlgItemMessageW(dialog,IDC_RULE_DRAFT_REPLACEMENT,EM_SETLIMITTEXT,512,0);
+        for(const int browser_id:{IDC_RULE_BROWSER_FILTER_LABEL,IDC_RULE_BROWSER_FILTER,
+                IDC_RULE_BROWSER_QUERY_LABEL,IDC_RULE_BROWSER_QUERY,IDC_RULE_BROWSER_SEARCH,
+                IDC_RULE_BROWSER_LIST,IDC_RULE_BROWSER_DETAIL}) {
+            if(!GetDlgItem(dialog,browser_id))
+                throw std::runtime_error("Required rule browser control missing.");
+            ShowWindow(GetDlgItem(dialog,browser_id),SW_HIDE);
+        }
+        SendDlgItemMessageW(dialog,IDC_RULE_BROWSER_QUERY,EM_SETLIMITTEXT,128,0);
+        for(const auto browser_filter:kRuleBrowserFilters) {
+            const auto result=SendDlgItemMessageW(dialog,IDC_RULE_BROWSER_FILTER,CB_ADDSTRING,0,
+                reinterpret_cast<LPARAM>(native_rule_inventory_filter_label(browser_filter)));
+            if(result==CB_ERR || result==CB_ERRSPACE)
+                throw std::runtime_error("Cannot populate rule browser filters.");
+        }
+        const HWND rule_list=GetDlgItem(dialog,IDC_RULE_BROWSER_LIST);
+        const auto rule_list_style=GetWindowLongPtrW(rule_list,GWL_STYLE);
+        if((rule_list_style&LVS_TYPEMASK)!=LVS_REPORT || (rule_list_style&LVS_OWNERDATA))
+            throw std::runtime_error("Rule browser requires a stored-item report list.");
+        SendMessageW(rule_list,CCM_SETUNICODEFORMAT,TRUE,0);
+        ListView_SetExtendedListViewStyle(rule_list,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);
+        add_column(rule_list,0,L"Rule ID",220);
+        add_column(rule_list,1,L"Priority",65);
+        add_column(rule_list,2,L"State",75);
+        add_column(rule_list,3,L"Safety",90);
         state->history_list = GetDlgItem(dialog, IDC_BATCH_HISTORY_LIST);
         state->metadata_list = GetDlgItem(dialog, IDC_METADATA_LIST);
         state->musicbrainz_details = GetDlgItem(dialog, IDC_METADATA_MB_DETAILS);
@@ -11325,6 +11623,28 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     }
     if (message == WM_NOTIFY) {
         const auto* header = reinterpret_cast<const NMHDR*>(lp);
+        if(header && header->idFrom==IDC_RULE_BROWSER_LIST &&
+           header->hwndFrom==GetDlgItem(dialog,IDC_RULE_BROWSER_LIST)) {
+            if(state->rule_browser && !state->rule_browser_busy && !state->checking_snapshot &&
+               header->code==LVN_ITEMCHANGED) {
+                const auto* change=reinterpret_cast<const NMLISTVIEW*>(lp);
+                if((change->uChanged&LVIF_STATE) &&
+                   ((change->uOldState^change->uNewState)&LVIS_SELECTED)) {
+                    try { select_rule_browser_detail(*state); }
+                    catch(...) {
+                        if(!state->retired) {
+                            hide_plan_review(*state);
+                            SetDlgItemTextW(dialog,IDC_BATCH_HINT,L"Rule selection blocked; reopen the captured rules.");
+                        }
+                    }
+                }
+            }
+            // A dialog procedure handles WM_NOTIFY via DWLP_MSGRESULT.
+            // Zero explicitly permits stored-item changes (LVN_ITEMCHANGING);
+            // never leave a previous notification's veto/result in this slot.
+            SetWindowLongPtrW(dialog,DWLP_MSGRESULT,0);
+            return TRUE;
+        }
         // Keep owner-data display/tooltip callbacks live, but do not allow
         // nested native activations to borrow an incomplete source check.
         if(header && state->checking_snapshot) {
@@ -12428,7 +12748,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                command==kNativeCorrectionRuleJsonCommand || command==kNativeClipboardRuleImpactCommand ||
                command==kNativeRuleInventoryCommand || native_rule_inventory_view_filter(command) ||
                command==kNativeCorrectionRuleViewCommand || command==kNativeClipboardRuleViewCommand ||
-               command==kNativeCorrectionRuleEditCommand || command==kNativeClipboardRuleEditCommand)
+               command==kNativeCorrectionRuleEditCommand || command==kNativeClipboardRuleEditCommand ||
+               command==kNativeRuleBrowserCommand)
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
             return TRUE;
         }
@@ -12739,6 +13060,37 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         ((id==IDC_METADATA_GENERATE_CUE || id==IDC_BATCH_REFRESH) &&
          HIWORD(wp)==BN_CLICKED))) {
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
+        return TRUE;
+    }
+    if(id==IDC_RULE_BROWSER_OPEN) {
+        const HWND button=GetDlgItem(dialog,IDC_RULE_BROWSER_OPEN);
+        if(HIWORD(wp)!=BN_CLICKED || !button ||
+           reinterpret_cast<HWND>(lp)!=button ||
+           !(GetWindowLongPtrW(button,GWL_STYLE)&WS_VISIBLE) ||
+           !IsWindowEnabled(button) || !rule_inventory_context_current(*state) ||
+           state->plan_review_visible || state->precision_page_visible)
+            return TRUE;
+    }
+    if(id==IDC_RULE_BROWSER_FILTER || id==IDC_RULE_BROWSER_QUERY ||
+       id==IDC_RULE_BROWSER_SEARCH || id==IDC_RULE_BROWSER_DETAIL) {
+        if(!state->rule_browser || state->rule_browser_busy || state->checking_snapshot)
+            return TRUE;
+        if(!rule_browser_current(*state)) {
+            hide_plan_review(*state);
+            return TRUE;
+        }
+        try {
+            if((id==IDC_RULE_BROWSER_FILTER && HIWORD(wp)==CBN_SELCHANGE) ||
+               (id==IDC_RULE_BROWSER_QUERY && HIWORD(wp)==EN_CHANGE))
+                invalidate_rule_browser(*state);
+            else if(id==IDC_RULE_BROWSER_SEARCH && HIWORD(wp)==BN_CLICKED)
+                populate_rule_browser(*state);
+        } catch(const std::exception& error) {
+            if(rule_browser_current(*state)) {
+                invalidate_rule_browser(*state);
+                set_rule_browser_detail(*state,L"Rule browser blocked: "+from_utf8(error.what()));
+            } else if(!state->retired) hide_plan_review(*state);
+        }
         return TRUE;
     }
     if(id==IDC_RULE_DRAFT_REPLACEMENT || id==IDC_RULE_DRAFT_PREVIEW ||
@@ -13939,6 +14291,16 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             } catch(const std::exception& error) {
                 const auto hint=L"Original tag action blocked: "+from_utf8(error.what());
                 SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+            }
+            return TRUE;
+        }
+        if(id==kNativeRuleBrowserCommand || id==IDC_RULE_BROWSER_OPEN) {
+            try { show_rule_browser(dialog,*state); }
+            catch(const std::exception& error) {
+                if(!state->retired) {
+                    const auto hint=L"Rule browser blocked: "+from_utf8(error.what());
+                    SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+                }
             }
             return TRUE;
         }
