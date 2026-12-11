@@ -237,6 +237,8 @@ struct PreviewState {
     NativeQueryKeyboardState query_keyboard;
     std::uint64_t workspace_generation = 0;
     std::uint64_t workflow_revision = 0; // Rebuilt route/review or CUE evidence supersedes an audit.
+    std::uint64_t file_scope_presentation_revision = 0;
+    std::uint64_t workflow_hint_presentation_revision = 0;
     bool stale = false;
     bool retired = false; // HWND teardown is terminal even while a dispatch lease survives.
 #if defined(MMS_ENABLE_PHYSICAL_WRITES)
@@ -967,21 +969,59 @@ std::vector<djmeta::CueRelatedCarrier> related_cues_for_selected_file(
         state.cue_inspections,captured_cue_carriers(state),*source);
 }
 
+// Presentation can publish blocked states as well as ready ones.
+// A newer presentation of the same surface supersedes even an identical
+// workflow revision (for example a nested mark-only notification).
+struct NativeWorkflowPresentationFence {
+    std::shared_ptr<PreviewState> lease;
+    const PreviewState& state;
+    const HWND dialog;
+    const std::uint64_t generation,workflow,sequence;
+    const std::uint64_t& live_sequence;
+    const decltype(std::declval<PreviewState>().online_context_version.current()) context;
+    const std::size_t source;
+    const bool stale,refreshing,checking,metadata,candidate,existing;
+    NativeWorkflowPresentationFence(PreviewState& owner,std::uint64_t& counter)
+        : lease(g_workspace_owner),state(owner),dialog(owner.dialog),
+          generation(owner.workspace_generation),workflow(owner.workflow_revision),
+          sequence(++counter),live_sequence(counter),context(owner.online_context_version.current()),
+          source(owner.selected_track_index),stale(owner.stale),refreshing(owner.refreshing),
+          checking(owner.checking_snapshot),metadata(owner.show_metadata),
+          candidate(owner.show_candidate),existing(owner.existing_tags_view) {}
+    bool current() const noexcept {
+        return lease.get()==&state && g_workspace_owner==lease && !state.retired &&
+            IsWindow(dialog) && g_workspace==dialog && g_workspace_generation==generation &&
+            GetWindowLongPtrW(dialog,GWLP_USERDATA)==reinterpret_cast<LONG_PTR>(&state) &&
+            state.workflow_revision==workflow && live_sequence==sequence &&
+            state.online_context_version.matches(context) && state.selected_track_index==source &&
+            state.stale==stale && state.refreshing==refreshing && state.checking_snapshot==checking &&
+            state.show_metadata==metadata && state.show_candidate==candidate &&
+            state.existing_tags_view==existing;
+    }
+};
+
 void update_file_preview_scope_controls(PreviewState& state) {
     if(!state.dialog || !state.tabs || !state.list) return;
+    const NativeWorkflowPresentationFence fence(state,state.file_scope_presentation_revision);
+    if(!fence.current()) return;
+    const auto tab=TabCtrl_GetCurSel(state.tabs);
+    if(!fence.current()) return;
     const bool all=state.file_preview_gate_ready && !state.show_metadata &&
         !state.checking_snapshot &&
-        native_route_preview_snapshot_ready(state.stale,state.refreshing,
-            TabCtrl_GetCurSel(state.tabs)) &&
+        native_route_preview_snapshot_ready(state.stale,state.refreshing,tab) &&
         !state.entries.empty() && state.entries.size()<=100000;
     const int displayed=ListView_GetItemCount(state.list);
+    if(!fence.current()) return;
     const bool visible=all && state.file_preview_visible_scope_valid &&
         displayed>0 && static_cast<std::size_t>(displayed)==state.view_order.size();
     const auto marked=static_cast<std::size_t>(ListView_GetSelectedCount(state.list));
-    EnableWindow(GetDlgItem(state.dialog,IDC_BATCH_APPLY_SELECTED),
+    if(!fence.current()) return;
+    EnableWindow(GetDlgItem(fence.dialog,IDC_BATCH_APPLY_SELECTED),
         visible && marked>0 && marked<=state.view_order.size() ? TRUE : FALSE);
-    EnableWindow(GetDlgItem(state.dialog,IDC_BATCH_APPLY_VISIBLE),visible ? TRUE : FALSE);
-    EnableWindow(GetDlgItem(state.dialog,IDC_BATCH_APPLY_ALL),all ? TRUE : FALSE);
+    if(!fence.current()) return;
+    EnableWindow(GetDlgItem(fence.dialog,IDC_BATCH_APPLY_VISIBLE),visible ? TRUE : FALSE);
+    if(!fence.current()) return;
+    EnableWindow(GetDlgItem(fence.dialog,IDC_BATCH_APPLY_ALL),all ? TRUE : FALSE);
 }
 
 void publish_file_preview_gate(PreviewState& state,bool allowed) {
@@ -1007,9 +1047,13 @@ std::wstring joint_preview_blocked_hint(const NativeUnifiedPreviewDecision& gate
 
 void update_workflow_audit_hint(PreviewState& state) {
     if(!state.dialog || state.show_metadata) return;
+    const NativeWorkflowPresentationFence fence(state,state.workflow_hint_presentation_revision);
+    if(!fence.current()) return;
     const auto gate=current_unified_preview_decision(
         state,state.entries.size());
+    if(!fence.current()) return;
     publish_file_preview_gate(state,gate.preview_allowed);
+    if(!fence.current()) return;
     if(!gate.preview_allowed) {
         const auto blocked=joint_preview_blocked_hint(gate);
         SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,
@@ -3331,7 +3375,10 @@ std::wstring master_detail_filter_notice(const PreviewState& state) {
 // Every Review refresh uses the live dispatch audit, including selection,
 // Accept/Reject/Reset and Undo; a tab-switch-only suffix goes stale.
 void set_joint_preview_hint(PreviewState& state, const std::wstring& detail) {
+    const NativeWorkflowPresentationFence fence(state,state.workflow_hint_presentation_revision);
+    if(!fence.current()) return;
     const auto decision=current_unified_preview_decision(state,state.entries.size());
+    if(!fence.current()) return;
     // Prioritize the exact dispatch blocker over optional track details.
     const auto hint=decision.preview_allowed
         ? detail+master_detail_filter_notice(state)+L" "+decision.reason
@@ -3343,16 +3390,20 @@ void set_joint_preview_hint(PreviewState& state, const std::wstring& detail) {
 void update_local_review_hint(PreviewState& state) {
     if(!state.dialog || !state.show_metadata || state.show_candidate ||
        state.existing_tags_view) return;
+    const NativeWorkflowPresentationFence fence(state,state.workflow_hint_presentation_revision);
+    if(!fence.current()) return;
     const std::wstring scope_notice=native_review_action_scope_hint(
         static_cast<int>(SendDlgItemMessageW(state.dialog,
             IDC_METADATA_REVIEW_SCOPE,CB_GETCURSEL,0,0)));
+    if(!fence.current()) return;
     if(state.selected_track_index>=state.track_summaries.size()) {
         set_joint_preview_hint(state,scope_notice+
             L" No tracks match this filter. Choose All tracks to restore the full list.");
         return;
     }
-    const auto& summary=state.track_summaries[state.selected_track_index];
+    const auto summary=state.track_summaries[state.selected_track_index];
     const auto count=ListView_GetSelectedCount(state.metadata_track_list);
+    if(!fence.current()) return;
     std::wstring notice=scope_notice+L" "+native_review_scope_hint(
         static_cast<std::size_t>(count),
         summary.music_changes,summary.extended_changes,
@@ -3371,12 +3422,17 @@ void update_local_review_hint(PreviewState& state) {
        state.selected_track_index<state.entries.size() &&
        state.selected_track_index<state.analyses.size()) {
         const auto& entry=state.entries[state.selected_track_index];
-        if(entry.input.physical_source_qualified &&
-           !is_external_cue_locator(entry.input.source_path) &&
-           entry.handle->get_subsong_index()==0) {
-            const auto info=entry.handle->get_info_ref();
+        const auto handle=entry.handle;
+        const auto fingerprint=entry.input_fingerprint;
+        const bool physical=entry.input.physical_source_qualified &&
+            !is_external_cue_locator(entry.input.source_path);
+        if(physical && handle && handle->get_subsong_index()==0) {
+            if(!fence.current()) return;
+            const auto info=handle->get_info_ref();
+            if(!fence.current()) return;
             const auto original=metadata_from_file_info(info->info());
-            if(djmeta::fingerprint(original)==entry.input_fingerprint) {
+            if(!fence.current()) return;
+            if(djmeta::fingerprint(original)==fingerprint) {
                 const auto mix=djmeta::review_title_version(original);
                 if(mix.state==djmeta::TitleVersionReviewState::Candidate)
                     notice+=L" TITLE suffix '"+from_utf8(mix.suffix)+
@@ -3394,7 +3450,7 @@ void update_local_review_hint(PreviewState& state) {
                 notice+=L" TITLE/VERSION diagnostic unavailable: source changed; refresh.";
         }
     }
-    set_joint_preview_hint(state,notice);
+    if(fence.current()) set_joint_preview_hint(state,notice);
 }
 
 void update_metadata_table(PreviewState& state) {

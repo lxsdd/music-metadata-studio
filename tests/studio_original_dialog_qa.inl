@@ -19,6 +19,29 @@ LRESULT CALLBACK qa_bulk_review_dialog_hook(int code,WPARAM wp,LPARAM lp) {
     return CallNextHookEx(nullptr,code,wp,lp);
 }
 
+// Real synchronous control callbacks on the original dialog.
+struct StudioPresentationQaReentry {
+    PreviewState* state=nullptr;
+    UINT trigger=0;
+    bool fired=false;
+    bool file_scope=false;
+};
+LRESULT CALLBACK studio_presentation_qa_reentry(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& probe=*reinterpret_cast<StudioPresentationQaReentry*>(data);
+    const auto result=DefSubclassProc(window,message,wp,lp);
+    if(message==probe.trigger && !probe.fired && (message!=WM_ENABLE || wp)) {
+        probe.fired=true;
+        if(probe.file_scope) {
+            probe.state->refreshing=true;
+            update_workflow_audit_hint(*probe.state);
+        } else {
+            set_joint_preview_hint(*probe.state,L"Newer synthetic review status.");
+        }
+    }
+    return result;
+}
+
 void run_studio_original_dialog_qa(HWND dialog) {
     auto* state=reinterpret_cast<PreviewState*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
     // Each original HWND assertion gets a stable ordinal in the failure
@@ -990,6 +1013,18 @@ void run_studio_original_dialog_qa(HWND dialog) {
         // this path) must not erase the joint dispatch reason.
         update_metadata_table(*state);
         assert_display(ready);
+        {
+            const auto scope=GetDlgItem(dialog,IDC_METADATA_REVIEW_SCOPE);
+            StudioPresentationQaReentry probe{state,CB_GETCURSEL,false,false};
+            require(SetWindowSubclass(scope,studio_presentation_qa_reentry,91,
+                reinterpret_cast<DWORD_PTR>(&probe))!=FALSE);
+            update_local_review_hint(*state);
+            RemoveWindowSubclass(scope,studio_presentation_qa_reentry,91);
+            require(probe.fired && read_control(dialog,IDC_BATCH_HINT).find(
+                L"Newer synthetic review status.")==0);
+            update_local_review_hint(*state);
+            assert_display(ready);
+        }
         TabCtrl_SetCurSel(state->tabs,2);
         show_preview_page(dialog,*state,false,false);
         assert_display(ready);
@@ -1018,6 +1053,22 @@ void run_studio_original_dialog_qa(HWND dialog) {
         const auto marked_source=state->view_order.front();
         ListView_SetItemState(state->list,0,LVIS_SELECTED,LVIS_SELECTED);
         file_scope_buttons(true,true,true);
+        {
+            const auto selected_button=GetDlgItem(dialog,IDC_BATCH_APPLY_SELECTED);
+            EnableWindow(selected_button,FALSE);
+            StudioPresentationQaReentry probe{state,WM_ENABLE,false,true};
+            require(SetWindowSubclass(selected_button,studio_presentation_qa_reentry,92,
+                reinterpret_cast<DWORD_PTR>(&probe))!=FALSE);
+            update_workflow_audit_hint(*state);
+            RemoveWindowSubclass(selected_button,studio_presentation_qa_reentry,92);
+            require(probe.fired && state->refreshing);
+            file_scope_buttons(false,false,false);
+            assert_display(current_unified_preview_decision(*state,state->entries.size()));
+            state->refreshing=false;
+            update_workflow_audit_hint(*state);
+            file_scope_buttons(true,true,true);
+            assert_display(ready);
+        }
         state->layout.sort_descending=!previous_sort;
         update_table(*state);
         require(selected_native_view_ids(state->list,state->view_order)==
