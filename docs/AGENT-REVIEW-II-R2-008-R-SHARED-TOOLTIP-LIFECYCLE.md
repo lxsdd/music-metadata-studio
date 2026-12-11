@@ -10,3 +10,7 @@ Concrete defect: the child used an always-tip/topmost popup, handled hide only, 
 - tests/static_foobar_audit.py: 9e8077a044bd3e96b00442fad4f17c4570f06e8e -> 9f47ff354db97ee7fd990e278ef717af2cf1ac18
 
 New exact recipient CI pending. Actual visual popup/monitor DPI and screenreader owner acceptance separate; independent second review OPEN; performance NOT_MEASURED. Prior intermittent SDK report failure did not recur, root cause not confirmed. No new workflow, production mutation, protected operation or release.
+
+## Static audit ordering repair
+
+Exact R2-008 R 67ff733c9956a1acb828e24fba5a1c75b16a32c1 native push 48785790075 and PR 48785801167 stopped at static-audit before host tests (jobs 149985674225/149985711449). Actual log: line 1745, `NameError: name 'precision' is not defined`. Corrected only placement of the identical child-tooltip assertions after the existing single `precision` source read; parent checks remain in place. Verified unique block and declaration order; no assertion removed, no product source altered. Static audit blob 9f47ff354db97ee7fd990e278ef717af2cf1ac18 -> 8b434e3dc7b02cca926beb0880e8fa6197e17857. New exact CI required, not yet attested. Prior red evidence retained.

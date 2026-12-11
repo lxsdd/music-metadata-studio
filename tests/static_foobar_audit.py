@@ -1742,20 +1742,6 @@ studio_tooltip_dismiss=batch_rules_guard.split("void dismiss_workspace_tooltips(
 for marker in ("state.history_list", "dismiss_studio_precision_cue_tooltips(state.dialog)",
                "!state.retired", "g_workspace==state.dialog"):
     assert marker in studio_tooltip_dismiss, "Missing shared Studio tooltip dismissal: "+marker
-precision_help=precision.split("void install_precision_tooltips(",1)[1].split(
-    "std::wstring from_utf8(",1)[0]
-for marker in ("WS_POPUP | TTS_NOPREFIX", "TTDT_INITIAL,600", "TTDT_RESHOW,200",
-               "TTDT_AUTOPOP,5200", "native_workspace_pop_tooltips(state.tooltips",
-               "IDC_PRECISION_TRACK_TABLE"):
-    assert marker in precision_help, "Missing shared Precision tooltip behavior: "+marker
-assert "TTS_ALWAYSTIP" not in precision_help and "WS_EX_TOPMOST" not in precision_help
-precision_popup_owner=precision.split("void dismiss_studio_precision_cue_tooltips(",1)[1].split(
-    "std::wstring studio_precision_cue_audit_summary(",1)[0]
-for marker in ("studio_precision_cue_view(studio)", "g_precision_owner",
-               "precision_workspace_is_current(pane,lease.get())", "dismiss_precision_tooltips(*lease)"):
-    assert marker in precision_popup_owner, "Missing exact owner tooltip dispatch: "+marker
-assert "if(native_workspace_dismisses_tooltip(message,wp) ||" in precision
-assert "dismiss_precision_tooltips(*state);" in precision
 
 # Search-button hover help must follow the chosen online source rather
 # than leaving Beatport-only instructions visible on MusicBrainz/Discogs.
@@ -3193,6 +3179,21 @@ print("PASS: all-track native physical postimage audit, fresh identity and immut
 # Combined Studio/CUE source must retain one component entry and both original
 # dialog procedures. The second host smoke is a disposable read-only QA build.
 precision = (foobar / "precision_cue_workspace.cpp").read_text(encoding="utf-8")
+# Shared child tooltip policy checks require the canonical Precision source above.
+precision_help=precision.split("void install_precision_tooltips(",1)[1].split(
+    "std::wstring from_utf8(",1)[0]
+for marker in ("WS_POPUP | TTS_NOPREFIX", "TTDT_INITIAL,600", "TTDT_RESHOW,200",
+               "TTDT_AUTOPOP,5200", "native_workspace_pop_tooltips(state.tooltips",
+               "IDC_PRECISION_TRACK_TABLE"):
+    assert marker in precision_help, "Missing shared Precision tooltip behavior: "+marker
+assert "TTS_ALWAYSTIP" not in precision_help and "WS_EX_TOPMOST" not in precision_help
+precision_popup_owner=precision.split("void dismiss_studio_precision_cue_tooltips(",1)[1].split(
+    "std::wstring studio_precision_cue_audit_summary(",1)[0]
+for marker in ("studio_precision_cue_view(studio)", "g_precision_owner",
+               "precision_workspace_is_current(pane,lease.get())", "dismiss_precision_tooltips(*lease)"):
+    assert marker in precision_popup_owner, "Missing exact owner tooltip dispatch: "+marker
+assert "if(native_workspace_dismisses_tooltip(message,wp) ||" in precision
+assert "dismiss_precision_tooltips(*state);" in precision
 assert "precision_context_menu" not in precision
 assert "open_studio_precision_cue_generator" in precision
 assert "run_precision_original_dialog_qa" in precision
