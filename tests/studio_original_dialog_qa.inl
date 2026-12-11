@@ -35,8 +35,12 @@ void CALLBACK qa_visible_help_modal_tick(HWND window,UINT,UINT_PTR timer,DWORD) 
        !qa_help_modal_owner || !qa_bulk_review_dialog_action) return;
     if(!IsWindowVisible(window)) return;
     const HWND button=GetDlgItem(window,IDOK);
-    if(!button || !IsWindowEnabled(button)) {
-        qa_help_phase(L"Studio QA Help: awaiting OK control");
+    if(!button) {
+        qa_help_phase(L"Studio QA Help: missing Close control");
+        return;
+    }
+    if(!IsWindowEnabled(button)) {
+        qa_help_phase(L"Studio QA Help: disabled Close control");
         return;
     }
     KillTimer(window,timer);
@@ -235,7 +239,22 @@ void run_studio_original_dialog_qa(HWND dialog) {
             int reply=answer;
             try {
                 if(answer==IDOK) {
-                    require(GetDlgItem(modal,IDOK)!=nullptr);
+                    const HWND guide=GetDlgItem(modal,IDC_WORKSPACE_HELP_TEXT);
+                    const HWND close=GetDlgItem(modal,IDOK);
+                    require(guide && close && IsWindowVisible(guide) &&
+                        IsWindowEnabled(guide) && IsWindowVisible(close) && IsWindowEnabled(close));
+                    const auto style=GetWindowLongPtrW(guide,GWL_STYLE);
+                    require((style&(ES_MULTILINE|ES_READONLY|WS_VSCROLL|WS_TABSTOP))==
+                        (ES_MULTILINE|ES_READONLY|WS_VSCROLL|WS_TABSTOP));
+                    require(LOWORD(SendMessageW(modal,DM_GETDEFID,0,0))==IDOK);
+                    const auto guide_text=read_control(modal,IDC_WORKSPACE_HELP_TEXT);
+                    for(const auto* heading:{L"1. Find & compare",L"2. Review proposals",
+                        L"3. Plan file locations",L"4. History",L"Precision CUE (optional)",
+                        L"ALL FIVE WORKSPACE VIEWS ARE PREVIEW-ONLY"})
+                        require(guide_text.find(heading)!=std::wstring::npos);
+                    require(guide_text.size()>3000);
+                    SendMessageW(guide,WM_CHAR,L'X',0);
+                    require(read_control(modal,IDC_WORKSPACE_HELP_TEXT)==guide_text);
                 } else {
                     require(GetDlgItem(modal,IDYES) && GetDlgItem(modal,IDNO));
                     require(LOWORD(SendMessageW(modal,DM_GETDEFID,0,0))==IDNO);

@@ -25,6 +25,7 @@
 #include "review_grid_controls.h"
 #include "metadata_adapter.h"
 #include "resource.h"
+#include "workspace_help_dialog.h"
 #include "routing_preview.h"
 #include "rules_runtime.h"
 #include "titleformat_planner.h"
@@ -8119,7 +8120,7 @@ void update_workspace_search_tooltip(PreviewState& state) {
 }
 
 void show_workspace_help(HWND dialog) {
-    MessageBoxW(dialog,
+    show_native_workspace_help(dialog,core_api::get_my_instance(),
         L"1. Find & compare\n"
         L"Select a track on the left. Its TITLE is already in the search box. "
         L"Choose Discogs or MusicBrainz and click Search. Discogs tries "
@@ -8206,8 +8207,7 @@ void show_workspace_help(HWND dialog) {
         L"pending work and reloads the SAME selected tracks. Close Studio and "
         L"open it again in foobar to work on a different selection.\n\n"
         L"ALL FIVE WORKSPACE VIEWS ARE PREVIEW-ONLY: audio files, CUE, tags "
-        L"and timestamps are never changed by these actions.",
-        L"How to use Music Metadata Studio",MB_OK|MB_ICONINFORMATION);
+        L"and timestamps are never changed by these actions.");
 }
 
 // Only immutable path/token strings cross into the worker. The thread has
