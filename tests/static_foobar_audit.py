@@ -1363,6 +1363,19 @@ if ('native_review_scope_hint(' not in batch_table_dialog or
     'ListView_GetSelectedCount(state.metadata_track_list)' not in batch_table_dialog or
     'native_review_scope_hint(' not in gui_test):
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: current-track versus batch scope hint missing")
+# Keep the existing dispatch audit authoritative, including nested native presentation.
+presentation_fence=batch_table_dialog.split("struct NativeWorkflowPresentationFence",1)[1].split(
+    "void publish_file_preview_gate(",1)[0]
+for marker in ("live_sequence==sequence", "state.workflow_revision==workflow",
+               "state.online_context_version.matches(context)", "state.selected_track_index==source",
+               "state.file_scope_presentation_revision", "if(!fence.current()) return;"):
+    assert marker in presentation_fence, "Missing current native presentation fence: "+marker
+review_hint=batch_table_dialog.split("void update_local_review_hint(",1)[1].split(
+    "void update_metadata_table(",1)[0]
+for marker in ("state.workflow_hint_presentation_revision", "const auto handle=entry.handle",
+               "const auto fingerprint=entry.input_fingerprint",
+               "if(fence.current()) set_joint_preview_hint(state,notice)"):
+    assert marker in review_hint, "Missing current review hint fence: "+marker
 if ('native_master_track_deselected(' not in batch_table_dialog or
     'update_local_review_hint(*state)' not in batch_table_dialog or
     'notified_master_deselections' not in gui_test):
