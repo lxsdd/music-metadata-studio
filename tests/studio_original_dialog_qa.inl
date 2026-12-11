@@ -1978,10 +1978,10 @@ void run_studio_original_dialog_qa(HWND dialog) {
             const auto browser_modal_context=state->online_context_version.current();
             const auto browser_modal_detail=read_control(dialog,IDC_RULE_BROWSER_DETAIL);
             const auto browser_modal_clipboard=read_manual_clipboard_text(dialog);
-            for(const auto help:{true,false}) {
-                const int action=help?IDC_BATCH_HELP:IDC_BATCH_REFRESH;
-                modal_review(help?L"How to use Music Metadata Studio":L"Refresh preview only",
-                    help?IDOK:IDNO,[&] {
+            for(const auto open_help:{true,false}) {
+                const int action=open_help?IDC_BATCH_HELP:IDC_BATCH_REFRESH;
+                modal_review(open_help?L"How to use Music Metadata Studio":L"Refresh preview only",
+                    open_help?IDOK:IDNO,[&] {
                         require(state->receipt_modal_active && state->rule_browser && !state->rule_browser->applied);
                         SendMessageW(dialog,WM_ACTIVATE,WA_ACTIVE,0);
                         browser_apply(); // nested parent command is inert
@@ -2149,10 +2149,10 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 read_control(dialog,IDC_BATCH_PLAN_REVIEW).find(L"Preview impact before copying JSON")!=std::wstring::npos);
             const auto editor_modal_context=state->online_context_version.current();
             const auto editor_modal_report=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
-            for(const auto help:{true,false}) {
-                const int action=help?IDC_BATCH_HELP:IDC_BATCH_REFRESH;
-                modal_review(help?L"How to use Music Metadata Studio":L"Refresh preview only",
-                    help?IDOK:IDNO,[&] {
+            for(const auto open_help:{true,false}) {
+                const int action=open_help?IDC_BATCH_HELP:IDC_BATCH_REFRESH;
+                modal_review(open_help?L"How to use Music Metadata Studio":L"Refresh preview only",
+                    open_help?IDOK:IDNO,[&] {
                         require(state->receipt_modal_active && state->rule_editor && !IsWindowEnabled(editor_copy_button));
                         SendMessageW(dialog,WM_ACTIVATE,WA_ACTIVE,0);
                         editor_send(IDC_RULE_DRAFT_RESET);
@@ -3374,10 +3374,10 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     plan_bounds.bottom<=button_bounds.top);
             const auto plan_modal_context=state->online_context_version.current();
             const auto plan_modal_revision=state->workflow_revision;
-            for(const auto help:{true,false}) {
-                const int action=help?IDC_BATCH_HELP:IDC_BATCH_REFRESH;
-                modal_review(help?L"How to use Music Metadata Studio":L"Refresh preview only",
-                    help?IDOK:IDNO,[&] {
+            for(const auto open_help:{true,false}) {
+                const int action=open_help?IDC_BATCH_HELP:IDC_BATCH_REFRESH;
+                modal_review(open_help?L"How to use Music Metadata Studio":L"Refresh preview only",
+                    open_help?IDOK:IDNO,[&] {
                         require(state->receipt_modal_active && state->plan_review_visible);
                         SendMessageW(dialog,WM_ACTIVATE,WA_ACTIVE,0);
                         audit_command();
