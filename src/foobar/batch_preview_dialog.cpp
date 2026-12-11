@@ -25,6 +25,7 @@
 #include "review_grid_controls.h"
 #include "metadata_adapter.h"
 #include "resource.h"
+#include "workspace_help_dialog.h"
 #include "routing_preview.h"
 #include "rules_runtime.h"
 #include "titleformat_planner.h"
@@ -291,6 +292,7 @@ struct PreviewState {
     std::vector<HWND> precision_hidden_controls;
     // Explicit, session-only review surface in the existing File plan tab.
     bool plan_review_visible=false;
+    bool receipt_modal_active=false; // only the owned Help/Refresh prompt
     bool rule_report_visible=false;
     struct DetachedRuleEditor {
         djmeta::Rule baseline;
@@ -2058,12 +2060,14 @@ std::wstring native_sdk_target_review(const SdkTargetSample& sample) {
     return sdk_batch_lexical_collision_review(sample)+text;
 }
 
-void show_workflow_audit(HWND dialog,PreviewState& state) {
-    if(state.plan_review_visible) {
+void show_workflow_audit(HWND dialog,PreviewState& state,bool refresh_visible=false) {
+    if(state.plan_review_visible && !refresh_visible) {
         hide_plan_review(state);
         SetFocus(state.list);
         return;
     }
+    if(refresh_visible && (!state.plan_review_visible || state.rule_report_visible))
+        throw std::invalid_argument("Plan review is no longer visible.");
     if(dialog!=state.dialog || !IsWindow(state.plan_review) || state.stale ||
        state.refreshing || !state.tabs || TabCtrl_GetCurSel(state.tabs)!=2 ||
        state.show_metadata || state.precision_page_visible)
@@ -2107,6 +2111,20 @@ void show_workflow_audit(HWND dialog,PreviewState& state) {
     }
     if(text.size()>65536)
         throw std::invalid_argument("Plan review exceeds its display bound; use Copy audit.");
+    if(refresh_visible) {
+        if(!state.plan_review_visible || state.rule_report_visible)
+            throw std::invalid_argument("Plan review changed during validation.");
+        // Recompute the same original full audit and SDK target observations.
+        // Identical text keeps the user's selection and scroll position.
+        if(read_control(dialog,IDC_BATCH_PLAN_REVIEW)!=text) {
+            fence.require_current();
+            if(!SetWindowTextW(state.plan_review,text.c_str()) ||
+               GetWindowTextLengthW(state.plan_review)!=static_cast<int>(text.size()))
+                throw std::runtime_error("Cannot refresh native plan review.");
+        }
+        fence.require_current();
+        return;
+    }
     std::vector<HWND> hidden;
     for(HWND child=GetWindow(dialog,GW_CHILD);child;
         child=GetWindow(child,GW_HWNDNEXT)) {
@@ -7753,6 +7771,42 @@ bool same_workspace_selection(const PreviewState& state,
     return true;
 }
 
+// Help and the default-No Refresh prompt are owned, synchronous dialogs.
+// A return from either is not an external activation or permission to
+// discard dirty rule input. The original source/rules fence still wins.
+int run_owned_receipt_modal(PreviewState& state,const std::function<int()>& invoke) {
+    if(state.receipt_modal_active) return IDCANCEL;
+    if(!state.plan_review_visible) return invoke();
+    const NativeWorkflowAuditFence fence(state);
+    fence.require_current();
+    struct ReceiptModalScope {
+        PreviewState& state;
+        explicit ReceiptModalScope(PreviewState& value):state(value) { state.receipt_modal_active=true; }
+        ~ReceiptModalScope() { state.receipt_modal_active=false; }
+    } scope(state);
+    const int answer=invoke();
+    // Yes on Refresh takes its existing explicit reload path. Help and No
+    // must verify the live receipt before preserving it, including a fresh
+    // full File plan report (not just cached target observations).
+    if(answer!=IDYES && !state.retired && g_workspace_owner==fence.lease &&
+       g_workspace==fence.dialog && state.plan_review_visible) {
+        try {
+            fence.require_current();
+            revalidate_workspace(state,true);
+            if(!state.retired && state.plan_review_visible) {
+                fence.require_current();
+                if(!state.rule_report_visible) show_workflow_audit(state.dialog,state,true);
+            }
+        } catch(...) {
+            if(!state.retired && g_workspace_owner==fence.lease && g_workspace==fence.dialog) {
+                hide_plan_review(state);
+                SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,L"Review evidence changed; reopen the preview. No writes.");
+            }
+        }
+    }
+    return answer;
+}
+
 void refresh_workspace_snapshot(PreviewState& state) {
 #if defined(MMS_ENABLE_PHYSICAL_WRITES)
     if(state.physical_write_pending->load())
@@ -7762,14 +7816,14 @@ void refresh_workspace_snapshot(PreviewState& state) {
     const HWND dialog=state.dialog;
     const auto generation=state.workspace_generation;
     const auto owner=reinterpret_cast<LONG_PTR>(&state);
-    if (MessageBoxW(dialog,
+    if (run_owned_receipt_modal(state,[&] { return MessageBoxW(dialog,
             L"Reload the tracks already open in Music Metadata Studio?\n\n"
             L"All preview decisions, MusicBrainz hits, pasted comparisons and "
             L"file-location plans will be discarded.\n\n"
             L"To work on different tracks, close Studio and open it again "
             L"from their foobar context menu.\n\n"
             L"No music files or tags will be changed.",
-            L"Refresh preview only",MB_ICONQUESTION|MB_YESNO|MB_DEFBUTTON2)
+            L"Refresh preview only",MB_ICONQUESTION|MB_YESNO|MB_DEFBUTTON2); })
         != IDYES) return;
     // MessageBox pumps messages. The old model may already be destroyed;
     // inspect only captured scalars and live HWND identity before touching it.
@@ -8066,7 +8120,7 @@ void update_workspace_search_tooltip(PreviewState& state) {
 }
 
 void show_workspace_help(HWND dialog) {
-    MessageBoxW(dialog,
+    show_native_workspace_help(dialog,core_api::get_my_instance(),
         L"1. Find & compare\n"
         L"Select a track on the left. Its TITLE is already in the search box. "
         L"Choose Discogs or MusicBrainz and click Search. Discogs tries "
@@ -8153,8 +8207,7 @@ void show_workspace_help(HWND dialog) {
         L"pending work and reloads the SAME selected tracks. Close Studio and "
         L"open it again in foobar to work on a different selection.\n\n"
         L"ALL FIVE WORKSPACE VIEWS ARE PREVIEW-ONLY: audio files, CUE, tags "
-        L"and timestamps are never changed by these actions.",
-        L"How to use Music Metadata Studio",MB_OK|MB_ICONINFORMATION);
+        L"and timestamps are never changed by these actions.");
 }
 
 // Only immutable path/token strings cross into the worker. The thread has
@@ -11528,6 +11581,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         return TRUE;
     }
     if (message == WM_ACTIVATE && LOWORD(wp)!=WA_INACTIVE) {
+        // The owned modal wrapper revalidates the full receipt on return.
+        if(state->receipt_modal_active) return FALSE;
         // Do not present an old receipt as live after another application
         // or foobar window had a chance to change the underlying files.
         hide_plan_review(*state);
@@ -13112,6 +13167,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     }
 
     if (message != WM_COMMAND) return FALSE;
+    if(state->receipt_modal_active) return TRUE;
     const int id = LOWORD(wp);
     const auto native_command = native_preview_command(message, wp);
     const auto check_scope=native_workspace_command_check_scope(
@@ -13218,7 +13274,9 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         // navigation and Refresh/Help/Close keep the ordinary lifecycle.
         if(id!=IDC_BATCH_REFRESH && id!=IDC_BATCH_HELP && id!=IDCANCEL)
             return TRUE;
-        hide_plan_review(*state);
+        // Help and declined Refresh preserve the current input. The owned
+        // modal wrapper rechecks evidence; affirmative Refresh retires it.
+        if(id==IDCANCEL) hide_plan_review(*state);
     }
     if(cue_inspection_navigation && g_cue_target_job) {
         if(state->cue_target_job==g_cue_target_job)
@@ -13244,8 +13302,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             return TRUE;
         }
         // Copy commands always run the fresh existing whole-batch audit.
-        // Any other command retires the captured receipt before dispatch.
-        if(id!=IDC_BATCH_COPY_AUDIT && id!=IDC_BATCH_COPY_ISSUES)
+        // Help and Refresh keep the receipt until their owned modal returns.
+        // Other commands retain the existing retirement policy.
+        if(id!=IDC_BATCH_COPY_AUDIT && id!=IDC_BATCH_COPY_ISSUES &&
+           id!=IDC_BATCH_HELP && id!=IDC_BATCH_REFRESH)
             hide_plan_review(*state);
     }
     try {
@@ -13450,7 +13510,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             return TRUE;
         }
         if (id == IDC_BATCH_HELP && HIWORD(wp) == BN_CLICKED) {
-            show_workspace_help(dialog);
+            run_owned_receipt_modal(*state,[&] { show_workspace_help(dialog); return IDOK; });
             return TRUE;
         }
         if(id==IDC_ONLINE_DATE_TARGET && HIWORD(wp)==CBN_SELCHANGE) {

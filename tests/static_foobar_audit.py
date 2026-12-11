@@ -232,6 +232,28 @@ for token in ("master_search_path(core)", "type=master",
 if "auto_query?local_album:std::string{},true" not in batch_rules_guard:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: native Discogs master opt-in missing")
 
+# Owned Help and default-No Refresh cannot retire a receipt before consent.
+modal_receipt=batch_rules_guard.split("int run_owned_receipt_modal(",1)[1].split("void refresh_workspace_snapshot(",1)[0]
+for marker in ("NativeWorkflowAuditFence fence(state)", "state.receipt_modal_active=true", "state.receipt_modal_active=false", "answer!=IDYES", "revalidate_workspace(state,true)", "show_workflow_audit(state.dialog,state,true)"):
+    assert marker in modal_receipt, "Missing owned receipt modal fence: "+marker
+assert "if(state->receipt_modal_active) return FALSE;" in batch_rules_guard
+assert "if(state->receipt_modal_active) return TRUE;" in batch_rules_guard
+assert "run_owned_receipt_modal(*state,[&] { show_workspace_help(dialog); return IDOK; })" in batch_rules_guard
+assert "if(id==IDCANCEL) hide_plan_review(*state);" in batch_rules_guard
+# Help is the only auxiliary dialog on this route, not a blocking Studio
+# preview. The modeless-preview prohibition below is unchanged.
+help_source=(foobar / "workspace_help_dialog.h").read_text(encoding="utf-8")
+help_resource=(foobar / "component.rc").read_text(encoding="utf-8").split("IDD_WORKSPACE_HELP DIALOGEX",1)[1]
+for marker in ("MAKEINTRESOURCEW(IDD_WORKSPACE_HELP)", "workspace_help_dialog_proc",
+               "WM_INITDIALOG", "IDC_WORKSPACE_HELP_TEXT", "EM_SCROLLCARET",
+               "EndDialog(window,IDOK)", "DialogBoxParamW("):
+    assert marker in help_source, "Missing native help control: "+marker
+assert "show_native_workspace_help(dialog,core_api::get_my_instance()," in batch_rules_guard
+assert "ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP" in help_resource
+assert 'DEFPUSHBUTTON   "Close", IDOK' in help_resource
+assert "DS_MODALFRAME" in help_resource
+for forbidden_help in ("PreviewState", "metadb_io", "GENERIC_WRITE", "WriteFile(", "WM_COMMAND,MAKEWPARAM(IDC_BATCH"):
+    assert forbidden_help not in help_source, "Help entered product mutation path: "+forbidden_help
 # Refresh cancellation is only permitted after affirmative confirmation.
 refresh_source = batch_rules_guard.split("void refresh_workspace_snapshot(PreviewState& state)",1)[1]
 refresh_source = refresh_source.split("// Native context help",1)[0]

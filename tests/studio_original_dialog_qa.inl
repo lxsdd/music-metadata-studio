@@ -19,6 +19,62 @@ LRESULT CALLBACK qa_bulk_review_dialog_hook(int code,WPARAM wp,LPARAM lp) {
     return CallNextHookEx(nullptr,code,wp,lp);
 }
 
+// Help QA binds to the real dialog after WM_INITDIALOG rather than
+// foreground activation or an unowned thread timer. The dialog's own
+// timer delivers the test action in its modal loop. Diagnostic phases
+// are restricted to the disposable QA workspace title.
+thread_local HWND qa_help_modal_owner=nullptr;
+thread_local HWND qa_help_modal_window=nullptr;
+constexpr UINT_PTR kQaHelpTimer=0x4D4D53;
+void qa_help_phase(const wchar_t* phase) {
+    if(qa_help_modal_owner && IsWindow(qa_help_modal_owner))
+        SetWindowTextW(qa_help_modal_owner,phase);
+}
+void CALLBACK qa_visible_help_modal_tick(HWND window,UINT,UINT_PTR timer,DWORD) {
+    if(window!=qa_help_modal_window || timer!=kQaHelpTimer ||
+       !qa_help_modal_owner || !qa_bulk_review_dialog_action) return;
+    if(!IsWindowVisible(window)) return;
+    const HWND button=GetDlgItem(window,IDOK);
+    if(!button) {
+        qa_help_phase(L"Studio QA Help: missing Close control");
+        return;
+    }
+    if(!IsWindowEnabled(button)) {
+        qa_help_phase(L"Studio QA Help: disabled Close control");
+        return;
+    }
+    KillTimer(window,timer);
+    qa_help_phase(L"Studio QA Help: running modal assertions");
+    auto action=std::move(qa_bulk_review_dialog_action);
+    qa_bulk_review_dialog_action={};
+    action(window);
+}
+LRESULT CALLBACK qa_help_modal_init_hook(int code,WPARAM wp,LPARAM lp) {
+    if(code>=0 && qa_help_modal_owner && qa_bulk_review_dialog_action &&
+       !qa_help_modal_window && lp) {
+        const auto& notice=*reinterpret_cast<const CWPRETSTRUCT*>(lp);
+        if(notice.message==WM_INITDIALOG) {
+            const HWND window=notice.hwnd;
+            wchar_t title[128]{},class_name[32]{};
+            GetWindowTextW(window,title,128);
+            GetClassNameW(window,class_name,32);
+            if(std::wstring_view(title)==qa_review_modal_title &&
+               std::wstring_view(class_name)==L"#32770") {
+                if(GetWindow(window,GW_OWNER)!=qa_help_modal_owner &&
+                   GetAncestor(window,GA_ROOTOWNER)!=qa_help_modal_owner) {
+                    qa_help_phase(L"Studio QA Help: unexpected modal owner");
+                } else {
+                    qa_help_modal_window=window;
+                    qa_help_phase(L"Studio QA Help: dialog initialized");
+                    if(!SetTimer(window,kQaHelpTimer,15,qa_visible_help_modal_tick))
+                        qa_help_phase(L"Studio QA Help: modal timer failed");
+                }
+            }
+        }
+    }
+    return CallNextHookEx(nullptr,code,wp,lp);
+}
+
 // Real synchronous control callbacks on the original dialog.
 struct StudioPresentationQaReentry {
     PreviewState* state=nullptr;
@@ -182,19 +238,66 @@ void run_studio_original_dialog_qa(HWND dialog) {
             ++activations;
             int reply=answer;
             try {
-                require(GetDlgItem(modal,IDYES) && GetDlgItem(modal,IDNO));
-                require(LOWORD(SendMessageW(modal,DM_GETDEFID,0,0))==IDNO);
+                if(answer==IDOK) {
+                    const HWND guide=GetDlgItem(modal,IDC_WORKSPACE_HELP_TEXT);
+                    const HWND close=GetDlgItem(modal,IDOK);
+                    require(guide && close && IsWindowVisible(guide) &&
+                        IsWindowEnabled(guide) && IsWindowVisible(close) && IsWindowEnabled(close));
+                    const auto style=GetWindowLongPtrW(guide,GWL_STYLE);
+                    require((style&(ES_MULTILINE|ES_READONLY|WS_VSCROLL|WS_TABSTOP))==
+                        (ES_MULTILINE|ES_READONLY|WS_VSCROLL|WS_TABSTOP));
+                    require(LOWORD(SendMessageW(modal,DM_GETDEFID,0,0))==IDOK);
+                    const auto guide_text=read_control(modal,IDC_WORKSPACE_HELP_TEXT);
+                    for(const auto* heading:{L"1. Find & compare",L"2. Review proposals",
+                        L"3. Plan file locations",L"4. History",L"Precision CUE (optional)",
+                        L"ALL FIVE WORKSPACE VIEWS ARE PREVIEW-ONLY"})
+                        require(guide_text.find(heading)!=std::wstring::npos);
+                    require(guide_text.size()>3000);
+                    SendMessageW(guide,WM_CHAR,L'X',0);
+                    require(read_control(modal,IDC_WORKSPACE_HELP_TEXT)==guide_text);
+                } else {
+                    require(GetDlgItem(modal,IDYES) && GetDlgItem(modal,IDNO));
+                    require(LOWORD(SendMessageW(modal,DM_GETDEFID,0,0))==IDNO);
+                }
                 mutation();
-            } catch(...) {callback_error=std::current_exception(); reply=IDNO;}
-            PostMessageW(modal,WM_COMMAND,MAKEWPARAM(reply,BN_CLICKED),
-                reinterpret_cast<LPARAM>(GetDlgItem(modal,reply)));
+            } catch(...) {callback_error=std::current_exception(); reply=answer==IDOK?IDOK:IDNO;}
+            if(answer==IDOK) {
+                qa_help_phase(L"Studio QA Help: closing through native command");
+                SendMessageW(modal,WM_COMMAND,MAKEWPARAM(reply,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(GetDlgItem(modal,reply)));
+                qa_help_phase(L"Studio QA Help: close command returned");
+            } else {
+                PostMessageW(modal,WM_COMMAND,MAKEWPARAM(reply,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(GetDlgItem(modal,reply)));
+            }
         };
-        const HHOOK hook=SetWindowsHookExW(WH_CBT,qa_bulk_review_dialog_hook,nullptr,GetCurrentThreadId());
-        if(!hook) {qa_bulk_review_dialog_action={}; throw std::runtime_error("Bulk QA hook unavailable");}
+        HHOOK hook=nullptr;
+        wchar_t original_title[512]{};
+        if(answer==IDOK) {
+            GetWindowTextW(dialog,original_title,512);
+            qa_help_modal_owner=dialog;
+            qa_help_phase(L"Studio QA Help: observer armed");
+            hook=SetWindowsHookExW(WH_CALLWNDPROCRET,qa_help_modal_init_hook,nullptr,GetCurrentThreadId());
+        } else {
+            hook=SetWindowsHookExW(WH_CBT,qa_bulk_review_dialog_hook,nullptr,GetCurrentThreadId());
+        }
+        if(!hook) {
+            if(qa_help_modal_owner && IsWindow(dialog)) SetWindowTextW(dialog,original_title);
+            qa_help_modal_owner=nullptr;
+            qa_bulk_review_dialog_action={};
+            qa_review_modal_title=L"Confirm bulk metadata review";
+            throw std::runtime_error("Native modal QA observer unavailable");
+        }
         std::exception_ptr application_error;
         try {invoke();}
         catch(...) {application_error=std::current_exception();}
-        UnhookWindowsHookEx(hook); qa_bulk_review_dialog_action={};
+        UnhookWindowsHookEx(hook);
+        if(qa_help_modal_window && IsWindow(qa_help_modal_window))
+            KillTimer(qa_help_modal_window,kQaHelpTimer);
+        qa_help_modal_window=nullptr;
+        if(qa_help_modal_owner && IsWindow(dialog)) SetWindowTextW(dialog,original_title);
+        qa_help_modal_owner=nullptr;
+        qa_bulk_review_dialog_action={};
         qa_review_modal_title=L"Confirm bulk metadata review";
         if(callback_error) std::rethrow_exception(callback_error);
         if(activations==0 && application_error) std::rethrow_exception(application_error);
@@ -1969,6 +2072,26 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SetWindowTextW(browser_query,L"no-rule-with-this-unmatched-id-12345");
             require(!state->rule_browser->applied && ListView_GetItemCount(browser_list)==0 &&
                 !IsWindowEnabled(browser_list));
+            // Real Help and declined Refresh preserve a dirty filter, not
+            // a new result or an implicit rule application.
+            const auto browser_modal_context=state->online_context_version.current();
+            const auto browser_modal_detail=read_control(dialog,IDC_RULE_BROWSER_DETAIL);
+            const auto browser_modal_clipboard=read_manual_clipboard_text(dialog);
+            for(const auto open_help:{true,false}) {
+                const int action=open_help?IDC_BATCH_HELP:IDC_BATCH_REFRESH;
+                modal_review(open_help?L"How to use Music Metadata Studio":L"Refresh preview only",
+                    open_help?IDOK:IDNO,[&] {
+                        require(state->receipt_modal_active && state->rule_browser && !state->rule_browser->applied);
+                        SendMessageW(dialog,WM_ACTIVATE,WA_ACTIVE,0);
+                        browser_apply(); // nested parent command is inert
+                    },[&] { SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(action,BN_CLICKED),
+                            reinterpret_cast<LPARAM>(GetDlgItem(dialog,action))); });
+                require(!state->receipt_modal_active && state->rule_browser && !state->rule_browser->applied &&
+                    read_control(dialog,IDC_RULE_BROWSER_QUERY)==L"no-rule-with-this-unmatched-id-12345" &&
+                    read_control(dialog,IDC_RULE_BROWSER_DETAIL)==browser_modal_detail &&
+                    !IsWindowEnabled(browser_list) && state->online_context_version.matches(browser_modal_context) &&
+                    read_manual_clipboard_text(dialog)==browser_modal_clipboard);
+            }
             // Unbound or wrong-control commands cannot apply a dirty filter.
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_SEARCH,BN_CLICKED),0);
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_SEARCH,BN_CLICKED),
@@ -2123,6 +2246,23 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SetWindowTextW(editor_input,L"Edited Ω value");
             require(!IsWindowEnabled(editor_copy_button) &&
                 read_control(dialog,IDC_BATCH_PLAN_REVIEW).find(L"Preview impact before copying JSON")!=std::wstring::npos);
+            const auto editor_modal_context=state->online_context_version.current();
+            const auto editor_modal_report=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
+            for(const auto open_help:{true,false}) {
+                const int action=open_help?IDC_BATCH_HELP:IDC_BATCH_REFRESH;
+                modal_review(open_help?L"How to use Music Metadata Studio":L"Refresh preview only",
+                    open_help?IDOK:IDNO,[&] {
+                        require(state->receipt_modal_active && state->rule_editor && !IsWindowEnabled(editor_copy_button));
+                        SendMessageW(dialog,WM_ACTIVATE,WA_ACTIVE,0);
+                        editor_send(IDC_RULE_DRAFT_RESET);
+                    },[&] {editor_send(action);});
+                require(!state->receipt_modal_active && state->rule_editor &&
+                    read_control(dialog,IDC_RULE_DRAFT_REPLACEMENT)==L"Edited Ω value" &&
+                    read_control(dialog,IDC_BATCH_PLAN_REVIEW)==editor_modal_report &&
+                    !IsWindowEnabled(editor_copy_button) && state->online_context_version.matches(editor_modal_context) &&
+                    read_manual_clipboard_text(dialog)=="Keep editor clipboard" &&
+                    state->review_decisions==editor_decisions_before);
+            }
             // A resize must preserve dirty input, the displayed impact warning
             // and the disabled Copy gate. This invokes the real layout path.
             {
@@ -3331,6 +3471,22 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     GetWindowRect(state->list,&file_bounds)!=FALSE &&
                     plan_bounds.left==file_bounds.left && plan_bounds.right==file_bounds.right &&
                     plan_bounds.bottom<=button_bounds.top);
+            const auto plan_modal_context=state->online_context_version.current();
+            const auto plan_modal_revision=state->workflow_revision;
+            for(const auto open_help:{true,false}) {
+                const int action=open_help?IDC_BATCH_HELP:IDC_BATCH_REFRESH;
+                modal_review(open_help?L"How to use Music Metadata Studio":L"Refresh preview only",
+                    open_help?IDOK:IDNO,[&] {
+                        require(state->receipt_modal_active && state->plan_review_visible);
+                        SendMessageW(dialog,WM_ACTIVATE,WA_ACTIVE,0);
+                        audit_command();
+                    },[&] {SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(action,BN_CLICKED),
+                            reinterpret_cast<LPARAM>(GetDlgItem(dialog,action)));});
+                require(!state->receipt_modal_active && state->plan_review_visible && visible_style(plan_control) &&
+                    read_control(dialog,IDC_BATCH_PLAN_REVIEW)==plan_report &&
+                    state->online_context_version.matches(plan_modal_context) && state->workflow_revision==plan_modal_revision &&
+                    state->preview_history.events().size()==plan_history);
+            }
             // Back is non-mutating and restores the original native list.
             audit_command();
             review_closed();
