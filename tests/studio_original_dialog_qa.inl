@@ -2949,17 +2949,44 @@ void run_studio_original_dialog_qa(HWND dialog) {
             // the other; distinct roots and unsafe paths remain separate.
             const auto sdk_album=copy_directory/L"Album";
             const auto sdk_destination=sdk_album/L"Reviewed.wav";
-            const auto sdk_report_check=[&](std::wstring_view marker,bool collision) {
+            const auto sdk_report_check=[&](const char* scenario,std::wstring_view marker,bool collision) {
                 const auto history=state->preview_history.events().size();
                 const auto marks=selected_native_view_ids(state->list,state->view_order);
                 sdk_audit_command();
                 require(state->plan_review_visible);
                 const auto observed=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
-                require(observed.find(L"SDK literal destination observations - NOT FINAL FILEOPS")!=std::wstring::npos &&
-                        observed.find(L"SDK full staged-batch lexical collision review - ADVISORY ONLY")!=std::wstring::npos &&
-                        observed.find(L"2/2 lexical candidates; 0 unqualified; 2 collision rows in 1 groups.")!=std::wstring::npos &&
-                        observed.find(marker)!=std::wstring::npos &&
-                        (observed.find(L"BLOCKED: sampled target collision")!=std::wstring::npos)==collision);
+                // Keep every original assertion; a failure title now names the
+                // exact scenario and fixed evidence markers, never a path or report.
+                const auto has=[&](std::wstring_view value) {
+                    return observed.find(value)!=std::wstring::npos;
+                };
+                const auto check=[&](bool ok,const char* criterion) {
+                    if(!ok) {
+                        std::string detail="SDK report ";
+                        detail+=scenario; detail+=": "; detail+=criterion;
+                        const auto flag=[&](const char* name,std::wstring_view value) {
+                            if(has(value)) { detail+=" "; detail+=name; }
+                        };
+                        flag("missing",L"MISSING LITERAL TARGET");
+                        flag("existing",L"EXISTING LITERAL FILE;");
+                        flag("alias",L"BLOCKED: SOURCE ALIAS");
+                        flag("root-refused",L"BLOCKED: root/parent chain unqualified.");
+                        flag("root-recheck",L"BLOCKED: root/parent chain changed or unqualified.");
+                        flag("file-refused",L"BLOCKED: target file unqualified.");
+                        flag("unqualified",L"SDK_EVIDENCE_UNQUALIFIED");
+                        flag("parent-changed",L"SDK_EVIDENCE_PARENT_CHANGED");
+                        flag("file-changed",L"SDK_EVIDENCE_FILE_CHANGED");
+                        flag("both-changed",L"SDK_EVIDENCE_PARENT_AND_FILE_CHANGED");
+                        flag("collision",L"BLOCKED: sampled target collision");
+                        throw std::runtime_error(detail);
+                    }
+                    require(ok);
+                };
+                check(has(L"SDK literal destination observations - NOT FINAL FILEOPS"),"literal heading");
+                check(has(L"SDK full staged-batch lexical collision review - ADVISORY ONLY"),"lexical heading");
+                check(has(L"2/2 lexical candidates; 0 unqualified; 2 collision rows in 1 groups."),"lexical counts");
+                check(has(marker),"expected target outcome");
+                check(has(L"BLOCKED: sampled target collision")==collision,"physical collision");
                 sdk_audit_command();
                 require(!state->plan_review_visible &&
                     selected_native_view_ids(state->list,state->view_order)==marks &&
@@ -2969,7 +2996,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             };
             // Identical classic/modern paths and two rows share ONE pair
             // of native observations. Missing nested directory is not created.
-            sdk_report_check(L"MISSING LITERAL TARGET",true);
+            sdk_report_check("missing",L"MISSING LITERAL TARGET",true);
             require(!std::filesystem::exists(sdk_album));
             require(std::filesystem::create_directory(sdk_album));
             const std::string sdk_existing_marker="Synthetic SDK target; preserve bytes";
@@ -2985,6 +3012,27 @@ void run_studio_original_dialog_qa(HWND dialog) {
             const auto sdk_path=to_utf8(sdk_destination.native());
             const auto sdk_source=observe_literal_destination_readonly(copy_raw_path,sdk_root);
             const auto sdk_existing=observe_literal_destination_readonly(sdk_path,sdk_root);
+            // Exercise the fixed diagnostic classifications on detached copies
+            // of a real qualified observation. No filesystem mutation needed.
+            {
+                LiteralDestinationEvidence stable{sdk_existing,sdk_existing};
+                require(stable.stable() && sdk_literal_instability_reason(stable)==L"SDK_EVIDENCE_STABLE");
+                auto parent_changed=stable;
+                parent_changed.after.parents.destination_root_guard+="changed";
+                require(!parent_changed.stable() &&
+                    sdk_literal_instability_reason(parent_changed)==L"SDK_EVIDENCE_PARENT_CHANGED");
+                auto file_changed=stable;
+                file_changed.after.file.source_guard+="changed";
+                require(!file_changed.stable() &&
+                    sdk_literal_instability_reason(file_changed)==L"SDK_EVIDENCE_FILE_CHANGED");
+                parent_changed.after.file.source_guard+="changed";
+                require(!parent_changed.stable() &&
+                    sdk_literal_instability_reason(parent_changed)==L"SDK_EVIDENCE_PARENT_AND_FILE_CHANGED");
+                auto unqualified=stable;
+                unqualified.after.file.state=HostFileState::Unqualified;
+                require(!unqualified.stable() &&
+                    sdk_literal_instability_reason(unqualified)==L"SDK_EVIDENCE_UNQUALIFIED");
+            }
             require(sdk_source.qualified() && sdk_existing.qualified() &&
                     !literal_destinations_may_alias(sdk_source,sdk_existing));
             const auto sdk_wrong_root=to_utf8((copy_directory/L"Absent SDK root").native());
@@ -3033,7 +3081,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     refused_evidence.after.file.canonical_path.empty() &&
                     refused_evidence.after.file.host_physical_key.empty());
             require(sdk_pass.evidence({sdk_path,sdk_root}).stable());
-            sdk_report_check(L"EXISTING LITERAL FILE; separate review required",true);
+            sdk_report_check("existing",L"EXISTING LITERAL FILE; separate review required",true);
             {std::ifstream in(sdk_destination,std::ios::binary);
              require(std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>())==sdk_existing_marker);}
             require(std::filesystem::last_write_time(sdk_destination)==sdk_target_time);
@@ -3041,7 +3089,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             std::filesystem::create_hard_link(copy_path,sdk_destination);
             const auto sdk_alias=observe_literal_destination_readonly(sdk_path,sdk_root);
             require(sdk_alias.qualified() && literal_destinations_may_alias(sdk_source,sdk_alias));
-            sdk_report_check(L"BLOCKED: SOURCE ALIAS",true);
+            sdk_report_check("alias",L"BLOCKED: SOURCE ALIAS",true);
             require(std::filesystem::remove(sdk_destination));
             // An actual directory occupying the file leaf has a valid
             // parent chain but is not a qualified target file. Report the
@@ -3059,13 +3107,13 @@ void run_studio_original_dialog_qa(HWND dialog) {
             sdk_audit_command();
             require(!state->plan_review_visible &&
                     std::filesystem::is_directory(sdk_destination));
-            sdk_report_check(L"BLOCKED: target file unqualified.",false);
+            sdk_report_check("directory",L"BLOCKED: target file unqualified.",false);
             require(std::filesystem::remove(sdk_destination));
             require(std::filesystem::remove(sdk_album));
             const auto sdk_absent_root=copy_directory/L"Absent SDK root";
             SetDlgItemTextW(dialog,IDC_BATCH_DESTINATION,sdk_absent_root.c_str());
             stage_sdk_route(L"Album/Reviewed.wav","Album/Reviewed.wav");
-            sdk_report_check(L"BLOCKED: root/parent chain unqualified.",false);
+            sdk_report_check("absent-root",L"BLOCKED: root/parent chain unqualified.",false);
             require(!std::filesystem::exists(sdk_absent_root));
             SetDlgItemTextW(dialog,IDC_BATCH_DESTINATION,copy_directory.c_str());
             stage_sdk_route(L"Album/Reviewed.wav","Album/Reviewed.wav");

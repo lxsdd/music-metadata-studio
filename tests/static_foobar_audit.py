@@ -3366,6 +3366,12 @@ for marker in ("if(rows.size()>=8) break;", "probe_raw_destination_parent_chain_
 for forbidden in ("filesystem_target_checked", "cue_dependencies_checked", "target_key=",
                   "CreateDirectory", "MoveFile", "CopyFile", "DeleteFile"):
     assert forbidden not in sdk_targets, "SDK target sample must not authorize or mutate: "+forbidden
+# Fixed diagnostic labels must remain independent of admission and user paths.
+for marker in ("sdk_literal_instability_reason(observed)", "SDK_EVIDENCE_PARENT_CHANGED",
+               "SDK_EVIDENCE_FILE_CHANGED", "SDK_EVIDENCE_PARENT_AND_FILE_CHANGED",
+               "SDK_EVIDENCE_UNQUALIFIED"):
+    assert marker in sdk_targets, "Missing SDK evidence diagnostic: "+marker
+assert "if(!observed.stable())" in sdk_targets
 assert "capture_sdk_target_sample(state)!=sdk_sample" in batch_rules_guard
 sdk_capture=sdk_targets.split("SdkTargetSample capture_sdk_target_sample(",1)[1].split("std::string sdk_literal_target_path(",1)[0]
 assert "sample.rows.push_back" in sdk_capture and "sample.rows.size()>=8" not in sdk_capture
