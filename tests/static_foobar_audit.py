@@ -1399,6 +1399,12 @@ for marker in ("IDC_RULE_BROWSER_OPEN", "EnableWindow(browse_rules,rule_inventor
                "reinterpret_cast<HWND>(lp)!=button", "id==kNativeRuleBrowserCommand || id==IDC_RULE_BROWSER_OPEN",
                "Browse rules opens the captured rule inventory"):
     assert marker in batch_table_dialog, "Missing native rule browser entry point: "+marker
+# Rule inputs reuse native IME-aware routing, not a second keyboard dispatcher.
+for marker in ("&state->rule_browser_keyboard", "&state->rule_draft_keyboard",
+               "keyboard.ime_composing", "GetFocus()!=input", "IDC_RULE_DRAFT_PREVIEW",
+               "reinterpret_cast<HWND>(lp)!=rule_control", "was_browser && browse",
+               "GetDlgItem(state.dialog,IDC_RULE_BROWSER_LIST)}"):
+    assert marker in batch_table_dialog, "Missing native rule keyboard/control lifecycle: "+marker
 # The visible guides must distinguish review, original inventory and CUE preview.
 for guide in ("1. Find: search one track; mark 1-8 physical MP3s for Preview CUE.",
               "2. Original tags: inspect or copy; choose Music, Extended or All to review proposals.",

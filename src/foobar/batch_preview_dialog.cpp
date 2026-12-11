@@ -235,6 +235,8 @@ struct PreviewState {
     std::size_t auto_search_track = (std::numeric_limits<std::size_t>::max)();
     bool modeless_registered = false;
     NativeQueryKeyboardState query_keyboard;
+    NativeQueryKeyboardState rule_browser_keyboard;
+    NativeQueryKeyboardState rule_draft_keyboard;
     std::uint64_t workspace_generation = 0;
     std::uint64_t workflow_revision = 0; // Rebuilt route/review or CUE evidence supersedes an audit.
     std::uint64_t file_scope_presentation_revision = 0;
@@ -487,6 +489,8 @@ void hide_plan_review(PreviewState& state) {
     state.rule_report_visible=false;
     state.rule_editor.reset();
     state.rule_browser.reset();
+    state.rule_browser_keyboard={};
+    state.rule_draft_keyboard={};
     if(IsWindow(state.dialog)) {
         for(const int browser_id:{IDC_RULE_BROWSER_FILTER_LABEL,IDC_RULE_BROWSER_FILTER,
                 IDC_RULE_BROWSER_QUERY_LABEL,IDC_RULE_BROWSER_QUERY,IDC_RULE_BROWSER_SEARCH,
@@ -8000,10 +8004,10 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_BATCH_HELP,L"Open the walkthrough of all five workspace views and explain what each can and cannot do."},
         {IDC_RULE_BROWSER_OPEN,L"Inspect captured normalization rules in execution order. No rules or review decisions change."},
         {IDC_RULE_BROWSER_FILTER,L"Show all, enabled or disabled captured rules. Apply filter to refresh the read-only list."},
-        {IDC_RULE_BROWSER_QUERY,L"Filter the captured rule inventory by literal text. Apply filter before selecting a rule."},
+        {IDC_RULE_BROWSER_QUERY,L"Filter the captured rule inventory by literal text. Enter applies the filter; Escape returns to Review. No rules change."},
         {IDC_RULE_BROWSER_SEARCH,L"Validate the current review and show matching captured rules. No rule is installed."},
         {IDC_RULE_BROWSER_DETAIL,L"Read the selected captured rule or inventory overview. No active rules or tags are changed."},
-        {IDC_RULE_DRAFT_REPLACEMENT,L"Edit only the detached disabled REVIEW draft replacement. Preview impact before copying JSON."},
+        {IDC_RULE_DRAFT_REPLACEMENT,L"Edit only the detached disabled REVIEW draft replacement. Enter previews impact; Escape returns to Review without installing or copying a rule."},
         {IDC_RULE_DRAFT_PREVIEW,L"Recheck the captured sources and preview the current detached replacement. No active rule changes."},
         {IDC_RULE_DRAFT_RESET,L"Restore the original detached replacement and recheck its impact. No active rule changes."},
         {IDC_RULE_DRAFT_COPY,L"Copy the freshly validated disabled REVIEW draft as JSON. This does not install a rule."},
@@ -8036,7 +8040,8 @@ void install_workspace_tooltips(PreviewState& state) {
 void dismiss_workspace_tooltips(PreviewState& state) {
     native_workspace_pop_tooltips(state.help_tooltips,
         {state.metadata_track_list,state.metadata_list,
-         state.musicbrainz_details,state.list,state.history_list});
+         state.musicbrainz_details,state.list,state.history_list,
+         GetDlgItem(state.dialog,IDC_RULE_BROWSER_LIST)});
     // The embedded CUE page owns its own native tooltip HWNDs. Forward the
     // outer activation/close/cancel policy to the exact surviving child.
     if(!state.retired && g_workspace==state.dialog)
@@ -11086,6 +11091,15 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             ShowWindow(GetDlgItem(dialog,browser_id),SW_HIDE);
         }
         SendDlgItemMessageW(dialog,IDC_RULE_BROWSER_QUERY,EM_SETLIMITTEXT,128,0);
+        // Reuse the native IME-aware edit routing, with separate composition
+        // state for each input. Neither rule edit can launch a provider job.
+        if(!SetWindowSubclass(GetDlgItem(dialog,IDC_RULE_BROWSER_QUERY),
+              native_query_edit_keyboard_proc,1,
+              reinterpret_cast<DWORD_PTR>(&state->rule_browser_keyboard)) ||
+           !SetWindowSubclass(GetDlgItem(dialog,IDC_RULE_DRAFT_REPLACEMENT),
+              native_query_edit_keyboard_proc,1,
+              reinterpret_cast<DWORD_PTR>(&state->rule_draft_keyboard)))
+            throw std::runtime_error("Unable to attach rule keyboard actions.");
         for(const auto browser_filter:kRuleBrowserFilters) {
             const auto result=SendDlgItemMessageW(dialog,IDC_RULE_BROWSER_FILTER,CB_ADDSTRING,0,
                 reinterpret_cast<LPARAM>(native_rule_inventory_filter_label(browser_filter)));
@@ -11578,6 +11592,35 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     }
 
     if(message==kNativeQueryKeyMessage) {
+        const HWND input=reinterpret_cast<HWND>(lp);
+        const HWND browser_input=GetDlgItem(dialog,IDC_RULE_BROWSER_QUERY);
+        const HWND draft_input=GetDlgItem(dialog,IDC_RULE_DRAFT_REPLACEMENT);
+        if(input && (input==browser_input || input==draft_input)) {
+            const bool browser=input==browser_input;
+            const auto& keyboard=browser?state->rule_browser_keyboard:state->rule_draft_keyboard;
+            const bool current=browser?rule_browser_current(*state):rule_editor_current(*state);
+            if(!current || keyboard.ime_composing ||
+               state->rule_browser_busy || state->rule_editor_busy ||
+               GetFocus()!=input || !IsWindowVisible(input) || !IsWindowEnabled(input))
+                return TRUE;
+            const int action_id=browser?IDC_RULE_BROWSER_SEARCH:IDC_RULE_DRAFT_PREVIEW;
+            const HWND action_button=GetDlgItem(dialog,action_id);
+            const auto action=native_query_key_action(static_cast<UINT>(wp),
+                (GetKeyState(VK_CONTROL)&0x8000)!=0,
+                (GetKeyState(VK_SHIFT)&0x8000)!=0,
+                (GetKeyState(VK_MENU)&0x8000)!=0,true,false,false,
+                action_button && IsWindowVisible(action_button) && IsWindowEnabled(action_button));
+            if(action==NativeQueryKeyAction::Search)
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(action_id,BN_CLICKED),
+                    reinterpret_cast<LPARAM>(action_button));
+            else if(action==NativeQueryKeyAction::Close) {
+                const HWND back=GetDlgItem(dialog,IDC_BATCH_AUDIT);
+                if(back && IsWindowVisible(back) && IsWindowEnabled(back))
+                    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_AUDIT,BN_CLICKED),
+                        reinterpret_cast<LPARAM>(back));
+            }
+            return TRUE;
+        }
         // The EDIT never executes a provider action itself. Recheck the
         // currently focused native HWND, tab, request and button after the
         // synchronous notification; no implicit network on tab switches.
@@ -13073,12 +13116,16 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     }
     if(id==IDC_RULE_BROWSER_FILTER || id==IDC_RULE_BROWSER_QUERY ||
        id==IDC_RULE_BROWSER_SEARCH || id==IDC_RULE_BROWSER_DETAIL) {
+        const HWND rule_control=GetDlgItem(dialog,id);
+        if(!rule_control || reinterpret_cast<HWND>(lp)!=rule_control ||
+           !(GetWindowLongPtrW(rule_control,GWL_STYLE)&WS_VISIBLE)) return TRUE;
         if(!state->rule_browser || state->rule_browser_busy || state->checking_snapshot)
             return TRUE;
         if(!rule_browser_current(*state)) {
             hide_plan_review(*state);
             return TRUE;
         }
+        if(!IsWindowEnabled(rule_control)) return TRUE;
         try {
             if((id==IDC_RULE_BROWSER_FILTER && HIWORD(wp)==CBN_SELCHANGE) ||
                (id==IDC_RULE_BROWSER_QUERY && HIWORD(wp)==EN_CHANGE))
@@ -13096,12 +13143,16 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     if(id==IDC_RULE_DRAFT_REPLACEMENT || id==IDC_RULE_DRAFT_PREVIEW ||
        id==IDC_RULE_DRAFT_RESET || id==IDC_RULE_DRAFT_COPY) {
         // Hidden/retired controls never acquire authority through a queued command.
+        const HWND rule_control=GetDlgItem(dialog,id);
+        if(!rule_control || reinterpret_cast<HWND>(lp)!=rule_control ||
+           !(GetWindowLongPtrW(rule_control,GWL_STYLE)&WS_VISIBLE)) return TRUE;
         if(!state->rule_editor || state->rule_editor_busy || state->checking_snapshot)
             return TRUE;
         if(!rule_editor_current(*state)) {
             hide_plan_review(*state);
             return TRUE;
         }
+        if(!IsWindowEnabled(rule_control)) return TRUE;
         try {
             if(id==IDC_RULE_DRAFT_REPLACEMENT && HIWORD(wp)==EN_CHANGE) {
                 invalidate_rule_editor_report(*state);
@@ -13126,8 +13177,13 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     }
     if(state->rule_report_visible) {
         if(id==IDC_BATCH_AUDIT && HIWORD(wp)==BN_CLICKED) {
+            const bool was_browser=state->rule_browser.has_value();
             hide_plan_review(*state);
-            SetFocus(state->metadata_list);
+            if(!state->retired && g_workspace_owner==dispatch_lease && g_workspace==dialog) {
+                const HWND browse=GetDlgItem(dialog,IDC_RULE_BROWSER_OPEN);
+                SetFocus(was_browser && browse && IsWindowVisible(browse) && IsWindowEnabled(browse)
+                    ? browse : state->metadata_list);
+            }
             return TRUE;
         }
         // Never dispatch an action from a hidden Review control. Explicit
