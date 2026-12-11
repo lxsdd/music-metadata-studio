@@ -3257,6 +3257,16 @@ for marker in ("CB_GETITEMDATA", "LVM_GETITEMW", "selected_identity",
                "navigate_precision_track_selection(state)"):
     assert marker in track_reprojection, "Missing Precision track selection fence: "+marker
 assert "IDC_PRECISION_TRACK_STATUS" in precision
+precision_error=precision.split("void show_error(",1)[1].split(
+    "void show_precision_operation_failure(",1)[0]
+assert precision_error.index("invalidate_cue_copy(*state)")<precision_error.index("show_text(dialog, text)")
+operation_failure=precision.split("void show_precision_operation_failure(",1)[1].split(
+    "void bind_precision_release_review(",1)[0]
+for marker in ("state.action_revision!=action", "state.review_revision==revision",
+               "preserve_review", "state.structured_review", "SetDlgItemTextW",
+               "state.review_revision!=revision+1", "show_error(dialog,error)"):
+    assert marker in operation_failure, "Missing Precision action error fence: "+marker
+assert precision.count("show_precision_operation_failure(*state,revision,action,")==3
 precision_form=precision.split("void align_precision_form(",1)[1].split(
     "void capture_precision_window_layout(",1)[0]
 for marker in ("align_native_edit_to_action", "align_native_action_row",

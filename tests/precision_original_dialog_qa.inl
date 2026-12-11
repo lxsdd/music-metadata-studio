@@ -939,6 +939,55 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             // plan and assigned physical source; no external CUE is created.
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_COPY_CUE,BN_CLICKED),0);
             require(precision_qa_clipboard_text(dialog)==from_utf8(history_cues[0]));
+            // A denied external creation is not a review failure. Even the
+            // queued original command must retain the actual report and CUE.
+            const auto operation_revision=state->review_revision,operation_action=state->action_revision;
+            const auto report_before_failure=state->disc_report_text;
+            const auto projection_before_failure=state->track_view_order;
+            const auto assert_review_retained=[&] {
+                require(state->review_revision==operation_revision &&
+                    state->reviewed_preview_ready && state->structured_review &&
+                    state->history_preview_sequence==first_history_sequence &&
+                    state->reviewed_cues==history_cues &&
+                    state->disc_report_text==report_before_failure &&
+                    state->track_view_order==projection_before_failure &&
+                    IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_CHECKED &&
+                    IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)) &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_CUE)) &&
+                    !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_SAVE_ALL_CUES)));
+                std::wstring actual(report_before_failure.size()+1,L'\0');
+                require(GetDlgItemTextW(dialog,IDC_PRECISION_PREVIEW_TEXT,actual.data(),
+                    static_cast<int>(actual.size()))==report_before_failure.size());
+                actual.resize(report_before_failure.size());
+                require(actual==report_before_failure);
+            };
+            for(const int id:{IDC_PRECISION_SAVE_CUE,IDC_PRECISION_SAVE_ALL_CUES}) {
+                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(id,BN_CLICKED),0);
+                assert_review_retained();
+                wchar_t failure[512]{};
+                GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,failure,512);
+                require(std::wstring_view(failure).find(L"Create blocked: ")==0 &&
+                    std::wstring_view(failure).find(L"locked pending separate owner")!=std::wstring_view::npos);
+                require(precision_qa_clipboard_text(dialog)==from_utf8(history_cues[0]));
+            }
+            // Inject only an operation-failure result at its production
+            // presentation boundary; actual clipboard contention is tested
+            // separately by the shared bounded acquisition contract.
+            show_precision_operation_failure(*state,operation_revision,operation_action,true,
+                L"Copy failed: ","Synthetic clipboard contention");
+            assert_review_retained();
+            wchar_t operation_hint[512]{};
+            GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,operation_hint,512);
+            require(std::wstring_view(operation_hint)==L"Copy failed: Synthetic clipboard contention");
+            CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_UNCHECKED);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_EDITION_CONFIRMED,BN_CLICKED),0);
+            show_precision_operation_failure(*state,operation_revision,operation_action,true,
+                L"Copy failed: ","Obsolete operation");
+            GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,operation_hint,512);
+            require(std::wstring_view(operation_hint)==L"BLOCKED: confirm the reviewed edition and disc mapping." &&
+                state->history_preview_sequence==first_history_sequence && state->reviewed_cues==history_cues);
+            CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+            update_reviewed_actions(*state);
             // Real previous-owner notification during EmptyClipboard:
             // a duplicate Copy is ignored; revoked consent publishes no CUE.
             for(const bool revoke:{false,true}) {
@@ -1344,6 +1393,24 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                 SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
             }
+            // A rejected Assign replaces the report, so its previous CUE,
+            // History identity and consent must all retire together.
+            (void)preview_history_report();
+            CheckDlgButton(dialog,IDC_PRECISION_EDITION_CONFIRMED,BST_CHECKED);
+            update_reviewed_actions(*state);
+            require(IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            const auto before_bad_assign=state->reviewed_mapping;
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,static_cast<WPARAM>(-1),0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ASSIGN_DISC,BN_CLICKED),0);
+            require(!state->reviewed_preview_ready && !state->structured_review &&
+                state->reviewed_cues.empty() && state->reviewed_exports.empty() &&
+                state->history_preview_sequence==0 && state->reviewed_mapping==before_bad_assign &&
+                IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)));
+            wchar_t retired_hint[512]{};
+            GetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,retired_hint,512);
+            require(std::wstring_view(retired_hint)==L"BLOCKED: CUE preview stale or missing; review again.");
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
             const auto third_history_sequence=preview_history_report();
             { std::ofstream out(physical.physical_absolute_path,std::ios::binary|std::ios::app);
               out<<"changed"; require(out.good()); }
