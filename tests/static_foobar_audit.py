@@ -240,6 +240,16 @@ assert "if(state->receipt_modal_active) return FALSE;" in batch_rules_guard
 assert "if(state->receipt_modal_active) return TRUE;" in batch_rules_guard
 assert "run_owned_receipt_modal(*state,[&] { show_workspace_help(dialog); return IDOK; })" in batch_rules_guard
 assert "if(id==IDCANCEL) hide_plan_review(*state);" in batch_rules_guard
+assert "state.receipt_modal_tab=tab;" in modal_receipt
+assert "state.receipt_modal_tab=-1;" in modal_receipt
+assert modal_receipt.count("TabCtrl_GetCurSel(state.tabs)!=modal_tab")==2
+modal_notify=batch_rules_guard.split("// Owned Help/Refresh pumps native notifications",1)[1].split("if(header && header->idFrom==IDC_RULE_BROWSER_LIST",1)[0]
+for marker in ("state->receipt_modal_active", "header->hwndFrom==state->tabs",
+               "TCN_SELCHANGING", "TCN_SELCHANGE",
+               "TabCtrl_SetCurSel(state->tabs,state->receipt_modal_tab)",
+               "DWLP_MSGRESULT"):
+    assert marker in modal_notify, "Missing owned modal tab veto: "+marker
+assert "invalidate_online_request" not in modal_notify
 # Help is the only auxiliary dialog on this route, not a blocking Studio
 # preview. The modeless-preview prohibition below is unchanged.
 help_source=(foobar / "workspace_help_dialog.h").read_text(encoding="utf-8")
