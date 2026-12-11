@@ -182,10 +182,14 @@ void run_studio_original_dialog_qa(HWND dialog) {
             ++activations;
             int reply=answer;
             try {
-                require(GetDlgItem(modal,IDYES) && GetDlgItem(modal,IDNO));
-                require(LOWORD(SendMessageW(modal,DM_GETDEFID,0,0))==IDNO);
+                if(answer==IDOK) {
+                    require(GetDlgItem(modal,IDOK)!=nullptr);
+                } else {
+                    require(GetDlgItem(modal,IDYES) && GetDlgItem(modal,IDNO));
+                    require(LOWORD(SendMessageW(modal,DM_GETDEFID,0,0))==IDNO);
+                }
                 mutation();
-            } catch(...) {callback_error=std::current_exception(); reply=IDNO;}
+            } catch(...) {callback_error=std::current_exception(); reply=answer==IDOK?IDOK:IDNO;}
             PostMessageW(modal,WM_COMMAND,MAKEWPARAM(reply,BN_CLICKED),
                 reinterpret_cast<LPARAM>(GetDlgItem(modal,reply)));
         };
@@ -1969,6 +1973,26 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SetWindowTextW(browser_query,L"no-rule-with-this-unmatched-id-12345");
             require(!state->rule_browser->applied && ListView_GetItemCount(browser_list)==0 &&
                 !IsWindowEnabled(browser_list));
+            // Real Help and declined Refresh preserve a dirty filter, not
+            // a new result or an implicit rule application.
+            const auto browser_modal_context=state->online_context_version.current();
+            const auto browser_modal_detail=read_control(dialog,IDC_RULE_BROWSER_DETAIL);
+            const auto browser_modal_clipboard=read_manual_clipboard_text(dialog);
+            for(const auto help:{true,false}) {
+                const int action=help?IDC_BATCH_HELP:IDC_BATCH_REFRESH;
+                modal_review(help?L"How to use Music Metadata Studio":L"Refresh preview only",
+                    help?IDOK:IDNO,[&] {
+                        require(state->receipt_modal_active && state->rule_browser && !state->rule_browser->applied);
+                        SendMessageW(dialog,WM_ACTIVATE,WA_ACTIVE,0);
+                        browser_apply(); // nested parent command is inert
+                    },[&] { SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(action,BN_CLICKED),
+                            reinterpret_cast<LPARAM>(GetDlgItem(dialog,action))); });
+                require(!state->receipt_modal_active && state->rule_browser && !state->rule_browser->applied &&
+                    read_control(dialog,IDC_RULE_BROWSER_QUERY)==L"no-rule-with-this-unmatched-id-12345" &&
+                    read_control(dialog,IDC_RULE_BROWSER_DETAIL)==browser_modal_detail &&
+                    !IsWindowEnabled(browser_list) && state->online_context_version.matches(browser_modal_context) &&
+                    read_manual_clipboard_text(dialog)==browser_modal_clipboard);
+            }
             // Unbound or wrong-control commands cannot apply a dirty filter.
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_SEARCH,BN_CLICKED),0);
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_SEARCH,BN_CLICKED),
@@ -2123,6 +2147,23 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SetWindowTextW(editor_input,L"Edited Ω value");
             require(!IsWindowEnabled(editor_copy_button) &&
                 read_control(dialog,IDC_BATCH_PLAN_REVIEW).find(L"Preview impact before copying JSON")!=std::wstring::npos);
+            const auto editor_modal_context=state->online_context_version.current();
+            const auto editor_modal_report=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
+            for(const auto help:{true,false}) {
+                const int action=help?IDC_BATCH_HELP:IDC_BATCH_REFRESH;
+                modal_review(help?L"How to use Music Metadata Studio":L"Refresh preview only",
+                    help?IDOK:IDNO,[&] {
+                        require(state->receipt_modal_active && state->rule_editor && !IsWindowEnabled(editor_copy_button));
+                        SendMessageW(dialog,WM_ACTIVATE,WA_ACTIVE,0);
+                        editor_send(IDC_RULE_DRAFT_RESET);
+                    },[&] {editor_send(action);});
+                require(!state->receipt_modal_active && state->rule_editor &&
+                    read_control(dialog,IDC_RULE_DRAFT_REPLACEMENT)==L"Edited Ω value" &&
+                    read_control(dialog,IDC_BATCH_PLAN_REVIEW)==editor_modal_report &&
+                    !IsWindowEnabled(editor_copy_button) && state->online_context_version.matches(editor_modal_context) &&
+                    read_manual_clipboard_text(dialog)=="Keep editor clipboard" &&
+                    state->review_decisions==editor_decisions_before);
+            }
             // A resize must preserve dirty input, the displayed impact warning
             // and the disabled Copy gate. This invokes the real layout path.
             {
@@ -3331,6 +3372,22 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     GetWindowRect(state->list,&file_bounds)!=FALSE &&
                     plan_bounds.left==file_bounds.left && plan_bounds.right==file_bounds.right &&
                     plan_bounds.bottom<=button_bounds.top);
+            const auto plan_modal_context=state->online_context_version.current();
+            const auto plan_modal_revision=state->workflow_revision;
+            for(const auto help:{true,false}) {
+                const int action=help?IDC_BATCH_HELP:IDC_BATCH_REFRESH;
+                modal_review(help?L"How to use Music Metadata Studio":L"Refresh preview only",
+                    help?IDOK:IDNO,[&] {
+                        require(state->receipt_modal_active && state->plan_review_visible);
+                        SendMessageW(dialog,WM_ACTIVATE,WA_ACTIVE,0);
+                        audit_command();
+                    },[&] {SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(action,BN_CLICKED),
+                            reinterpret_cast<LPARAM>(GetDlgItem(dialog,action)));});
+                require(!state->receipt_modal_active && state->plan_review_visible && visible_style(plan_control) &&
+                    read_control(dialog,IDC_BATCH_PLAN_REVIEW)==plan_report &&
+                    state->online_context_version.matches(plan_modal_context) && state->workflow_revision==plan_modal_revision &&
+                    state->preview_history.events().size()==plan_history);
+            }
             // Back is non-mutating and restores the original native list.
             audit_command();
             review_closed();

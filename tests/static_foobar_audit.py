@@ -232,6 +232,14 @@ for token in ("master_search_path(core)", "type=master",
 if "auto_query?local_album:std::string{},true" not in batch_rules_guard:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: native Discogs master opt-in missing")
 
+# Owned Help and default-No Refresh cannot retire a receipt before consent.
+modal_receipt=batch_rules_guard.split("int run_owned_receipt_modal(",1)[1].split("void refresh_workspace_snapshot(",1)[0]
+for marker in ("NativeWorkflowAuditFence fence(state)", "state.receipt_modal_active=true", "state.receipt_modal_active=false", "answer!=IDYES", "revalidate_workspace(state,true)", "show_workflow_audit(state.dialog,state,true)"):
+    assert marker in modal_receipt, "Missing owned receipt modal fence: "+marker
+assert "if(state->receipt_modal_active) return FALSE;" in batch_rules_guard
+assert "if(state->receipt_modal_active) return TRUE;" in batch_rules_guard
+assert "run_owned_receipt_modal(*state,[&] { show_workspace_help(dialog); return IDOK; })" in batch_rules_guard
+assert "if(id==IDCANCEL) hide_plan_review(*state);" in batch_rules_guard
 # Refresh cancellation is only permitted after affirmative confirmation.
 refresh_source = batch_rules_guard.split("void refresh_workspace_snapshot(PreviewState& state)",1)[1]
 refresh_source = refresh_source.split("// Native context help",1)[0]
