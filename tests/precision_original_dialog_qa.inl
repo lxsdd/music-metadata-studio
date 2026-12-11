@@ -100,6 +100,16 @@ LRESULT CALLBACK precision_clipboard_qa_reentry(HWND window,UINT message,
     return DefSubclassProc(window,message,wp,lp);
 }
 
+// Observe the actual native tooltip's TTM_POP dispatch; never simulate a
+// separate tooltip or infer visibility from the model.
+struct PrecisionTooltipQaProbe { unsigned pops=0; };
+LRESULT CALLBACK precision_tooltip_qa_probe(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& probe=*reinterpret_cast<PrecisionTooltipQaProbe*>(data);
+    if(message==TTM_POP) ++probe.pops;
+    return DefSubclassProc(window,message,wp,lp);
+}
+
 // Observe real commands and forward every message to the production HWND.
 struct PrecisionKeyboardQaCommands { unsigned searches=0, lookups=0, cancels=0; };
 LRESULT CALLBACK precision_keyboard_qa_probe(HWND window,UINT message,
@@ -200,6 +210,52 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             wchar_t input[100]{};
             GetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,input,100);
             require(std::wstring(input)==L"Synthetic album");
+        }
+        // The real embedded tooltip must obey the outer modeless window
+        // lifecycle as well as local child events. Check actual native POP
+        // messages without opening a network job or changing review state.
+        {
+            require(state->tooltips && IsWindow(state->tooltips));
+            const HWND tip=state->tooltips;
+            require((GetWindowLongPtrW(tip,GWL_STYLE)&TTS_ALWAYSTIP)==0);
+            require(SendMessageW(tip,TTM_GETDELAYTIME,TTDT_INITIAL,0)==600);
+            require(SendMessageW(tip,TTM_GETDELAYTIME,TTDT_RESHOW,0)==200);
+            require(SendMessageW(tip,TTM_GETDELAYTIME,TTDT_AUTOPOP,0)==5200);
+            PrecisionTooltipQaProbe seen;
+            struct TooltipProbeCleanup {
+                HWND tip;
+                ~TooltipProbeCleanup() {
+                    if(IsWindow(tip)) RemoveWindowSubclass(tip,precision_tooltip_qa_probe,74);
+                }
+            } cleanup{tip};
+            require(SetWindowSubclass(tip,precision_tooltip_qa_probe,74,
+                reinterpret_cast<DWORD_PTR>(&seen))!=FALSE);
+            const auto before_review=state->review_revision,before_action=state->action_revision;
+            const auto negative=seen.pops;
+            dismiss_studio_precision_cue_tooltips(nullptr);
+            dismiss_studio_precision_cue_tooltips(dialog);
+            SendMessageW(studio,WM_NULL,0,0);
+            SendMessageW(dialog,WM_NULL,0,0);
+            require(seen.pops==negative);
+            const auto expect_pop=[&](HWND target,UINT message,WPARAM wp) {
+                const auto before=seen.pops;
+                SendMessageW(target,message,wp,0);
+                require(seen.pops>before);
+            };
+            expect_pop(studio,WM_ACTIVATE,WA_INACTIVE);
+            expect_pop(studio,WM_CANCELMODE,0);
+            expect_pop(dialog,WM_CANCELMODE,0);
+            expect_pop(dialog,WM_SIZE,SIZE_MINIMIZED);
+            require(state->review_revision==before_review && state->action_revision==before_action &&
+                !state->job && !state->release);
+            const auto before_hide=seen.pops;
+            select_tab(0);
+            require(seen.pops>before_hide && !IsWindowVisible(dialog));
+            select_tab(4);
+            require(IsWindowVisible(dialog) && state->tooltips==tip);
+            wchar_t preserved[100]{};
+            GetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,preserved,100);
+            require(std::wstring(preserved)==L"Synthetic album");
         }
         // Actual native child control geometry, including the collapsed
         // COMBOBOXINFO item rectangle rather than the dropdown extent.

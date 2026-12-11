@@ -363,12 +363,17 @@ void resize_precision_window_controls(Workspace& state) noexcept {
 void install_precision_tooltips(Workspace& state) noexcept {
     INITCOMMONCONTROLSEX init{sizeof(init), ICC_WIN95_CLASSES};
     if (!InitCommonControlsEx(&init)) return;
-    const HWND tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
-        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0,
+    // Use Studio's active-window help behavior. The embedded page must
+    // not keep an always-on-top tooltip over another foobar window.
+    const HWND tip = CreateWindowExW(0, TOOLTIPS_CLASSW, nullptr,
+        WS_POPUP | TTS_NOPREFIX, 0, 0, 0, 0,
         state.dialog, nullptr, core_api::get_my_instance(), nullptr);
     if (!tip) return;
     SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0,
         MulDiv(360,native_window_dpi(state.dialog),96));
+    SendMessageW(tip,TTM_SETDELAYTIME,TTDT_INITIAL,600);
+    SendMessageW(tip,TTM_SETDELAYTIME,TTDT_RESHOW,200);
+    SendMessageW(tip,TTM_SETDELAYTIME,TTDT_AUTOPOP,5200);
     static constexpr std::array<std::pair<int, const wchar_t*>, 26> hints{{
         {IDC_PRECISION_APPLE_LINK, L"Enter an exact Apple/Deezer album URL or artist and album search terms. Enter searches text or looks up a URL; Escape cancels a lookup or returns to Find. IME and modifier chords do not start requests."},
         {IDC_PRECISION_ALBUM_RESULTS, L"Select one exact album edition. Enter on the closed list looks up that candidate; Enter/Escape in the open list only accepts/cancels its selection. No CUE is approved or written."},
@@ -413,6 +418,14 @@ void install_precision_tooltips(Workspace& state) noexcept {
         }
     }
     state.tooltips = tip;
+}
+
+// The child owns its help popup and the native track table may own an
+// additional infotip. Reuse Studio's one dismissal policy, never a timer.
+void dismiss_precision_tooltips(Workspace& state) noexcept {
+    if(!precision_workspace_is_current(state.dialog,&state)) return;
+    native_workspace_pop_tooltips(state.tooltips,
+        {GetDlgItem(state.dialog,IDC_PRECISION_TRACK_TABLE)});
 }
 
 std::wstring from_utf8(std::string_view value) {
@@ -3309,6 +3322,13 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
     const auto dispatch_lease=g_precision_owner;
     auto* state = reinterpret_cast<Workspace*>(GetWindowLongPtrW(dialog, GWLP_USERDATA));
     if (!state || dispatch_lease.get()!=state || state->retired) return FALSE;
+    // The parent also forwards loss of activation. A child HWND does not
+    // necessarily receive the top-level modeless window's activation events.
+    if(native_workspace_dismisses_tooltip(message,wp) ||
+       message==WM_DPICHANGED_AFTERPARENT) {
+        dismiss_precision_tooltips(*state);
+        if(!precision_workspace_is_current(dialog,state)) return TRUE;
+    }
     if (message == WM_DPICHANGED_AFTERPARENT) {
         // The dialog manager scales DS_CONTROL fonts/controls with Studio.
         // Re-align scaled native text fields, then rebase anchors at the
@@ -3323,7 +3343,6 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
     }
     if (message == WM_SHOWWINDOW) {
         if (wp) update_reviewed_actions(*state);
-        else if (state->tooltips) SendMessageW(state->tooltips,TTM_POP,0,0);
     }
     if (message == WM_SIZE && wp != SIZE_MINIMIZED) {
         resize_precision_window_controls(*state);
@@ -3920,6 +3939,14 @@ void open_studio_precision_cue_generator(HWND studio, metadb_handle_list_cref ha
 HWND studio_precision_cue_view(HWND studio) {
     return studio && g_precision_workspace && IsWindow(g_precision_workspace) &&
         GetParent(g_precision_workspace) == studio ? g_precision_workspace : nullptr;
+}
+
+void dismiss_studio_precision_cue_tooltips(HWND studio) noexcept {
+    const HWND pane=studio_precision_cue_view(studio);
+    if(!pane) return;
+    const auto lease=g_precision_owner;
+    if(!lease || !precision_workspace_is_current(pane,lease.get())) return;
+    dismiss_precision_tooltips(*lease);
 }
 
 // Explicit Studio Audit/Copy audit shares the current native CUE decision.
