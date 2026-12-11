@@ -1380,6 +1380,14 @@ if ('native_review_scope_hint(' not in batch_table_dialog or
     'ListView_GetSelectedCount(state.metadata_track_list)' not in batch_table_dialog or
     'native_review_scope_hint(' not in gui_test):
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: current-track versus batch scope hint missing")
+# The visible guides must distinguish review, original inventory and CUE preview.
+for guide in ("1. Find: search one track; mark 1-8 physical MP3s for Preview CUE.",
+              "2. Original tags: inspect or copy; choose Music, Extended or All to review proposals.",
+              "2. Review: choose scope, accept/reject proposals, then Plan file locations.",
+              "3. File plan: choose profile and action; preview selected, visible or all tracks.",
+              "4. History: filter actions, open current evidence, or copy receipts. Nothing is replayed.",
+              "ALL FIVE WORKSPACE VIEWS ARE PREVIEW-ONLY"):
+    assert guide in batch_table_dialog, "Missing current workspace guidance: "+guide
 # Keep the existing dispatch audit authoritative, including nested native presentation.
 presentation_fence=batch_table_dialog.split("struct NativeWorkflowPresentationFence",1)[1].split(
     "void publish_file_preview_gate(",1)[0]

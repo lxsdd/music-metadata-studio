@@ -1009,6 +1009,9 @@ void run_studio_original_dialog_qa(HWND dialog) {
         TabCtrl_SetCurSel(state->tabs,1);
         show_preview_page(dialog,*state,true,false);
         assert_display(ready);
+        require(read_control(dialog,IDC_BATCH_GUIDE)==
+            L"2. Review: choose scope, accept/reject proposals, then Plan file locations.");
+        require(read_control(dialog,IDC_METADATA_GENERATE_CUE)==L"Preview CUE");
         // Ordinary Review repaint (selection, decisions and Undo all use
         // this path) must not erase the joint dispatch reason.
         update_metadata_table(*state);
@@ -1028,6 +1031,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
         TabCtrl_SetCurSel(state->tabs,2);
         show_preview_page(dialog,*state,false,false);
         assert_display(ready);
+        require(read_control(dialog,IDC_BATCH_GUIDE)==
+            L"3. File plan: choose profile and action; preview selected, visible or all tracks.");
         // Original owner-data File plan: show actual scope eligibility on
         // native controls, including mark loss after a real filter rebuild.
         // None of these gestures authorizes a file or metadata writer.
@@ -1224,6 +1229,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
         // accept insertion into an otherwise blank original-host ListView.
         TabCtrl_SetCurSel(state->tabs,3);
         show_history_page(dialog,*state);
+        require(read_control(dialog,IDC_BATCH_GUIDE)==
+            L"4. History: filter actions, open current evidence, or copy receipts. Nothing is replayed.");
         require(state->history_view_order.size()>=2);
         require(native_history_rows_match(state->history_list,state->history_visible_sequences));
         for(std::size_t row=0;row<state->history_view_order.size();++row) {
@@ -2285,6 +2292,8 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(inventory_field_count>=2 && inventory_field_count<=128);
             SendDlgItemMessageW(dialog,IDC_METADATA_FILTER,CB_SETCURSEL,3,0);
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_METADATA_FILTER,CBN_SELCHANGE),0);
+            require(read_control(dialog,IDC_BATCH_GUIDE)==
+                L"2. Original tags: inspect or copy; choose Music, Extended or All to review proposals.");
             require(state->existing_tags_view && state->existing_tag_document==copy_original_doc &&
                     state->existing_tag_view_order.size()==inventory_field_count &&
                     ListView_GetItemCount(state->metadata_list)==static_cast<int>(inventory_field_count));
