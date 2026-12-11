@@ -293,6 +293,7 @@ struct PreviewState {
     // Explicit, session-only review surface in the existing File plan tab.
     bool plan_review_visible=false;
     bool receipt_modal_active=false; // only the owned Help/Refresh prompt
+    int receipt_modal_tab=-1; // captured native tab for nested selection veto
     bool rule_report_visible=false;
     struct DetachedRuleEditor {
         djmeta::Rule baseline;
@@ -7779,11 +7780,20 @@ int run_owned_receipt_modal(PreviewState& state,const std::function<int()>& invo
     if(!state.plan_review_visible) return invoke();
     const NativeWorkflowAuditFence fence(state);
     fence.require_current();
+    const int modal_tab=state.tabs?TabCtrl_GetCurSel(state.tabs):-1;
+    if(modal_tab<0 || modal_tab>4)
+        throw std::invalid_argument("Review tab changed; reopen the preview.");
     struct ReceiptModalScope {
         PreviewState& state;
-        explicit ReceiptModalScope(PreviewState& value):state(value) { state.receipt_modal_active=true; }
-        ~ReceiptModalScope() { state.receipt_modal_active=false; }
-    } scope(state);
+        ReceiptModalScope(PreviewState& value,int tab):state(value) {
+            state.receipt_modal_tab=tab;
+            state.receipt_modal_active=true;
+        }
+        ~ReceiptModalScope() {
+            state.receipt_modal_active=false;
+            state.receipt_modal_tab=-1;
+        }
+    } scope(state,modal_tab);
     const int answer=invoke();
     // Yes on Refresh takes its existing explicit reload path. Help and No
     // must verify the live receipt before preserving it, including a fresh
@@ -7792,9 +7802,13 @@ int run_owned_receipt_modal(PreviewState& state,const std::function<int()>& invo
        g_workspace==fence.dialog && state.plan_review_visible) {
         try {
             fence.require_current();
+            if(!state.tabs || TabCtrl_GetCurSel(state.tabs)!=modal_tab)
+                throw std::invalid_argument("Review tab changed during owned dialog.");
             revalidate_workspace(state,true);
             if(!state.retired && state.plan_review_visible) {
                 fence.require_current();
+                if(!state.tabs || TabCtrl_GetCurSel(state.tabs)!=modal_tab)
+                    throw std::invalid_argument("Review tab changed during source validation.");
                 if(!state.rule_report_visible) show_workflow_audit(state.dialog,state,true);
             }
         } catch(...) {
@@ -11733,6 +11747,18 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
     }
     if (message == WM_NOTIFY) {
         const auto* header = reinterpret_cast<const NMHDR*>(lp);
+        // Owned Help/Refresh pumps native notifications as well as commands.
+        // Veto a real tab activation before it can retire the review or
+        // invalidate the online context. Recover a late selection change
+        // without publishing a new page or replacing the current hint.
+        if(header && state->receipt_modal_active &&
+           header->idFrom==IDC_BATCH_TABS && header->hwndFrom==state->tabs &&
+           (header->code==TCN_SELCHANGING || header->code==TCN_SELCHANGE)) {
+            if(header->code==TCN_SELCHANGE && state->receipt_modal_tab>=0)
+                TabCtrl_SetCurSel(state->tabs,state->receipt_modal_tab);
+            SetWindowLongPtrW(dialog,DWLP_MSGRESULT,header->code==TCN_SELCHANGING?TRUE:FALSE);
+            return TRUE;
+        }
         if(header && header->idFrom==IDC_RULE_BROWSER_LIST &&
            header->hwndFrom==GetDlgItem(dialog,IDC_RULE_BROWSER_LIST)) {
             if(state->rule_browser && !state->rule_browser_busy && !state->checking_snapshot &&

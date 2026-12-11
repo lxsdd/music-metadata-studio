@@ -304,6 +304,26 @@ void run_studio_original_dialog_qa(HWND dialog) {
         require(activations==1);
         if(application_error) std::rethrow_exception(application_error);
     };
+    const auto require_owned_modal_tab_veto=[&] {
+        const int tab=TabCtrl_GetCurSel(state->tabs);
+        const auto context=state->online_context_version.current();
+        const auto revision=state->workflow_revision;
+        const auto hint=read_control(dialog,IDC_BATCH_HINT);
+        require(state->receipt_modal_active && state->receipt_modal_tab==tab && tab>=0 && tab<=4);
+        NMHDR notice{state->tabs,IDC_BATCH_TABS,TCN_SELCHANGING};
+        require(SendMessageW(dialog,WM_NOTIFY,IDC_BATCH_TABS,
+            reinterpret_cast<LPARAM>(&notice))==TRUE);
+        // Simulate an already-changed native selection and deliver the
+        // original notification, not a call to a test-only guard.
+        const int other=tab==3?0:3;
+        TabCtrl_SetCurSel(state->tabs,other);
+        require(TabCtrl_GetCurSel(state->tabs)==other);
+        notice.code=TCN_SELCHANGE;
+        SendMessageW(dialog,WM_NOTIFY,IDC_BATCH_TABS,reinterpret_cast<LPARAM>(&notice));
+        require(TabCtrl_GetCurSel(state->tabs)==tab && state->plan_review_visible &&
+            state->online_context_version.matches(context) && state->workflow_revision==revision &&
+            read_control(dialog,IDC_BATCH_HINT)==hint);
+    };
     {
         const auto sources=state->entries.size();
         const auto first=state->entries[0].handle;
@@ -2084,6 +2104,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         require(state->receipt_modal_active && state->rule_browser && !state->rule_browser->applied);
                         SendMessageW(dialog,WM_ACTIVATE,WA_ACTIVE,0);
                         browser_apply(); // nested parent command is inert
+                        require_owned_modal_tab_veto();
                     },[&] { SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(action,BN_CLICKED),
                             reinterpret_cast<LPARAM>(GetDlgItem(dialog,action))); });
                 require(!state->receipt_modal_active && state->rule_browser && !state->rule_browser->applied &&
@@ -2255,6 +2276,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         require(state->receipt_modal_active && state->rule_editor && !IsWindowEnabled(editor_copy_button));
                         SendMessageW(dialog,WM_ACTIVATE,WA_ACTIVE,0);
                         editor_send(IDC_RULE_DRAFT_RESET);
+                        require_owned_modal_tab_veto();
                     },[&] {editor_send(action);});
                 require(!state->receipt_modal_active && state->rule_editor &&
                     read_control(dialog,IDC_RULE_DRAFT_REPLACEMENT)==L"Edited Ω value" &&
@@ -3480,6 +3502,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         require(state->receipt_modal_active && state->plan_review_visible);
                         SendMessageW(dialog,WM_ACTIVATE,WA_ACTIVE,0);
                         audit_command();
+                        require_owned_modal_tab_veto();
                     },[&] {SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(action,BN_CLICKED),
                             reinterpret_cast<LPARAM>(GetDlgItem(dialog,action)));});
                 require(!state->receipt_modal_active && state->plan_review_visible && visible_style(plan_control) &&
