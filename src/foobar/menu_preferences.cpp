@@ -216,6 +216,34 @@ djmeta::WorkspaceDefaults read_workspace_controls(HWND window) {
     return settings;
 }
 
+// Explain the existing manual startup policy, never probe a provider.
+const wchar_t* startup_mode_label(int mode) noexcept {
+    switch(mode) {
+        case 0: return L"MusicBrainz";
+        case 1: return L"Discogs";
+        case 2: return L"Beatport + Crates";
+        default: return L"Invalid choice";
+    }
+}
+
+void update_workspace_provider_explanation(HWND window) {
+    const auto selected=SendDlgItemMessageW(window,IDC_DEFAULT_ONLINE_PROVIDER,CB_GETCURSEL,0,0);
+    std::wstring text;
+    if(selected==3) {
+        const auto mode=djmeta::online::first_supported_search_mode(load_online_provider_preferences());
+        text=L"Automatic with applied source order: ";
+        text+=startup_mode_label(mode);
+        text+=L". Change the order under Online providers.";
+    } else if(selected>=0 && selected<=2) {
+        text=L"Explicit initial source: ";
+        text+=startup_mode_label(static_cast<int>(selected));
+        text+=L". The priority order does not override this choice.";
+    } else {
+        text=L"Choose a valid initial source before applying.";
+    }
+    SetDlgItemTextW(window,IDC_DEFAULT_PROVIDER_EFFECTIVE,text.c_str());
+}
+
 class WorkspacePreferencesInstance : public preferences_page_instance {
 public:
     WorkspacePreferencesInstance(fb2k::hwnd_t parent, preferences_page_callback::ptr callback)
@@ -280,6 +308,7 @@ private:
             CB_SETCURSEL, settings.routing_profile, 0);
         SendDlgItemMessageW(window, IDC_DEFAULT_SHOW_WHITESPACE,
             BM_SETCHECK, settings.show_whitespace ? BST_CHECKED : BST_UNCHECKED, 0);
+        update_workspace_provider_explanation(window);
     }
 
     static INT_PTR CALLBACK dialog_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
@@ -301,9 +330,15 @@ private:
         auto* self = reinterpret_cast<WorkspacePreferencesInstance*>(
             GetWindowLongPtrW(window, GWLP_USERDATA));
         if (!self) return FALSE;
+        if (msg == WM_SHOWWINDOW && wp) {
+            update_workspace_provider_explanation(window);
+            return FALSE;
+        }
         if (msg == WM_COMMAND) {
             const unsigned notify = HIWORD(wp);
             if (notify == CBN_SELCHANGE || notify == BN_CLICKED) {
+                if(LOWORD(wp)==IDC_DEFAULT_ONLINE_PROVIDER)
+                    update_workspace_provider_explanation(window);
                 self->state_changed();
                 return TRUE;
             }
@@ -347,7 +382,7 @@ constexpr GUID kOnlineProviderPreferencesGuid =
 
 constexpr std::array<const wchar_t*, 5> kOnlineProviderLabels = {
     L"Beatport", L"Crates", L"Discogs",
-    L"Deezer (lookup not yet available)", L"MusicBrainz"
+    L"Deezer (metadata lookup unavailable)", L"MusicBrainz"
 };
 
 djmeta::online::ProviderPreferences read_provider_order(HWND window) {
@@ -370,6 +405,49 @@ djmeta::online::ProviderPreferences read_provider_order(HWND window) {
     if (!valid_provider_preferences(edited))
         throw std::invalid_argument("Provider preference is not a permutation.");
     return edited;
+}
+
+// Capabilities only: no inferred connection, credentials or background probe.
+constexpr std::array<const wchar_t*,5> kOnlineProviderCapabilities = {
+    L"Beatport: exact public track URL or supplied track facts. No authenticated catalog search.",
+    L"Crates: public browser handoff or supplied visible facts. No native catalog API.",
+    L"Discogs: official API; personal token entered in Find for explicit lookups. No connection is attempted here.",
+    L"Deezer: pasted metadata evidence only. Precision CUE has separate duration evidence.",
+    L"MusicBrainz: official recording and release discovery, only after an explicit search."
+};
+
+void update_provider_order_explanation(HWND window) {
+    const auto row=SendDlgItemMessageW(window,IDC_PROVIDER_PRIORITY_LIST,LB_GETCURSEL,0,0);
+    bool valid=false;
+    std::wstring summary,detail;
+    try {
+        const auto order=read_provider_order(window);
+        const auto mode=djmeta::online::first_supported_search_mode(order);
+        summary=L"Staged automatic order resolves to ";
+        summary+=startup_mode_label(mode);
+        summary+=L". Applied Workspace choice: ";
+        const auto workspace=load_workspace_defaults();
+        summary+=workspace.online_provider==3?L"Automatic":startup_mode_label(workspace.online_provider);
+        summary+=L".";
+        valid=row>=0 && row<static_cast<LRESULT>(order.preferred_order.size());
+        if(valid) {
+            const auto identity=SendDlgItemMessageW(window,IDC_PROVIDER_PRIORITY_LIST,LB_GETITEMDATA,row,0);
+            if(identity<0 || identity>=static_cast<LRESULT>(kOnlineProviderCapabilities.size()))
+                throw std::invalid_argument("Invalid selected source.");
+            detail=kOnlineProviderCapabilities[static_cast<std::size_t>(identity)];
+        } else {
+            detail=L"Select a source to see how it can be used.";
+        }
+    } catch(const std::exception&) {
+        valid=false;
+        summary=L"Invalid priority order. Reset or correct it before Apply.";
+        detail=L"No source is selected for explanation.";
+    }
+    EnableWindow(GetDlgItem(window,IDC_PROVIDER_PRIORITY_UP),valid && row>0);
+    EnableWindow(GetDlgItem(window,IDC_PROVIDER_PRIORITY_DOWN),
+        valid && row+1<static_cast<LRESULT>(kOnlineProviderCapabilities.size()));
+    SetDlgItemTextW(window,IDC_PROVIDER_EFFECTIVE_ORDER,summary.c_str());
+    SetDlgItemTextW(window,IDC_PROVIDER_CAPABILITY,detail.c_str());
 }
 
 void show_provider_order(HWND window,
@@ -396,6 +474,7 @@ void show_provider_order(HWND window,
     }
     SendDlgItemMessageW(window, IDC_PROVIDER_PRIORITY_LIST,
         LB_SETCURSEL, selection, 0);
+    update_provider_order_explanation(window);
 }
 
 class ProviderPreferencesInstance : public preferences_page_instance {
@@ -475,6 +554,15 @@ private:
         auto* self = reinterpret_cast<ProviderPreferencesInstance*>(
             GetWindowLongPtrW(window, GWLP_USERDATA));
         if (!self) return FALSE;
+        if(msg==WM_SHOWWINDOW && wp) {
+            update_provider_order_explanation(window);
+            return FALSE;
+        }
+        if(msg==WM_COMMAND && LOWORD(wp)==IDC_PROVIDER_PRIORITY_LIST &&
+           HIWORD(wp)==LBN_SELCHANGE) {
+            update_provider_order_explanation(window);
+            return TRUE;
+        }
         if (msg == WM_COMMAND && HIWORD(wp) == BN_CLICKED) {
             try {
                 if (LOWORD(wp) == IDC_PROVIDER_PRIORITY_UP)
@@ -522,4 +610,112 @@ preferences_page_factory_t<OnlineProviderPreferencesPage>
     g_online_provider_preferences_factory;
 
 } // namespace
+
+#ifdef MMS_DIALOG_DISPATCH_QA
+void run_native_preferences_original_qa() {
+    const auto require=[](bool ok,const char* label) {
+        if(!ok) throw std::runtime_error(std::string("Native Preferences QA: ")+label);
+    };
+    struct DisposableParent {
+        HWND window=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,1000,600,
+            nullptr,nullptr,core_api::get_my_instance(),nullptr);
+        ~DisposableParent() { if(window) DestroyWindow(window); }
+    } parent;
+    require(parent.window!=nullptr,"hidden parent");
+    const auto saved_workspace=load_workspace_defaults();
+    const auto saved_providers=load_online_provider_preferences();
+    const auto text=[](HWND window,int id) {
+        wchar_t value[512]{};
+        GetDlgItemTextW(window,id,value,512);
+        return std::wstring(value);
+    };
+    const auto notify=[](HWND window,int id,int code) {
+        SendMessageW(window,WM_COMMAND,MAKEWPARAM(id,code),
+            reinterpret_cast<LPARAM>(GetDlgItem(window,id)));
+    };
+    {
+        auto page=fb2k::service_new<WorkspacePreferencesInstance>(
+            parent.window,preferences_page_callback::ptr{});
+        const HWND window=page->get_wnd();
+        require(window && GetDlgItem(window,IDC_DEFAULT_PROVIDER_EFFECTIVE),"workspace resource");
+        const std::array<const wchar_t*,3> names={L"MusicBrainz",L"Discogs",L"Beatport + Crates"};
+        for(int mode=0;mode<4;++mode) {
+            SendDlgItemMessageW(window,IDC_DEFAULT_ONLINE_PROVIDER,CB_SETCURSEL,mode,0);
+            notify(window,IDC_DEFAULT_ONLINE_PROVIDER,CBN_SELCHANGE);
+            const auto shown=text(window,IDC_DEFAULT_PROVIDER_EFFECTIVE);
+            if(mode==3) {
+                const auto& order=saved_providers.preferred_order;
+                const bool discogs=std::find(order.begin(),order.end(),"discogs")<
+                    std::find(order.begin(),order.end(),"musicbrainz");
+                require(shown.find(discogs?L"Automatic with applied source order: Discogs":
+                    L"Automatic with applied source order: MusicBrainz")==0,"automatic resolves applied order");
+            } else {
+                require(shown.find(std::wstring(L"Explicit initial source: ")+names[static_cast<std::size_t>(mode)])==0,
+                    "explicit mode overrides ranking");
+            }
+        }
+        // Win32 specifies (WPARAM)-1 to clear the selection; make the conversion explicit.
+        SendDlgItemMessageW(window,IDC_DEFAULT_ONLINE_PROVIDER,CB_SETCURSEL,static_cast<WPARAM>(-1),0);
+        require(SendDlgItemMessageW(window,IDC_DEFAULT_ONLINE_PROVIDER,CB_GETCURSEL,0,0)==CB_ERR,
+            "native combo selection cleared");
+        notify(window,IDC_DEFAULT_ONLINE_PROVIDER,CBN_SELCHANGE);
+        require(text(window,IDC_DEFAULT_PROVIDER_EFFECTIVE).find(L"valid initial source")!=std::wstring::npos,
+            "invalid mode blocks explanation");
+        page->reset();
+        require(read_workspace_controls(window)==djmeta::WorkspaceDefaults{} &&
+            text(window,IDC_DEFAULT_PROVIDER_EFFECTIVE).starts_with(L"Automatic with applied source order:"),
+            "reset stages defaults and updates explanation");
+        require(load_workspace_defaults()==saved_workspace,"workspace staging never persists");
+    }
+    {
+        auto page=fb2k::service_new<ProviderPreferencesInstance>(
+            parent.window,preferences_page_callback::ptr{});
+        const HWND window=page->get_wnd();
+        const HWND up=GetDlgItem(window,IDC_PROVIDER_PRIORITY_UP);
+        const HWND down=GetDlgItem(window,IDC_PROVIDER_PRIORITY_DOWN);
+        require(window && up && down && GetDlgItem(window,IDC_PROVIDER_EFFECTIVE_ORDER) &&
+            GetDlgItem(window,IDC_PROVIDER_CAPABILITY),"provider resource");
+        page->reset();
+        const auto defaults=djmeta::online::ProviderPreferences{};
+        require(read_provider_order(window)==defaults,"reset stages canonical order");
+        const std::array<const wchar_t*,5> names={L"Beatport:",L"Crates:",L"Discogs:",L"Deezer:",L"MusicBrainz:"};
+        for(int row=0;row<5;++row) {
+            SendDlgItemMessageW(window,IDC_PROVIDER_PRIORITY_LIST,LB_SETCURSEL,row,0);
+            notify(window,IDC_PROVIDER_PRIORITY_LIST,LBN_SELCHANGE);
+            require(text(window,IDC_PROVIDER_CAPABILITY).starts_with(names[static_cast<std::size_t>(row)]),
+                "capabilities bound to source identity");
+            require((IsWindowEnabled(up)!=FALSE)==(row>0) &&
+                (IsWindowEnabled(down)!=FALSE)==(row<4),"edge-sensitive move controls");
+        }
+        require(text(window,IDC_PROVIDER_EFFECTIVE_ORDER).starts_with(L"Staged automatic order resolves to Discogs"),"default automatic source");
+        notify(window,IDC_PROVIDER_PRIORITY_DOWN,BN_CLICKED);
+        require(read_provider_order(window)==defaults,"move beyond boundary inert");
+        notify(window,IDC_PROVIDER_PRIORITY_UP,BN_CLICKED);
+        notify(window,IDC_PROVIDER_PRIORITY_UP,BN_CLICKED);
+        const auto reordered=read_provider_order(window);
+        require(reordered.preferred_order[2]=="musicbrainz" &&
+            text(window,IDC_PROVIDER_EFFECTIVE_ORDER).starts_with(L"Staged automatic order resolves to MusicBrainz") &&
+            text(window,IDC_PROVIDER_CAPABILITY).starts_with(L"MusicBrainz:"),"reordered identity and effective source");
+        SendDlgItemMessageW(window,IDC_PROVIDER_PRIORITY_LIST,LB_SETCURSEL,static_cast<WPARAM>(-1),0);
+        require(SendDlgItemMessageW(window,IDC_PROVIDER_PRIORITY_LIST,LB_GETCURSEL,0,0)==LB_ERR,
+            "native list selection cleared");
+        notify(window,IDC_PROVIDER_PRIORITY_LIST,LBN_SELCHANGE);
+        require(!IsWindowEnabled(up) && !IsWindowEnabled(down) &&
+            text(window,IDC_PROVIDER_CAPABILITY).starts_with(L"Select a source"),"no-selection disables both controls");
+        notify(window,IDC_PROVIDER_PRIORITY_UP,BN_CLICKED);
+        require(read_provider_order(window)==reordered,"missing selection inert");
+        SendDlgItemMessageW(window,IDC_PROVIDER_PRIORITY_LIST,LB_SETITEMDATA,0,1);
+        SendDlgItemMessageW(window,IDC_PROVIDER_PRIORITY_LIST,LB_SETCURSEL,0,0);
+        notify(window,IDC_PROVIDER_PRIORITY_LIST,LBN_SELCHANGE);
+        require(!IsWindowEnabled(up) && !IsWindowEnabled(down) &&
+            text(window,IDC_PROVIDER_EFFECTIVE_ORDER).starts_with(L"Invalid priority order"),"invalid identity fail-closed");
+        page->reset();
+        require(read_provider_order(window)==defaults,"reset repairs staged order");
+        require(load_online_provider_preferences()==saved_providers,"provider staging never persists");
+    }
+    require(load_workspace_defaults()==saved_workspace &&
+        load_online_provider_preferences()==saved_providers,"closing pages preserves saved settings");
+}
+#endif
+
 } // namespace djmeta_foobar

@@ -33,21 +33,22 @@ BEGIN
     LTEXT           "Default file profile:", -1, 12, 86, 144, 12
     COMBOBOX        IDC_DEFAULT_ROUTE_PROFILE, 167, 82, 304, 85, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     AUTOCHECKBOX    "Show whitespace in normalization review", IDC_DEFAULT_SHOW_WHITESPACE, 12, 119, 449, 16, WS_TABSTOP
-    LTEXT           "Defaults apply to newly opened Studio windows only.", -1, 12, 147, 459, 12
-    LTEXT           "No automatic search, tag writes or remembered approvals.", -1, 12, 165, 459, 12
+    LTEXT           "", IDC_DEFAULT_PROVIDER_EFFECTIVE, 12, 141, 459, 24
+    LTEXT           "New windows only. No automatic search, tag writes or remembered approvals.", -1, 12, 171, 459, 17
 END
 
 IDD_PROVIDER_PREFERENCES DIALOGEX 0, 0, 485, 194
 STYLE DS_SETFONT | DS_CONTROL | WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT           "Preferred source order:", -1, 12, 20, 145, 12
-    LISTBOX         IDC_PROVIDER_PRIORITY_LIST, 167, 14, 216, 103, LBS_NOTIFY | WS_BORDER | WS_VSCROLL | WS_TABSTOP
-    PUSHBUTTON      "Move up", IDC_PROVIDER_PRIORITY_UP, 395, 28, 77, 21, WS_TABSTOP
-    PUSHBUTTON      "Move down", IDC_PROVIDER_PRIORITY_DOWN, 395, 58, 77, 21, WS_TABSTOP
-    LTEXT           "Ranking is a tie-breaker, never a substitute for matching the right recording or mix.", -1, 12, 128, 460, 12
-    LTEXT           "Workspace starts with the first supported source; all searches require your action.", -1, 12, 149, 460, 12
-    LTEXT           "Deezer is reserved in the priority list; native Deezer discovery is not yet available.", -1, 12, 170, 460, 12
+    LTEXT           "Preferred source order:", -1, 12, 9, 248, 12
+    LISTBOX         IDC_PROVIDER_PRIORITY_LIST, 12, 23, 248, 82, LBS_NOTIFY | WS_BORDER | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "Move up", IDC_PROVIDER_PRIORITY_UP, 269, 23, 96, 19, WS_TABSTOP
+    PUSHBUTTON      "Move down", IDC_PROVIDER_PRIORITY_DOWN, 373, 23, 99, 19, WS_TABSTOP
+    LTEXT           "", IDC_PROVIDER_CAPABILITY, 269, 48, 203, 57
+    LTEXT           "", IDC_PROVIDER_EFFECTIVE_ORDER, 12, 111, 460, 24
+    LTEXT           "Ranking breaks ties only. It never replaces recording, mix or edition evidence.", -1, 12, 141, 460, 24
+    LTEXT           "Apply saves the order. All searches remain explicit; no connection check runs here.", -1, 12, 171, 460, 18
 END
 
 IDD_BATCH_PREVIEW DIALOGEX 0, 0, 560, 396
