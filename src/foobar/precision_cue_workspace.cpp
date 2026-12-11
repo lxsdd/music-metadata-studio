@@ -532,14 +532,6 @@ void show_text(HWND dialog, std::wstring_view value) {
        state->review_revision==revision) reset_precision_track_navigation(*state);
 }
 
-void show_error(HWND dialog, std::string_view error) {
-    std::wstring text = L"Precision CUE: unable to produce a verified proposal.\r\n";
-    text += L"Nothing was changed. Please review the exact release and local files.\r\n\r\n";
-    try { text += from_utf8(error); }
-    catch (...) { text += L"Unexpected or invalid provider metadata"; }
-    show_text(dialog, text);
-}
-
 std::vector<LocalFile> capture_files(metadb_handle_list_cref handles,
     const std::vector<std::size_t>& source_ids) {
     if(source_ids.size()!=handles.get_count() ||
@@ -700,15 +692,68 @@ void invalidate_cue_copy(Workspace& state) {
     state.reviewed_optional_sources.clear();
     state.retired_review_reason.clear();
     const auto retired_revision=state.review_revision;
+    const auto lease=g_precision_owner;
+    const auto dialog=state.dialog;
+    const auto current=[&] { return lease.get()==&state &&
+        precision_workspace_is_current(dialog,&state) && state.review_revision==retired_revision; };
     reset_precision_track_navigation(state);
-    if(!precision_workspace_is_current(state.dialog,&state) || state.review_revision!=retired_revision) return;
+    if(!current()) return;
     // Consent is bound to the exact reviewed edition and disc mapping.
     // Any invalidation requires a NEW deliberate checkbox action, even if
     // a subsequent preview happens to look similar to the previous one.
-    CheckDlgButton(state.dialog, IDC_PRECISION_EDITION_CONFIRMED, BST_UNCHECKED);
-    EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_COPY_CUE), FALSE);
-    EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_SAVE_CUE), FALSE);
-    EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_SAVE_ALL_CUES), FALSE);
+    CheckDlgButton(dialog, IDC_PRECISION_EDITION_CONFIRMED, BST_UNCHECKED);
+    if(!current()) return;
+    EnableWindow(GetDlgItem(dialog, IDC_PRECISION_COPY_CUE), FALSE);
+    if(!current()) return;
+    EnableWindow(GetDlgItem(dialog, IDC_PRECISION_SAVE_CUE), FALSE);
+    if(!current()) return;
+    EnableWindow(GetDlgItem(dialog, IDC_PRECISION_SAVE_ALL_CUES), FALSE);
+    if(!current()) return;
+    SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,L"BLOCKED: CUE preview stale or missing; review again.");
+}
+
+// An error report replaces the evidence surface. Never leave Copy/consent
+// pointing at the old review after its visible and structured report is gone.
+void show_error(HWND dialog, std::string_view error) {
+    const auto lease=g_precision_owner;
+    auto* state=lease.get();
+    if(!precision_workspace_is_current(dialog,state)) return;
+    const auto action=state->action_revision;
+    if(state->reviewed_preview_ready) {
+        const auto next_revision=state->review_revision+1;
+        invalidate_cue_copy(*state);
+        if(!precision_workspace_is_current(dialog,state) ||
+           state->review_revision!=next_revision || state->action_revision!=action) return;
+    }
+    std::wstring text = L"Precision CUE: unable to produce a verified proposal.\r\n";
+    text += L"Nothing was changed. Please review the exact release and local files.\r\n\r\n";
+    try { text += from_utf8(error); }
+    catch (...) { text += L"Unexpected or invalid provider metadata"; }
+    show_text(dialog, text);
+}
+
+// Clipboard transport and the independent owner publication lock are not
+// evidence changes. Keep the exact existing report/History/consent for a
+// harmless failure; the next command still runs the original fresh decision.
+void show_precision_operation_failure(Workspace& state,std::size_t revision,std::size_t action,
+    bool preserve_review,const wchar_t* prefix,std::string_view error) {
+    const auto lease=g_precision_owner;
+    const auto dialog=state.dialog;
+    if(lease.get()!=&state || !precision_workspace_is_current(dialog,&state) ||
+       state.action_revision!=action) return;
+    if(state.review_revision==revision && preserve_review &&
+       state.reviewed_preview_ready && state.structured_review && !state.disc_report_text.empty()) {
+        std::wstring hint=prefix;
+        try { hint+=from_utf8(error); }
+        catch(...) { hint+=L"Operation unavailable; retry."; }
+        SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint.c_str());
+        return;
+    }
+    // A dispatch may have retired exactly its own old review. Do not let an
+    // older failure replace any newer successful preview or selection.
+    if(state.review_revision!=revision &&
+       (state.review_revision!=revision+1 || state.reviewed_preview_ready)) return;
+    show_error(dialog,error);
 }
 
 void bind_precision_release_review(Workspace& state,const djmeta::PrecisionCueRelease& release) {
@@ -3495,18 +3540,31 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_SAVE_CUE && HIWORD(wp) == BN_CLICKED) {
+            const auto revision=state->review_revision,action=state->action_revision;
+            const bool locked=!djmeta::precision_cue_native_operation_allowed(
+                djmeta::PrecisionCueNativeOperation::CreateExternalSingle);
             try { save_reviewed_disc_cue(*state); }
-            catch (const std::exception& error) { if(!state->retired) show_error(dialog, error.what()); }
+            catch (const std::exception& error) {
+                show_precision_operation_failure(*state,revision,action,locked,L"Create blocked: ",error.what());
+            }
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_SAVE_ALL_CUES && HIWORD(wp) == BN_CLICKED) {
+            const auto revision=state->review_revision,action=state->action_revision;
+            const bool locked=!djmeta::precision_cue_native_operation_allowed(
+                djmeta::PrecisionCueNativeOperation::CreateExternalBatch);
             try { save_all_reviewed_disc_cues(*state); }
-            catch (const std::exception& error) { if(!state->retired) show_error(dialog, error.what()); }
+            catch (const std::exception& error) {
+                show_precision_operation_failure(*state,revision,action,locked,L"Create blocked: ",error.what());
+            }
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_COPY_CUE && HIWORD(wp) == BN_CLICKED) {
+            const auto revision=state->review_revision,action=state->action_revision;
             try { copy_reviewed_disc_cue(*state); }
-            catch (const std::exception& error) { if(!state->retired) show_error(dialog, error.what()); }
+            catch (const std::exception& error) {
+                show_precision_operation_failure(*state,revision,action,true,L"Copy failed: ",error.what());
+            }
             return TRUE;
         }
         if (LOWORD(wp) == IDC_PRECISION_LOOKUP && HIWORD(wp) == BN_CLICKED) {
