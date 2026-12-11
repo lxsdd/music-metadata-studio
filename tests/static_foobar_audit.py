@@ -506,6 +506,16 @@ for token in ("TCN_SELCHANGING", "state->validation_tab", "header->code==NM_DBLC
 tab_veto = notify_guard.split("header->code == TCN_SELCHANGE",1)[0]
 assert tab_veto.index("SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);") < tab_veto.index("SetWindowLongPtrW(dialog,DWLP_MSGRESULT,TRUE);")
 assert "SetWindowLongPtrW(dialog,DWLP_MSGRESULT,TRUE);\n                return TRUE;" in tab_veto
+# Page changes must bind the native sender and preserve the current view
+# when no valid selection exists or a nested callback supersedes navigation.
+tab_change=notify_guard.split("header->code == TCN_SELCHANGE",1)[1].split("if(header && header->idFrom==IDC_METADATA_LIST",1)[0]
+assert "header->hwndFrom!=state->tabs" in tab_change
+assert tab_change.index("selected_tab<0 || selected_tab>4") < tab_change.index("invalidate_online_request(*state)")
+assert "TabCtrl_SetCurSel(state->tabs,shown)" in tab_change
+assert "!state->online_context_version.matches(context)" in tab_change
+back_guard=batch_table_dialog.split("if (message == kPrecisionCueBackToStudio)",1)[1].split("if (message == kDeferredCueTargetDoneMessage)",1)[0]
+for marker in ("reinterpret_cast<HWND>(lp)!=pane", "!state->precision_page_visible", "!IsWindowVisible(pane)", "studio_precision_cue_view(dialog)!=pane", "!state->online_context_version.matches(context)"):
+    assert marker in back_guard, "Missing current CUE return fence: "+marker
 close_guard = batch_table_dialog.split("if (message == WM_CLOSE) {",1)[1]
 assert close_guard.index("if(state->checking_snapshot)") < close_guard.index("close_studio_precision_cue_generator(dialog)")
 assert "i, selected_source, source_count," in batch_table_dialog

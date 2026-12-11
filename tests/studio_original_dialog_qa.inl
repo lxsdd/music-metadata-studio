@@ -3345,6 +3345,17 @@ void run_studio_original_dialog_qa(HWND dialog) {
             update_table(*state);
             review_closed();
             audit_command();
+            const auto tab_context=state->online_context_version.current();
+            // Same numeric control ID without the actual tab HWND is inert.
+            NMHDR wrong_tab{state->list,IDC_BATCH_TABS,TCN_SELCHANGE};
+            SendMessageW(dialog,WM_NOTIFY,IDC_BATCH_TABS,reinterpret_cast<LPARAM>(&wrong_tab));
+            require(state->plan_review_visible &&
+                    state->online_context_version.matches(tab_context));
+            TabCtrl_SetCurSel(state->tabs,-1);
+            NMHDR invalid_tab{state->tabs,IDC_BATCH_TABS,TCN_SELCHANGE};
+            SendMessageW(dialog,WM_NOTIFY,IDC_BATCH_TABS,reinterpret_cast<LPARAM>(&invalid_tab));
+            require(TabCtrl_GetCurSel(state->tabs)==2 && state->plan_review_visible &&
+                    state->online_context_version.matches(tab_context));
             TabCtrl_SetCurSel(state->tabs,3);
             NMHDR plan_tab{state->tabs,IDC_BATCH_TABS,TCN_SELCHANGE};
             SendMessageW(dialog,WM_NOTIFY,IDC_BATCH_TABS,reinterpret_cast<LPARAM>(&plan_tab));
