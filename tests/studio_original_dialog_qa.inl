@@ -112,6 +112,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             " at line "+std::to_string(where.line()));
     };
     require(state && !state->entries.empty() && !state->stale);
+    run_native_preferences_original_qa();
     // Real native controls and the production resize implementation.
     // The test uses an explicit client-size delta, independent of the
     // disposable host's monitor bounds or saved maximized placement.

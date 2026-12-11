@@ -1989,6 +1989,22 @@ for label, present in (
     if not present:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: provider priority wiring: " + label)
 
+# Actual native Preferences explanations share the startup policy and cannot
+# turn the source list into authorization or a background connection probe.
+for marker in ("update_workspace_provider_explanation", "update_provider_order_explanation",
+               "first_supported_search_mode(load_online_provider_preferences())",
+               "first_supported_search_mode(order)", "Applied Workspace choice:",
+               "LBN_SELCHANGE", "run_native_preferences_original_qa()"):
+    assert marker in workspace_prefs, "Missing native provider settings explanation: "+marker
+for marker in ("IDC_DEFAULT_PROVIDER_EFFECTIVE", "IDC_PROVIDER_EFFECTIVE_ORDER", "IDC_PROVIDER_CAPABILITY"):
+    assert marker in resources and marker in workspace_prefs, "Missing native settings resource: "+marker
+prefs_qa=(root / "tests" / "studio_original_dialog_qa.inl").read_text(encoding="utf-8")
+assert "run_native_preferences_original_qa();" in prefs_qa
+provider_projection=workspace_prefs.split("void update_provider_order_explanation(",1)[1].split("void show_provider_order(",1)[0]
+for forbidden_projection in ("store_online_provider_preferences", "store_workspace_defaults",
+                             "begin_discogs_network", "WinHttp", "MessageBoxW"):
+    assert forbidden_projection not in provider_projection, "Settings explanation entered mutation or network: "+forbidden_projection
+
 # A provider-search default cannot invalidate a separately user-declared
 # clipboard import. This is the real native WM_COMMAND handler; the shared
 # foobar host-smoke exercises it on an actual control and synthetic WAV.

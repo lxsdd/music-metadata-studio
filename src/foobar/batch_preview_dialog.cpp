@@ -25,6 +25,9 @@
 #include "review_grid_controls.h"
 #include "metadata_adapter.h"
 #include "resource.h"
+#ifdef MMS_DIALOG_DISPATCH_QA
+#include "menu_settings.h"
+#endif
 #include "workspace_help_dialog.h"
 #include "routing_preview.h"
 #include "rules_runtime.h"
