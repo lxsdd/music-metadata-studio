@@ -507,8 +507,8 @@ int main() {
     protected_origin.field="CUESHEET";
     auto disguised_origin=qualified_origin;
     disguised_origin.field="TITLE";
-    auto malformed_origin=qualified_origin;
-    malformed_origin.field="";
+    auto malformed_date_origin=qualified_origin;
+    malformed_date_origin.field="";
     const auto refuses_all_mappings=[&](const MetadataDocument& physical,
                                         const std::vector<FieldEvidence>& evidence) {
         const auto capture=capture_online_field_review(physical,evidence,true,true);
@@ -527,7 +527,7 @@ int main() {
     refuses_all_mappings(stage_original,{qualified_origin,qualified_origin});
     refuses_all_mappings(stage_original,{protected_origin});
     refuses_all_mappings(stage_original,{disguised_origin});
-    refuses_all_mappings(stage_original,{malformed_origin});
+    refuses_all_mappings(stage_original,{malformed_date_origin});
     auto ambiguous_dates=stage_original;
     ambiguous_dates.fields.push_back({"date",{"2000"}});
     refuses_all_mappings(ambiguous_dates,{qualified_origin});
