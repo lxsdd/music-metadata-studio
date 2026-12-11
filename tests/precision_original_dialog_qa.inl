@@ -149,6 +149,9 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
         close_studio_precision_cue_generator(nullptr);
         require(IsWindow(dialog)); // A foreign/absent owner cannot close it.
         require(GetDlgItem(dialog,IDC_PRECISION_CANCEL_LOOKUP)!=nullptr);
+        const HWND mapping_actions=GetDlgItem(dialog,IDC_PRECISION_MAPPING_ACTIONS);
+        require(mapping_actions && (GetWindowLongPtrW(mapping_actions,GWL_STYLE)&WS_TABSTOP)!=0 &&
+            !IsWindowEnabled(mapping_actions) && !capture_precision_mapping_menu(*state));
         SetDlgItemTextW(dialog,IDC_PRECISION_APPLE_LINK,L"Synthetic album");
         const HWND tabs=GetDlgItem(studio,IDC_BATCH_TABS);
         const auto select_tab=[&](int index) {
@@ -1415,17 +1418,25 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             SendMessageW(state->tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&clear_help));
             require(std::wstring(clear_tooltip).find(L"selected disc-to-MP3")!=std::wstring::npos &&
                     std::wstring(clear_tooltip).find(L"confirmation")!=std::wstring::npos);
-            RECT clear_rect{},assign_rect{},preview_rect{},clear_client{};
+            require(IsWindowEnabled(mapping_actions));
+            const auto initial_menu=capture_precision_mapping_menu(*state);
+            require(initial_menu && !initial_menu->undo && !initial_menu->redo && !initial_menu->swap);
+            require(!dispatch_precision_mapping_menu_choice(*state,*initial_menu,kPrecisionMappingUndoCommand));
+            RECT clear_rect{},actions_rect{},assign_rect{},preview_rect{},clear_client{};
             GetClientRect(dialog,&clear_client);
             GetWindowRect(clear_disc,&clear_rect);
+            GetWindowRect(mapping_actions,&actions_rect);
             GetWindowRect(GetDlgItem(dialog,IDC_PRECISION_ASSIGN_DISC),&assign_rect);
             GetWindowRect(GetDlgItem(dialog,IDC_PRECISION_PREVIEW_ASSIGNED),&preview_rect);
             MapWindowPoints(HWND_DESKTOP,dialog,reinterpret_cast<POINT*>(&clear_rect),2);
+            MapWindowPoints(HWND_DESKTOP,dialog,reinterpret_cast<POINT*>(&actions_rect),2);
             MapWindowPoints(HWND_DESKTOP,dialog,reinterpret_cast<POINT*>(&assign_rect),2);
             MapWindowPoints(HWND_DESKTOP,dialog,reinterpret_cast<POINT*>(&preview_rect),2);
-            require(clear_rect.left==assign_rect.left && clear_rect.right==assign_rect.right &&
+            require(clear_rect.left==assign_rect.left && actions_rect.right==assign_rect.right &&
                     clear_rect.top==preview_rect.top && clear_rect.bottom==preview_rect.bottom &&
-                    clear_rect.left>preview_rect.right && clear_rect.right<=clear_client.right);
+                    actions_rect.top==clear_rect.top && actions_rect.bottom==clear_rect.bottom &&
+                    clear_rect.left>preview_rect.right && clear_rect.right<actions_rect.left &&
+                    actions_rect.right<=clear_client.right);
 
             const auto choose_disc=[&](int row) {
                 require(SendMessageW(discs,CB_SETCURSEL,static_cast<WPARAM>(row),0)==row);
@@ -1816,7 +1827,21 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
                     (GetMenuState(undo_menu,0,MF_BYPOSITION)&MF_GRAYED)==0);
             DestroyMenu(undo_menu);
             const auto notices_before_undo=preview_notices;
-            mapping_undo_command();
+            const auto undo_ticket=capture_precision_mapping_menu(*state);
+            require(undo_ticket && undo_ticket->undo);
+            // A popup created for another selection cannot dispatch even
+            // when the underlying Undo operation would otherwise be valid.
+            const auto original_file=SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_GETCURSEL,0,0);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,
+                original_file==0?1:0,0);
+            const auto mapping_before_menu=state->reviewed_mapping;
+            require(!dispatch_precision_mapping_menu_choice(*state,*undo_ticket,kPrecisionMappingUndoCommand) &&
+                state->reviewed_mapping==mapping_before_menu && state->reviewed_preview_ready &&
+                IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_CHECKED);
+            SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,
+                static_cast<WPARAM>(original_file),0);
+            require(dispatch_precision_mapping_menu_choice(*state,*undo_ticket,kPrecisionMappingUndoCommand));
+            require(!dispatch_precision_mapping_menu_choice(*state,*undo_ticket,kPrecisionMappingUndoCommand));
             require(state->reviewed_mapping==std::vector<std::size_t>({2,0}) && !state->mapping_undo &&
                     state->reviewed_cues.empty() && state->reviewed_exports.empty() &&
                     state->disc_report_text.empty() && state->disc_report_positions.empty() &&
@@ -1844,7 +1869,10 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             state->job=std::make_shared<LookupJob>(); mapping_redo_blocked(); state->job.reset();
             state->reviewed_mapping={2,2}; mapping_redo_blocked(); state->reviewed_mapping={2,0};
             state->files[0].duration_ms+=1; mapping_redo_blocked(); state->files[0].duration_ms-=1;
-            mapping_redo_command();
+            const auto redo_ticket=capture_precision_mapping_menu(*state);
+            require(redo_ticket && redo_ticket->redo && !redo_ticket->undo);
+            require(dispatch_precision_mapping_menu_choice(*state,*redo_ticket,kPrecisionMappingRedoCommand));
+            require(!dispatch_precision_mapping_menu_choice(*state,*redo_ticket,kPrecisionMappingRedoCommand));
             require(state->reviewed_mapping==std::vector<std::size_t>({1,0}) && state->mapping_undo &&
                     !state->mapping_redo && !state->reviewed_preview_ready && state->reviewed_cues.empty() &&
                     state->history_preview_sequence==0 &&

@@ -3248,6 +3248,15 @@ for marker in ("align_native_edit_to_action", "align_native_action_row",
     assert marker in precision_form, "Missing shared Precision native alignment: "+marker
 assert "align_precision_form(state);" in precision
 assert precision.count("align_precision_form(*state);")==2
+mapping_menu=precision.split("struct PrecisionMappingMenuSnapshot",1)[1].split(
+    "void clear_selected_disc_assignment(",1)[0]
+for marker in ("snapshot.review_revision", "snapshot.action_revision",
+               "snapshot.context.previous", "disc_mapping_context_current",
+               "snapshot.disc", "snapshot.file", "TrackPopupMenu",
+               "dispatch_precision_mapping_menu_choice", "state.mapping_menu_open",
+               "SendMessageW(dialog,WM_COMMAND"):
+    assert marker in mapping_menu, "Missing current mapping menu fence: "+marker
+assert "LOWORD(wp)==IDC_PRECISION_MAPPING_ACTIONS && HIWORD(wp)==BN_CLICKED" in precision
 mapping_progress=precision.split("std::wstring precision_mapping_progress_text(",1)[1].split(
     "// Track controls are a view",1)[0]
 for marker in ("state.reviewed_mapping", "seen[index]", "assigned==total",
