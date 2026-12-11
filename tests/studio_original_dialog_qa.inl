@@ -19,6 +19,40 @@ LRESULT CALLBACK qa_bulk_review_dialog_hook(int code,WPARAM wp,LPARAM lp) {
     return CallNextHookEx(nullptr,code,wp,lp);
 }
 
+// The long Help MessageBox can be visible without receiving foreground
+// activation in the disposable host. Drive that real modal from its own
+// UI thread's message loop instead of relying on HCBT_ACTIVATE. Match only
+// the exact visible owned dialog; never dismiss unrelated host windows.
+thread_local HWND qa_help_modal_owner=nullptr;
+struct QaHelpModalSearch {
+    HWND found=nullptr;
+    unsigned matches=0;
+};
+BOOL CALLBACK qa_find_visible_help_modal(HWND window,LPARAM data) {
+    if(!IsWindowVisible(window) || GetWindow(window,GW_OWNER)!=qa_help_modal_owner)
+        return TRUE;
+    wchar_t title[128]{},class_name[32]{};
+    GetWindowTextW(window,title,128);
+    GetClassNameW(window,class_name,32);
+    if(std::wstring_view(title)!=qa_review_modal_title ||
+       std::wstring_view(class_name)!=L"#32770") return TRUE;
+    auto& search=*reinterpret_cast<QaHelpModalSearch*>(data);
+    search.found=window;
+    ++search.matches;
+    return TRUE;
+}
+void CALLBACK qa_visible_help_modal_tick(HWND,UINT,UINT_PTR,DWORD) {
+    if(!qa_help_modal_owner || !qa_bulk_review_dialog_action) return;
+    QaHelpModalSearch search;
+    if(!EnumThreadWindows(GetCurrentThreadId(),qa_find_visible_help_modal,
+        reinterpret_cast<LPARAM>(&search)) || search.matches!=1) return;
+    const HWND button=GetDlgItem(search.found,IDOK);
+    if(!button || !IsWindowVisible(button) || !IsWindowEnabled(button)) return;
+    auto action=std::move(qa_bulk_review_dialog_action);
+    qa_bulk_review_dialog_action={};
+    action(search.found);
+}
+
 // Real synchronous control callbacks on the original dialog.
 struct StudioPresentationQaReentry {
     PreviewState* state=nullptr;
@@ -193,12 +227,27 @@ void run_studio_original_dialog_qa(HWND dialog) {
             PostMessageW(modal,WM_COMMAND,MAKEWPARAM(reply,BN_CLICKED),
                 reinterpret_cast<LPARAM>(GetDlgItem(modal,reply)));
         };
-        const HHOOK hook=SetWindowsHookExW(WH_CBT,qa_bulk_review_dialog_hook,nullptr,GetCurrentThreadId());
-        if(!hook) {qa_bulk_review_dialog_action={}; throw std::runtime_error("Bulk QA hook unavailable");}
+        HHOOK hook=nullptr;
+        UINT_PTR help_timer=0;
+        if(answer==IDOK) {
+            qa_help_modal_owner=dialog;
+            help_timer=SetTimer(nullptr,0,15,qa_visible_help_modal_tick);
+        } else {
+            hook=SetWindowsHookExW(WH_CBT,qa_bulk_review_dialog_hook,nullptr,GetCurrentThreadId());
+        }
+        if(!hook && !help_timer) {
+            qa_help_modal_owner=nullptr;
+            qa_bulk_review_dialog_action={};
+            qa_review_modal_title=L"Confirm bulk metadata review";
+            throw std::runtime_error("Native modal QA observer unavailable");
+        }
         std::exception_ptr application_error;
         try {invoke();}
         catch(...) {application_error=std::current_exception();}
-        UnhookWindowsHookEx(hook); qa_bulk_review_dialog_action={};
+        if(hook) UnhookWindowsHookEx(hook);
+        if(help_timer) KillTimer(nullptr,help_timer);
+        qa_help_modal_owner=nullptr;
+        qa_bulk_review_dialog_action={};
         qa_review_modal_title=L"Confirm bulk metadata review";
         if(callback_error) std::rethrow_exception(callback_error);
         if(activations==0 && application_error) std::rethrow_exception(application_error);
