@@ -167,7 +167,7 @@ struct Workspace {
         unsigned flags = 0;
         RECT original{};
     };
-    std::array<ControlAnchor, 21> anchors{};
+    std::array<ControlAnchor, 22> anchors{};
     int initial_client_width = 0;
     int initial_client_height = 0;
     int min_window_width = 0;
@@ -177,6 +177,7 @@ struct Workspace {
     bool completing_lookup=false;
     bool rendering_candidate=false;
     bool copying_cue=false; // One explicit clipboard action until its native callbacks unwind.
+    bool mapping_menu_open=false; // One modal native popup; dispatch only its captured context.
     std::size_t review_revision=0; // Every review invalidation retires an in-flight render.
     std::size_t action_revision=0; // Native disc selection and consent changes.
     HWND tooltips = nullptr;
@@ -284,7 +285,7 @@ void capture_precision_window_layout(Workspace& state) noexcept {
     state.initial_client_height = client.bottom - client.top;
     state.min_window_width = outer.right - outer.left;
     state.min_window_height = outer.bottom - outer.top;
-    const std::array<std::pair<int, unsigned>, 21> controls{{
+    const std::array<std::pair<int, unsigned>, 22> controls{{
         {IDC_PRECISION_APPLE_LINK, kGrowWidth},
         {IDC_PRECISION_SEARCH, kShiftX},
         {IDC_PRECISION_ALBUM_RESULTS, kGrowWidth},
@@ -294,6 +295,7 @@ void capture_precision_window_layout(Workspace& state) noexcept {
         {IDC_PRECISION_MP3_PICKER, kGrowWidth},
         {IDC_PRECISION_ASSIGN_DISC, kShiftX},
         {IDC_PRECISION_CLEAR_DISC, kShiftX},
+        {IDC_PRECISION_MAPPING_ACTIONS, kShiftX},
         {IDC_PRECISION_TRACK_PICKER, kGrowWidth},
         {IDC_PRECISION_TRACK_TABLE, kGrowWidth | kGrowHalfHeight},
         {IDC_PRECISION_PREVIEW_TEXT, kGrowWidth | kShiftHalfY | kGrowRemainingHeight},
@@ -363,7 +365,7 @@ void install_precision_tooltips(Workspace& state) noexcept {
         state.dialog, nullptr, core_api::get_my_instance(), nullptr);
     if (!tip) return;
     SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 360);
-    static constexpr std::array<std::pair<int, const wchar_t*>, 21> hints{{
+    static constexpr std::array<std::pair<int, const wchar_t*>, 22> hints{{
         {IDC_PRECISION_APPLE_LINK, L"Enter an exact Apple/Deezer album URL or artist and album search terms. Enter searches text or looks up a URL; Escape cancels a lookup or returns to Find. IME and modifier chords do not start requests."},
         {IDC_PRECISION_ALBUM_RESULTS, L"Select one exact album edition. Enter on the closed list looks up that candidate; Enter/Escape in the open list only accepts/cancels its selection. No CUE is approved or written."},
         {IDC_PRECISION_SEARCH, L"Search the official Apple album catalog; select the exact edition."},
@@ -374,6 +376,7 @@ void install_precision_tooltips(Workspace& state) noexcept {
         {IDC_PRECISION_ASSIGN_DISC, L"Explicitly assign the selected MP3 to the selected disc. The complete mapping must remain possible. This discards the previous CUE preview and edition confirmation; duration compatibility alone does not prove disc identity."},
         {IDC_PRECISION_PREVIEW_ASSIGNED, L"Review every physical MP3-to-disc assignment before export."},
         {IDC_PRECISION_CLEAR_DISC, L"Remove only the selected disc-to-MP3 assignment in memory, so that MP3 can be reassigned. Discard the CUE preview and edition confirmation; other assignments and source files stay unchanged. Choose an assigned disc first."},
+        {IDC_PRECISION_MAPPING_ACTIONS, L"Undo, Redo or Swap disc assignments. Only current mapping edits are available. Each successful edit discards the old preview and edition confirmation. No files are changed."},
         {IDC_PRECISION_TRACK_FILTER, L"Filter or order the selected disc by CUE findings or catalog differences. Nonzero coarse catalog differences are not proof of a frame mismatch. Missing references are separate. The full report and CUE bytes remain unchanged."},
         {IDC_PRECISION_TRACK_PICKER, L"Choose a track to jump to its exact captured timing and reference evidence. Does not change disc assignment, edition confirmation or Copy/Save readiness."},
         {IDC_PRECISION_TRACK_TABLE, L"Select a track for its full timing evidence below. Click column headings to sort; click again to reverse. Drag headings to reorder and resize columns; display layout is remembered in this foobar profile. Provider columns show duration differences from Apple in ms, n/a means absent and ! marks an advisory finding. Coarse catalog values are not frame or audio proof."},
@@ -2179,7 +2182,8 @@ void reset_disc_controls(Workspace& state) {
     SendDlgItemMessageW(state.dialog, IDC_PRECISION_DISC_PICKER, CB_RESETCONTENT, 0, 0);
     SendDlgItemMessageW(state.dialog, IDC_PRECISION_MP3_PICKER, CB_RESETCONTENT, 0, 0);
     for (int id : {IDC_PRECISION_DISC_PICKER, IDC_PRECISION_MP3_PICKER,
-                   IDC_PRECISION_ASSIGN_DISC, IDC_PRECISION_CLEAR_DISC, IDC_PRECISION_PREVIEW_ASSIGNED})
+                   IDC_PRECISION_ASSIGN_DISC, IDC_PRECISION_CLEAR_DISC, IDC_PRECISION_PREVIEW_ASSIGNED,
+                   IDC_PRECISION_MAPPING_ACTIONS})
         EnableWindow(GetDlgItem(state.dialog, id), FALSE);
     update_optional_reference_controls(state);
     update_precision_mapping_progress(state);
@@ -2196,6 +2200,7 @@ void update_lookup_ui(Workspace& state, bool busy) noexcept {
     if(busy) {
         EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_OPTIONAL_IMPORT),FALSE);
         EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_OPTIONAL_CLEAR),FALSE);
+        EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_MAPPING_ACTIONS),FALSE);
         update_precision_mapping_progress(state);
     }
     // Keyboard users can immediately cancel; never leave focus on a
@@ -2252,6 +2257,7 @@ void initialize_disc_controls(Workspace& state) {
         EnableWindow(GetDlgItem(state.dialog, id), TRUE);
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_PREVIEW_ASSIGNED), FALSE);
     EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_CLEAR_DISC), FALSE);
+    EnableWindow(GetDlgItem(state.dialog, IDC_PRECISION_MAPPING_ACTIONS), !state.job);
     update_optional_reference_controls(state);
     update_precision_mapping_progress(state);
 }
@@ -2268,6 +2274,7 @@ void update_disc_assignment_actions(Workspace& state) noexcept {
         static_cast<std::size_t>(selected)<state.reviewed_mapping.size() &&
         state.reviewed_mapping[static_cast<std::size_t>(selected)]<state.files.size();
     EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_CLEAR_DISC),assigned?TRUE:FALSE);
+    EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_MAPPING_ACTIONS),current?TRUE:FALSE);
     const bool complete=current && std::all_of(state.reviewed_mapping.begin(),state.reviewed_mapping.end(),
         [&state](std::size_t index) { return index<state.files.size(); });
     EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_PREVIEW_ASSIGNED),complete?TRUE:FALSE);
@@ -2494,6 +2501,89 @@ HMENU create_disc_mapping_undo_menu(bool available,bool redo_available=false,boo
         DestroyMenu(menu); return nullptr;
     }
     return menu;
+}
+
+// The menu may pump messages while it is open. A command chosen from an
+// old menu must not act on a different release, mapping, disc or MP3.
+struct PrecisionMappingMenuSnapshot {
+    std::size_t review_revision=0,action_revision=0;
+    LRESULT disc=CB_ERR,file=CB_ERR;
+    DiscMappingUndo context;
+    bool undo=false,redo=false,swap=false;
+};
+std::optional<PrecisionMappingMenuSnapshot> capture_precision_mapping_menu(Workspace& state) {
+    const auto lease=g_precision_owner;
+    const auto dialog=state.dialog;
+    const auto revision=state.review_revision,action=state.action_revision;
+    const auto current=[&] { return lease.get()==&state &&
+        precision_workspace_is_current(dialog,&state) && state.review_revision==revision &&
+        state.action_revision==action && !state.job && !state.completing_lookup &&
+        state.release && !state.files.empty() && state.files.size()<=8 &&
+        state.reviewed_mapping.size()==state.files.size(); };
+    if(!current()) return std::nullopt;
+    PrecisionMappingMenuSnapshot snapshot;
+    snapshot.review_revision=revision; snapshot.action_revision=action;
+    snapshot.context=capture_disc_mapping_context(state);
+    snapshot.context.previous=state.reviewed_mapping;
+    snapshot.disc=SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+    if(!current()) return std::nullopt;
+    snapshot.file=SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_GETCURSEL,0,0);
+    if(!current() || !disc_mapping_context_current(state,snapshot.context) ||
+       !current() || state.reviewed_mapping!=snapshot.context.previous) return std::nullopt;
+    snapshot.undo=disc_mapping_undo_current(state);
+    if(!current()) return std::nullopt;
+    snapshot.redo=disc_mapping_redo_current(state);
+    if(!current()) return std::nullopt;
+    snapshot.swap=disc_mapping_swap_available(state);
+    if(!current() || state.reviewed_mapping!=snapshot.context.previous) return std::nullopt;
+    return snapshot;
+}
+
+bool dispatch_precision_mapping_menu_choice(Workspace& state,const PrecisionMappingMenuSnapshot& snapshot,
+                                            unsigned command) {
+    const auto lease=g_precision_owner;
+    const auto dialog=state.dialog;
+    const auto current=[&] { return lease.get()==&state &&
+        precision_workspace_is_current(dialog,&state) &&
+        state.review_revision==snapshot.review_revision &&
+        state.action_revision==snapshot.action_revision &&
+        !state.job && !state.completing_lookup && state.reviewed_mapping==snapshot.context.previous; };
+    if(!current()) return false;
+    const auto disc=SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+    if(!current() || disc!=snapshot.disc) return false;
+    const auto file=SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_GETCURSEL,0,0);
+    if(!current() || file!=snapshot.file ||
+       !disc_mapping_context_current(state,snapshot.context) || !current()) return false;
+    const bool available=command==kPrecisionMappingUndoCommand ? snapshot.undo && disc_mapping_undo_current(state) :
+        command==kPrecisionMappingRedoCommand ? snapshot.redo && disc_mapping_redo_current(state) :
+        command==kPrecisionMappingSwapCommand ? snapshot.swap && disc_mapping_swap_available(state) : false;
+    if(!available || !current()) return false;
+    // Keep the original command handlers and their fresh parent/source checks.
+    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
+    return true;
+}
+
+void show_precision_mapping_menu(Workspace& state,HWND requested,LPARAM pointer) {
+    const auto lease=g_precision_owner;
+    const auto dialog=state.dialog;
+    if(lease.get()!=&state || !precision_workspace_is_current(dialog,&state) ||
+       state.mapping_menu_open || !IsWindowVisible(requested) || !IsWindowEnabled(requested)) return;
+    state.mapping_menu_open=true;
+    struct MenuScope { Workspace& state; ~MenuScope(){state.mapping_menu_open=false;} } scope{state};
+    const auto snapshot=capture_precision_mapping_menu(state);
+    if(!snapshot) return;
+    const HMENU menu=create_disc_mapping_undo_menu(snapshot->undo,snapshot->redo,snapshot->swap);
+    if(!menu) return;
+    POINT point{};
+    if(pointer==static_cast<LPARAM>(-1)) {
+        RECT rect{};
+        if(!GetWindowRect(requested,&rect)) { DestroyMenu(menu); return; }
+        point={rect.left,rect.bottom};
+    } else point={static_cast<short>(LOWORD(pointer)),static_cast<short>(HIWORD(pointer))};
+    const auto command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY,
+        point.x,point.y,0,dialog,nullptr);
+    DestroyMenu(menu);
+    if(command) (void)dispatch_precision_mapping_menu_choice(state,*snapshot,command);
 }
 
 void clear_selected_disc_assignment(Workspace& state) {
@@ -3223,6 +3313,10 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
             update_optional_reference_controls(*state,true); // retain completion guard
             if(precision_workspace_is_current(dialog,state) && !state->reviewed_preview_ready)
                 update_precision_mapping_progress(*state);
+            if(precision_workspace_is_current(dialog,state))
+                EnableWindow(GetDlgItem(dialog,IDC_PRECISION_MAPPING_ACTIONS),
+                    state->release && !state->files.empty() &&
+                    state->reviewed_mapping.size()==state->files.size());
         }
         return TRUE;
     }
@@ -3276,18 +3370,10 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
     if(message==WM_CONTEXTMENU) {
         const HWND requested=reinterpret_cast<HWND>(wp);
         if(requested==GetDlgItem(dialog,IDC_PRECISION_DISC_PICKER) ||
-           requested==GetDlgItem(dialog,IDC_PRECISION_MP3_PICKER)) {
-            const HMENU menu=create_disc_mapping_undo_menu(disc_mapping_undo_current(*state),disc_mapping_redo_current(*state),disc_mapping_swap_available(*state));
-            if(!menu) return TRUE;
-            POINT point{};
-            if(lp==static_cast<LPARAM>(-1)) {
-                RECT rect{}; GetWindowRect(requested,&rect); point={rect.left+16,rect.top+16};
-            } else point={static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))};
-            const auto command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY,
-                point.x,point.y,0,dialog,nullptr);
-            DestroyMenu(menu);
-            if(command==kPrecisionMappingUndoCommand || command==kPrecisionMappingRedoCommand || command==kPrecisionMappingSwapCommand)
-                SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,0),0);
+           requested==GetDlgItem(dialog,IDC_PRECISION_MP3_PICKER) ||
+           requested==GetDlgItem(dialog,IDC_PRECISION_MAPPING_ACTIONS)) {
+            try { show_precision_mapping_menu(*state,requested,lp); }
+            catch(...) { /* Unavailable mapping context never dispatches a menu action. */ }
             return TRUE;
         }
     }
@@ -3326,6 +3412,14 @@ INT_PTR CALLBACK precision_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPA
         }
     }
     if (message == WM_COMMAND) {
+        if(LOWORD(wp)==IDC_PRECISION_MAPPING_ACTIONS && HIWORD(wp)==BN_CLICKED) {
+            const auto button=GetDlgItem(dialog,IDC_PRECISION_MAPPING_ACTIONS);
+            if(reinterpret_cast<HWND>(lp)==button) {
+                try { show_precision_mapping_menu(*state,button,static_cast<LPARAM>(-1)); }
+                catch(...) { /* Unavailable mapping context never dispatches a menu action. */ }
+            }
+            return TRUE;
+        }
         if(LOWORD(wp)==kPrecisionMappingSwapCommand) {
             try { swap_selected_disc_assignment(*state); }
             catch(const std::exception& error) {
