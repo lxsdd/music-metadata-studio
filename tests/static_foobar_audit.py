@@ -1386,12 +1386,19 @@ resize_anchors=batch_table_dialog.split("void capture_resize_layout(",1)[1].spli
 grow_anchors,shift_anchors=resize_anchors.split("layout.shift_right =",1)
 for id in ("IDC_BATCH_HINT", "IDC_BATCH_GUIDE", "IDC_METADATA_MB_QUERY",
            "IDC_METADATA_DISCOGS_TOKEN", "IDC_METADATA_NAME_QUERY", "IDC_METADATA_TAG_QUERY",
-           "IDC_BATCH_LOCATION_FILTER", "IDC_BATCH_HISTORY_FILTER", "IDC_METADATA_TRACK_FILTER"):
+           "IDC_BATCH_LOCATION_FILTER", "IDC_BATCH_HISTORY_FILTER", "IDC_METADATA_TRACK_FILTER",
+           "IDC_RULE_BROWSER_QUERY", "IDC_RULE_DRAFT_REPLACEMENT"):
     assert "id == "+id in grow_anchors, "Missing adaptive editor width: "+id
 for id in ("IDC_METADATA_MB_SEARCH", "IDC_METADATA_NAME_CLEAR", "IDC_METADATA_TAG_CLEAR",
            "IDC_METADATA_VISIBLE_WHITESPACE", "IDC_BATCH_HISTORY_SOURCE_LABEL",
-           "IDC_BATCH_HISTORY_SOURCE", "IDC_BATCH_LOCATION_NOTE"):
+           "IDC_BATCH_HISTORY_SOURCE", "IDC_BATCH_LOCATION_NOTE", "IDC_RULE_BROWSER_SEARCH",
+           "IDC_RULE_DRAFT_PREVIEW", "IDC_RULE_DRAFT_RESET", "IDC_RULE_DRAFT_COPY"):
     assert "id == "+id in shift_anchors, "Missing paired resize anchor: "+id
+# Discoverable Review-only rule browser shares the existing read-only action.
+for marker in ("IDC_RULE_BROWSER_OPEN", "EnableWindow(browse_rules,rule_inventory_context_current(state)",
+               "reinterpret_cast<HWND>(lp)!=button", "id==kNativeRuleBrowserCommand || id==IDC_RULE_BROWSER_OPEN",
+               "Browse rules opens the captured rule inventory"):
+    assert marker in batch_table_dialog, "Missing native rule browser entry point: "+marker
 # The visible guides must distinguish review, original inventory and CUE preview.
 for guide in ("1. Find: search one track; mark 1-8 physical MP3s for Preview CUE.",
               "2. Original tags: inspect or copy; choose Music, Extended or All to review proposals.",

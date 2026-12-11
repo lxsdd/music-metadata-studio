@@ -69,19 +69,22 @@ void run_studio_original_dialog_qa(HWND dialog) {
             return rect;
         };
         struct Row { int field,action; };
-        const std::array<Row,7> rows{{
+        const std::array<Row,9> rows{{
             {IDC_METADATA_MB_QUERY,IDC_METADATA_MB_SEARCH},
             {IDC_METADATA_NAME_QUERY,IDC_METADATA_NAME_CLEAR},
             {IDC_METADATA_TAG_QUERY,IDC_METADATA_TAG_CLEAR},
             {IDC_METADATA_TRACK_FILTER,IDC_METADATA_VISIBLE_WHITESPACE},
             {IDC_BATCH_LOCATION_FILTER,IDC_BATCH_LOCATION_NOTE},
             {IDC_BATCH_HISTORY_FILTER,IDC_BATCH_HISTORY_SOURCE_LABEL},
-            {IDC_METADATA_MANUAL_INPUT,IDC_METADATA_USE_VALUE}
+            {IDC_METADATA_MANUAL_INPUT,IDC_METADATA_USE_VALUE},
+            {IDC_RULE_BROWSER_QUERY,IDC_RULE_BROWSER_SEARCH},
+            {IDC_RULE_DRAFT_REPLACEMENT,IDC_RULE_DRAFT_PREVIEW}
         }};
-        const std::array<int,3> search_actions{{IDC_METADATA_INSPECT_CUE,
-            IDC_METADATA_GENERATE_CUE,IDC_METADATA_IMPORT_CANDIDATE}};
-        std::array<RECT,7> fields{},actions{};
-        std::array<RECT,3> search{};
+        const std::array<int,5> search_actions{{IDC_METADATA_INSPECT_CUE,
+            IDC_METADATA_GENERATE_CUE,IDC_METADATA_IMPORT_CANDIDATE,
+            IDC_RULE_DRAFT_RESET,IDC_RULE_DRAFT_COPY}};
+        std::array<RECT,9> fields{},actions{};
+        std::array<RECT,5> search{};
         for(std::size_t i=0;i<rows.size();++i) {
             fields[i]=bounds(rows[i].field);
             actions[i]=bounds(rows[i].action);
@@ -1909,10 +1912,25 @@ void run_studio_original_dialog_qa(HWND dialog) {
             };
             const auto browser_expected_count=djmeta::parse_ruleset_json(correction_rules_before).rules.size();
             require(browser_expected_count>0);
-            browser_open();
+            const HWND browse_button=GetDlgItem(dialog,IDC_RULE_BROWSER_OPEN);
+            require(browse_button && rule_view_style(browse_button) &&
+                    IsWindowEnabled(browse_button));
+            // An unbound notification or hidden page cannot open the browser.
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_OPEN,BN_CLICKED),0);
+            require(!state->rule_browser);
+            const auto browser_tab=TabCtrl_GetCurSel(state->tabs);
+            TabCtrl_SetCurSel(state->tabs,0);
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_OPEN,BN_CLICKED),
+                reinterpret_cast<LPARAM>(browse_button));
+            require(!state->rule_browser);
+            TabCtrl_SetCurSel(state->tabs,browser_tab);
+            // Actual resource-backed Review button, sharing the existing dispatch.
+            SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_RULE_BROWSER_OPEN,BN_CLICKED),
+                reinterpret_cast<LPARAM>(browse_button));
             if(!state->rule_browser) throw std::runtime_error(
                 "Rule browser failed to open: "+to_utf8(read_control(dialog,IDC_BATCH_HINT)));
             require(state->rule_browser->applied);
+            require(!rule_view_style(browse_button));
             require(rule_view_style(browser_list) && rule_view_style(browser_detail));
             require(!rule_view_style(state->plan_review));
             require(GetFocus()==browser_query);
@@ -1968,6 +1986,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require(state->review_decisions==rule_inventory_decisions);
             SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDC_BATCH_AUDIT,BN_CLICKED),0);
             require(!state->rule_browser && !state->rule_report_visible &&
+                rule_view_style(browse_button) && IsWindowEnabled(browse_button) &&
                 !rule_view_style(browser_list) && GetWindowTextLengthW(browser_detail)==0 &&
                 ListView_GetSelectedCount(state->metadata_list)==rule_view_marks &&
                 from_utf8(read_manual_clipboard_text(dialog))==rule_inventory_expected);
@@ -2087,6 +2106,23 @@ void run_studio_original_dialog_qa(HWND dialog) {
             SetWindowTextW(editor_input,L"Edited Ω value");
             require(!IsWindowEnabled(editor_copy_button) &&
                 read_control(dialog,IDC_BATCH_PLAN_REVIEW).find(L"Preview impact before copying JSON")!=std::wstring::npos);
+            // A resize must preserve dirty input, the displayed impact warning
+            // and the disabled Copy gate. This invokes the real layout path.
+            {
+                RECT editor_client{};
+                require(GetClientRect(dialog,&editor_client)!=FALSE);
+                const auto before_report=read_control(dialog,IDC_BATCH_PLAN_REVIEW);
+                const auto before_revision=state->workflow_revision;
+                const auto before_context=state->online_context_version.current();
+                resize_batch_dialog(*state,editor_client.right+MulDiv(160,state->active_dpi,96),
+                    editor_client.bottom+MulDiv(40,state->active_dpi,96));
+                resize_batch_dialog(*state,editor_client.right,editor_client.bottom);
+                require(state->rule_editor && read_control(dialog,IDC_RULE_DRAFT_REPLACEMENT)==L"Edited Ω value" &&
+                    read_control(dialog,IDC_BATCH_PLAN_REVIEW)==before_report &&
+                    !IsWindowEnabled(editor_copy_button) &&
+                    state->workflow_revision==before_revision &&
+                    state->online_context_version.matches(before_context));
+            }
             editor_send(IDC_RULE_DRAFT_COPY);
             require(read_manual_clipboard_text(dialog)=="Keep editor clipboard" &&
                 !IsWindowEnabled(editor_copy_button));

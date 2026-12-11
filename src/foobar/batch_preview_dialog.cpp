@@ -4081,6 +4081,8 @@ bool show_precision_page(PreviewState& state) {
     return true;
 }
 
+bool rule_inventory_context_current(const PreviewState& state);
+
 void show_preview_page(HWND dialog, PreviewState& state,
                        bool metadata, bool candidate = false,
                        bool preserve_query = false) {
@@ -4217,6 +4219,11 @@ void show_preview_page(HWND dialog, PreviewState& state,
             ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(dialog,IDC_BATCH_AUDIT),
         metadata ? SW_HIDE : SW_SHOW);
+    // The existing read-only rule inventory is now discoverable without a
+    // context menu. It shares the Audit slot only in normal Review.
+    const HWND browse_rules=GetDlgItem(dialog,IDC_RULE_BROWSER_OPEN);
+    ShowWindow(browse_rules,metadata && !candidate && !state.existing_tags_view ? SW_SHOW : SW_HIDE);
+    EnableWindow(browse_rules,rule_inventory_context_current(state)?TRUE:FALSE);
     ShowWindow(GetDlgItem(dialog,IDC_BATCH_COPY_AUDIT),
         metadata ? SW_HIDE : SW_SHOW);
     ShowWindow(GetDlgItem(dialog,IDC_BATCH_COPY_ISSUES),
@@ -4965,7 +4972,7 @@ void capture_resize_layout(PreviewState& state) {
             id == IDC_BATCH_PLAN_REVIEW ||
             id == IDC_BATCH_TABS || id == IDC_BATCH_PROFILE_PICKER ||
             id == IDC_BATCH_DESTINATION || id == IDC_BATCH_PATTERN ||
-            id == IDC_RULE_BROWSER_QUERY ||
+            id == IDC_RULE_BROWSER_QUERY || id == IDC_RULE_DRAFT_REPLACEMENT ||
             // Keep each resizable editor with its own right-anchored actions.
             // Full-row status and token fields have no trailing action.
             id == IDC_BATCH_HINT || id == IDC_BATCH_GUIDE ||
@@ -4988,6 +4995,9 @@ void capture_resize_layout(PreviewState& state) {
             id != IDC_BATCH_TABS &&
             layout.original.top >= current.initial_list_bottom;
         layout.shift_right = id == IDC_RULE_BROWSER_SEARCH ||
+                             id == IDC_RULE_DRAFT_PREVIEW ||
+                             id == IDC_RULE_DRAFT_RESET ||
+                             id == IDC_RULE_DRAFT_COPY ||
                              id == IDC_METADATA_MB_SEARCH ||
                              id == IDC_METADATA_NAME_CLEAR ||
                              id == IDC_METADATA_TAG_CLEAR ||
@@ -7571,7 +7581,7 @@ void mark_stale_workspace(PreviewState& state) {
                    IDC_ONLINE_RESET_FIELDS, IDC_ONLINE_DATE_TARGET_LABEL,
                    IDC_ONLINE_DATE_TARGET, IDC_ONLINE_WRITE_SELECTED,
                    IDC_METADATA_INSPECT_CUE, IDC_METADATA_GENERATE_CUE,
-                   IDC_METADATA_IMPORT_CANDIDATE})
+                   IDC_METADATA_IMPORT_CANDIDATE,IDC_RULE_BROWSER_OPEN})
         EnableWindow(GetDlgItem(state.dialog,id), FALSE);
     SetWindowTextW(state.dialog,L"Music Metadata Studio - STALE snapshot (Read-only)");
     SetDlgItemTextW(state.dialog,IDC_BATCH_HINT,kNativeStaleWorkspaceHint);
@@ -7914,7 +7924,7 @@ void install_workspace_tooltips(PreviewState& state) {
     SendMessageW(tips,TTM_SETDELAYTIME,TTDT_AUTOPOP,5200);
     struct HelpText { int id; const wchar_t* text; };
     const HelpText texts[] = { // static-lifetime literal text, dynamic provider ID
-        {IDC_BATCH_TABS,L"Find and compare -> Review proposals -> Plan file locations -> History. Precision CUE is a separate preview for marked physical MP3s in Find. No writes."},
+        {IDC_BATCH_TABS,L"Find and compare, Review proposals, Plan file locations, History and Precision CUE share this workspace. Mark 1-8 physical MP3s in Find before Preview CUE. No writes."},
         {IDC_BATCH_GUIDE,L"Follow the current page's next step. Online matches are evidence, never approved edits. In Find/Review, drag the divider or use Ctrl+Shift+arrows to resize the panes."},
         {IDC_METADATA_TRACK_LIST,L"Find tab: double-click/Enter searches MusicBrainz or Discogs, or opens Crates in Beatport mode using full TITLE and qualified ARTIST credits where available. Other tabs only navigate to Find without launching an online action."},
         {IDC_METADATA_MB_QUERY,L"Enter explicitly searches MusicBrainz, Discogs or a public Beatport URL; Escape cancels a pending lookup, otherwise closes Studio. IME editing is preserved. MusicBrainz TITLE searches recordings; album: NAME searches releases. Exact release URLs compare qualified physical tracks read-only. CUEs require Inspect CUE."},
@@ -7970,6 +7980,15 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_BATCH_APPLY_ALL,L"Preview every captured source, including hidden File queue rows; no writes."},
         {IDC_BATCH_REFRESH,L"Reload the original selection after a confirmation. Discards pending decisions, search hits and routing previews. Does not import a different selection."},
         {IDC_BATCH_HELP,L"Open the walkthrough of all five workspace views and explain what each can and cannot do."},
+        {IDC_RULE_BROWSER_OPEN,L"Inspect captured normalization rules in execution order. No rules or review decisions change."},
+        {IDC_RULE_BROWSER_FILTER,L"Show all, enabled or disabled captured rules. Apply filter to refresh the read-only list."},
+        {IDC_RULE_BROWSER_QUERY,L"Filter the captured rule inventory by literal text. Apply filter before selecting a rule."},
+        {IDC_RULE_BROWSER_SEARCH,L"Validate the current review and show matching captured rules. No rule is installed."},
+        {IDC_RULE_BROWSER_DETAIL,L"Read the selected captured rule or inventory overview. No active rules or tags are changed."},
+        {IDC_RULE_DRAFT_REPLACEMENT,L"Edit only the detached disabled REVIEW draft replacement. Preview impact before copying JSON."},
+        {IDC_RULE_DRAFT_PREVIEW,L"Recheck the captured sources and preview the current detached replacement. No active rule changes."},
+        {IDC_RULE_DRAFT_RESET,L"Restore the original detached replacement and recheck its impact. No active rule changes."},
+        {IDC_RULE_DRAFT_COPY,L"Copy the freshly validated disabled REVIEW draft as JSON. This does not install a rule."},
         {IDC_BATCH_AUDIT,L"Recheck the whole batch and show the scrollable read-only metadata, File plan and CUE review in Studio. Back to files restores the existing selection. No approval."},
         {IDC_BATCH_NEXT_ISSUE,L"Navigate to pending REVIEW/CONFIDENT/SAFE proposals and raw route blockers; never searches, approves or writes."},
         {IDC_BATCH_COPY_AUDIT,L"Recheck every captured physical source and copy all source-order audit rows, including 54k+ libraries. No paths, tags, tokens or write approval."},
@@ -8042,6 +8061,8 @@ void show_workspace_help(HWND dialog) {
         L"Use Ctrl+A or Select visible proposals to select this track's visible values; "
         L"group headers and collapsed values are excluded. "
         L"Right-click Show pending proposals only to hide decided fields without changing the full preview or track/batch action scopes. "
+        L"Browse rules opens the captured rule inventory. Choose a filter and Apply filter, then select a rule to inspect it. "
+        L"Right-click a qualifying correction proposal to edit a detached rule draft; Preview impact then Copy JSON exports a disabled REVIEW draft, never installs it. "
         L"Press Ctrl+C or right-click to copy original, "
         L"rule proposal, current preview, rule reasons and decisions for review. "
         L"Copy never accepts or writes metadata; group headings are not proposals. "
@@ -13014,6 +13035,15 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         SetDlgItemTextW(dialog,IDC_BATCH_HINT,kSourceValidationPending);
         return TRUE;
     }
+    if(id==IDC_RULE_BROWSER_OPEN) {
+        const HWND button=GetDlgItem(dialog,IDC_RULE_BROWSER_OPEN);
+        if(HIWORD(wp)!=BN_CLICKED || !button ||
+           reinterpret_cast<HWND>(lp)!=button ||
+           !(GetWindowLongPtrW(button,GWL_STYLE)&WS_VISIBLE) ||
+           !IsWindowEnabled(button) || !rule_inventory_context_current(*state) ||
+           state->plan_review_visible || state->precision_page_visible)
+            return TRUE;
+    }
     if(id==IDC_RULE_BROWSER_FILTER || id==IDC_RULE_BROWSER_QUERY ||
        id==IDC_RULE_BROWSER_SEARCH || id==IDC_RULE_BROWSER_DETAIL) {
         if(!state->rule_browser || state->rule_browser_busy || state->checking_snapshot)
@@ -14237,7 +14267,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
             return TRUE;
         }
-        if(id==kNativeRuleBrowserCommand) {
+        if(id==kNativeRuleBrowserCommand || id==IDC_RULE_BROWSER_OPEN) {
             try { show_rule_browser(dialog,*state); }
             catch(const std::exception& error) {
                 if(!state->retired) {
