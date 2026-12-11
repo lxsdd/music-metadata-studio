@@ -4105,10 +4105,12 @@ void show_preview_page(HWND dialog, PreviewState& state,
     state.show_metadata = metadata;
     state.show_candidate = candidate;
     SetDlgItemTextW(dialog, IDC_BATCH_GUIDE, candidate
-        ? L"1. Select a track. Double-click to search or click Search. Compare right-hand evidence; drag the divider or use Ctrl+Shift+arrows."
+        ? L"1. Find: search one track; mark 1-8 physical MP3s for Preview CUE."
         : metadata
-        ? L"2. Review proposals. Ctrl+Shift+arrows resize panes; Accept/Manual affects only preview filenames, never files."
-        : L"3. Preview file names and folders from accepted values only. Paths remain unverified; nothing is moved.");
+        ? (state.existing_tags_view
+            ? L"2. Original tags: inspect or copy; choose Music, Extended or All to review proposals."
+            : L"2. Review: choose scope, accept/reject proposals, then Plan file locations.")
+        : L"3. File plan: choose profile and action; preview selected, visible or all tracks.");
     if (candidate && !preserve_query) prefill_musicbrainz_query(state);
     ShowWindow(GetDlgItem(dialog,IDC_BATCH_UNDO),
                candidate ? SW_HIDE : SW_SHOW);
@@ -4242,7 +4244,7 @@ void show_history_page(HWND dialog,PreviewState& state) {
                 IDC_BATCH_HISTORY_SOURCE,IDC_BATCH_HISTORY_SOURCE_LABEL})
         ShowWindow(GetDlgItem(dialog,id),SW_SHOW);
     SetDlgItemTextW(dialog,IDC_BATCH_GUIDE,
-        L"4. Filter history; double-click to inspect, Ctrl+C to copy selected, or right-click to copy filtered actions. No writes.");
+        L"4. History: filter actions, open current evidence, or copy receipts. Nothing is replayed.");
     // The refresh above already displays the exact filtered impact summary
     // in the native hint. This history is session-only and bounded.
 }
@@ -7850,8 +7852,8 @@ void install_workspace_tooltips(PreviewState& state) {
     SendMessageW(tips,TTM_SETDELAYTIME,TTDT_AUTOPOP,5200);
     struct HelpText { int id; const wchar_t* text; };
     const HelpText texts[] = { // static-lifetime literal text, dynamic provider ID
-        {IDC_BATCH_TABS,L"1. Find and compare. 2. Review proposals. 3. File locations. 4. Session history. No writes."},
-        {IDC_BATCH_GUIDE,L"Follow the steps from left to right. Online matches from any provider are evidence, never approved tag edits."},
+        {IDC_BATCH_TABS,L"Find and compare -> Review proposals -> Plan file locations -> History. Precision CUE is a separate preview for marked physical MP3s in Find. No writes."},
+        {IDC_BATCH_GUIDE,L"Follow the current page's next step. Online matches are evidence, never approved edits. In Find/Review, drag the divider or use Ctrl+Shift+arrows to resize the panes."},
         {IDC_METADATA_TRACK_LIST,L"Find tab: double-click/Enter searches MusicBrainz or Discogs, or opens Crates in Beatport mode using full TITLE and qualified ARTIST credits where available. Other tabs only navigate to Find without launching an online action."},
         {IDC_METADATA_MB_QUERY,L"Enter explicitly searches MusicBrainz, Discogs or a public Beatport URL; Escape cancels a pending lookup, otherwise closes Studio. IME editing is preserved. MusicBrainz TITLE searches recordings; album: NAME searches releases. Exact release URLs compare qualified physical tracks read-only. CUEs require Inspect CUE."},
         {IDC_METADATA_ONLINE_PROVIDER,L"MusicBrainz and Discogs use official APIs. Beatport + Crates supports single public Beatport URLs, lawful clipboard evidence and a hand-off to the public Crates browser; no logged-in API impersonation."},
@@ -8020,13 +8022,28 @@ void show_workspace_help(HWND dialog) {
          L"mix/identity evidence; no CUE ordinal is inferred from order. "
          L"Mismatches are blocked.\n\n"
         L"3. Plan file locations\n"
-        L"Choose a routing profile, destination and naming expression, then "
-        L"preview the proposed paths. Neither moves nor renames are enabled.\n\n"
+        L"Choose a routing profile, destination, naming expression and file action. "
+        L"Preview selected uses marked visible rows; Preview visible uses the current "
+        L"filtered queue; Preview all includes the entire captured selection. "
+        L"Paths are provisional; neither moves nor renames are enabled. "
+        L"Next issue opens the next pending proposal or raw route finding.\n\n"
+        L"4. History\n"
+        L"Review the current session's decisions and previews. Double-click or Enter "
+        L"opens current evidence, never replays an action or restores consent. "
+        L"Ctrl+C copies the selected receipt; right-click offers filtered receipts.\n\n"
+        L"Precision CUE (optional)\n"
+        L"In Find, mark 1-8 qualified physical MP3s and click Preview CUE. "
+        L"Choose the exact album, explicitly assign each disc to an MP3, then "
+        L"Preview reviewed mapping. Inspect timing evidence before confirming the "
+        L"exact mix / edition. Copy selected disc CUE copies Unicode text only. "
+        L"External .cue creation remains locked pending separate owner release. "
+        L"Back to Find retains the current session; old or changed source evidence "
+        L"cannot authorize copying.\n\n"
         L"Hover over buttons or fields for details. Refresh snapshot discards "
         L"pending work and reloads the SAME selected tracks. Close Studio and "
         L"open it again in foobar to work on a different selection.\n\n"
-        L"ALL THREE TABS ARE READ-ONLY: audio files, CUE, tags and timestamps "
-        L"are never changed by these actions.",
+        L"ALL FIVE WORKSPACE VIEWS ARE PREVIEW-ONLY: audio files, CUE, tags "
+        L"and timestamps are never changed by these actions.",
         L"How to use Music Metadata Studio",MB_OK|MB_ICONINFORMATION);
 }
 
@@ -11311,7 +11328,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 show_preview_page(dialog,*state,true,true);
                 SetDlgItemTextW(dialog,IDC_BATCH_HINT,
                     state->stale ? kNativeStaleWorkspaceHint :
-                    L"Mark physical MP3 tracks in Find, then choose Generate CUE to start a read-only preview.");
+                    L"Precision CUE: mark 1-8 physical MP3s in Find, then click Preview CUE. No files are created.");
                 return TRUE;
             }
             if(selected_tab==3) show_history_page(dialog,*state);
