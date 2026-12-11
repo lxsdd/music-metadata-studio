@@ -3284,6 +3284,21 @@ for marker in ("snapshot.review_revision", "snapshot.action_revision",
                "SendMessageW(dialog,WM_COMMAND"):
     assert marker in mapping_menu, "Missing current mapping menu fence: "+marker
 assert "LOWORD(wp)==IDC_PRECISION_MAPPING_ACTIONS && HIWORD(wp)==BN_CLICKED" in precision
+mapping_present=precision.split("void present_committed_disc_mapping(",1)[1].split(
+    "void apply_disc_mapping_history(",1)[0]
+for marker in ("state.review_revision==revision", "state.action_revision==action",
+               "invalidate_cue_copy(state)", "if(!current()) return;",
+               "update_disc_assignment_actions(state)", "show_text(dialog,report)"):
+    assert marker in mapping_present, "Missing committed mapping presentation fence: "+marker
+assert mapping_present.index("invalidate_cue_copy(state)")<mapping_present.index("show_text(dialog,report)")
+for begin,end in (("void apply_disc_mapping_history(", "void undo_disc_mapping("),
+                  ("void swap_selected_disc_assignment(", "HMENU create_disc_mapping_undo_menu("),
+                  ("void clear_selected_disc_assignment(", "void assign_selected_disc("),
+                  ("void assign_selected_disc(", "void copy_reviewed_disc_cue(")):
+    edit=precision.split(begin,1)[1].split(end,1)[0]
+    assert "invalidate_cue_copy(state)" not in edit
+    assert edit.index("state.reviewed_mapping")<edit.index("present_committed_disc_mapping(state,report")
+assert "auto& assignment=state.reviewed_mapping" not in precision
 mapping_progress=precision.split("std::wstring precision_mapping_progress_text(",1)[1].split(
     "// Track controls are a view",1)[0]
 for marker in ("state.reviewed_mapping", "seen[index]", "assigned==total",

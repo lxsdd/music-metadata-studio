@@ -73,6 +73,18 @@ LRESULT CALLBACK precision_navigation_qa_reentry(HWND window,UINT message,
     return result;
 }
 
+struct PrecisionMappingQaReentry { HWND dialog=nullptr; bool fired=false; };
+LRESULT CALLBACK precision_mapping_qa_reentry(HWND window,UINT message,
+    WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& probe=*reinterpret_cast<PrecisionMappingQaReentry*>(data);
+    const auto result=DefSubclassProc(window,message,wp,lp);
+    if(message==CB_RESETCONTENT && !probe.fired) {
+        probe.fired=true;
+        SendMessageW(probe.dialog,WM_COMMAND,MAKEWPARAM(IDC_PRECISION_ALBUM_RESULTS,CBN_SELCHANGE),0);
+    }
+    return result;
+}
+
 struct PrecisionClipboardQaReentry { HWND dialog=nullptr; bool revoke=false; unsigned calls=0; };
 LRESULT CALLBACK precision_clipboard_qa_reentry(HWND window,UINT message,
     WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
@@ -2100,6 +2112,55 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             swap_command();
             require(state->reviewed_mapping==std::vector<std::size_t>({0,1}) && !state->mapping_redo);
             mapping_undo_command();
+            // The real track COMBOBOX may synchronously retarget the album
+            // while a mapping edit is invalidating old review controls.
+            // Every command must leave the nested reset authoritative.
+            {
+                const auto saved_release=state->release;
+                const auto saved_mapping=state->reviewed_mapping;
+                const auto saved_undo=state->mapping_undo;
+                const auto saved_redo=state->mapping_redo;
+                const auto restore=[&] {
+                    state->release=saved_release;
+                    initialize_disc_controls(*state);
+                    state->reviewed_mapping=saved_mapping;
+                    state->mapping_undo=saved_undo;
+                    state->mapping_redo=saved_redo;
+                    choose_disc(0);
+                };
+                const auto picker=GetDlgItem(dialog,IDC_PRECISION_TRACK_PICKER);
+                require(picker && saved_mapping==std::vector<std::size_t>({1,0}));
+                const auto step=prepare_disc_mapping_undo(*state,std::vector<std::size_t>{0,1});
+                require(step.has_value());
+                for(const int command:{IDC_PRECISION_ASSIGN_DISC,IDC_PRECISION_CLEAR_DISC,
+                    static_cast<int>(kPrecisionMappingSwapCommand),
+                    static_cast<int>(kPrecisionMappingUndoCommand),static_cast<int>(kPrecisionMappingRedoCommand)}) {
+                    reset_disc_controls(*state);
+                    restore();
+                    if(command==static_cast<int>(kPrecisionMappingUndoCommand)) {
+                        state->reviewed_mapping=step->applied;
+                        state->mapping_undo=step; state->mapping_redo.reset();
+                        choose_disc(0);
+                    } else if(command==static_cast<int>(kPrecisionMappingRedoCommand)) {
+                        state->mapping_redo=step; state->mapping_undo.reset();
+                    } else if(command==static_cast<int>(kPrecisionMappingSwapCommand)) {
+                        SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,0,0);
+                    }
+                    PrecisionMappingQaReentry probe{dialog,false};
+                    require(SetWindowSubclass(picker,precision_mapping_qa_reentry,81,
+                        reinterpret_cast<DWORD_PTR>(&probe))!=FALSE);
+                    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(command,BN_CLICKED),0);
+                    RemoveWindowSubclass(picker,precision_mapping_qa_reentry,81);
+                    require(probe.fired && !state->release && state->reviewed_mapping.empty() &&
+                        !state->mapping_undo && !state->mapping_redo && !state->reviewed_preview_ready &&
+                        !state->structured_review && state->reviewed_cues.empty() &&
+                        state->history_preview_sequence==0 &&
+                        IsDlgButtonChecked(dialog,IDC_PRECISION_EDITION_CONFIRMED)==BST_UNCHECKED &&
+                        !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_COPY_CUE)) &&
+                        !IsWindowEnabled(GetDlgItem(dialog,IDC_PRECISION_PREVIEW_ASSIGNED)));
+                }
+                restore();
+            }
             state->release->tracks[1].duration_ms=120000;
             state->files[0].duration_ms=120000;
             state->mapping_undo=mapping_undo_source_fixture;
