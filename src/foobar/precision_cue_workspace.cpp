@@ -2309,8 +2309,18 @@ void initialize_disc_controls(Workspace& state) {
 
 // Only edit controls and in-memory assignments; never authorize export.
 void update_disc_assignment_actions(Workspace& state) noexcept {
-    const auto selected=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
-    const auto count=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCOUNT,0,0);
+    const auto lease=g_precision_owner;
+    const auto dialog=state.dialog;
+    const auto revision=state.review_revision,action=state.action_revision;
+    const auto still_current=[&] {
+        return lease.get()==&state && precision_workspace_is_current(dialog,&state) &&
+            state.review_revision==revision && state.action_revision==action;
+    };
+    if(!still_current()) return;
+    const auto selected=SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+    if(!still_current()) return;
+    const auto count=SendDlgItemMessageW(dialog,IDC_PRECISION_DISC_PICKER,CB_GETCOUNT,0,0);
+    if(!still_current()) return;
     const bool current=!state.job && state.release && !state.release->tracks.empty() &&
         state.release->tracks.back().disc_number==state.reviewed_mapping.size() && !state.files.empty() &&
         count>=0 && static_cast<std::size_t>(count)==state.reviewed_mapping.size() &&
@@ -2318,12 +2328,14 @@ void update_disc_assignment_actions(Workspace& state) noexcept {
     const bool assigned=current && selected>=0 &&
         static_cast<std::size_t>(selected)<state.reviewed_mapping.size() &&
         state.reviewed_mapping[static_cast<std::size_t>(selected)]<state.files.size();
-    EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_CLEAR_DISC),assigned?TRUE:FALSE);
-    EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_MAPPING_ACTIONS),current?TRUE:FALSE);
     const bool complete=current && std::all_of(state.reviewed_mapping.begin(),state.reviewed_mapping.end(),
         [&state](std::size_t index) { return index<state.files.size(); });
-    EnableWindow(GetDlgItem(state.dialog,IDC_PRECISION_PREVIEW_ASSIGNED),complete?TRUE:FALSE);
-    if(!state.reviewed_preview_ready) update_precision_mapping_progress(state);
+    EnableWindow(GetDlgItem(dialog,IDC_PRECISION_CLEAR_DISC),assigned?TRUE:FALSE);
+    if(!still_current()) return;
+    EnableWindow(GetDlgItem(dialog,IDC_PRECISION_MAPPING_ACTIONS),current?TRUE:FALSE);
+    if(!still_current()) return;
+    EnableWindow(GetDlgItem(dialog,IDC_PRECISION_PREVIEW_ASSIGNED),complete?TRUE:FALSE);
+    if(still_current() && !state.reviewed_preview_ready) update_precision_mapping_progress(state);
 }
 
 std::wstring render_disc_assignment_summary(const Workspace& state,const std::vector<std::size_t>& mapping) {
@@ -2450,6 +2462,31 @@ bool disc_mapping_history_current(const Workspace& state,bool redo) {
 bool disc_mapping_undo_current(const Workspace& state) { return disc_mapping_history_current(state,false); }
 bool disc_mapping_redo_current(const Workspace& state) { return disc_mapping_history_current(state,true); }
 
+// All mapping edits publish their in-memory mapping/history before the
+// first synchronous invalidation message. A nested retarget or newer review
+// then owns the UI; the older commit must not touch its controls or report.
+void present_committed_disc_mapping(Workspace& state,const std::wstring& report,
+    std::optional<WPARAM> file,const wchar_t* hint=nullptr) {
+    const auto lease=g_precision_owner;
+    const auto dialog=state.dialog;
+    if(lease.get()!=&state || !precision_workspace_is_current(dialog,&state)) return;
+    const auto revision=state.review_revision+1,action=state.action_revision;
+    const auto current=[&] {
+        return precision_workspace_is_current(dialog,&state) &&
+            state.review_revision==revision && state.action_revision==action;
+    };
+    invalidate_cue_copy(state);
+    if(!current()) return;
+    if(file) {
+        SendDlgItemMessageW(dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,*file,0);
+        if(!current()) return;
+    }
+    update_disc_assignment_actions(state);
+    if(!current()) return;
+    show_text(dialog,report);
+    if(current() && hint) SetDlgItemTextW(dialog,IDC_PRECISION_SOURCE_HINT,hint);
+}
+
 void apply_disc_mapping_history(Workspace& state,bool redo) {
     if(!disc_mapping_history_current(state,redo))
         throw std::invalid_argument("No current disc mapping history step; review the album again.");
@@ -2467,17 +2504,17 @@ void apply_disc_mapping_history(Workspace& state,bool redo) {
         redo?change.applied:change.previous,redo?change.previous:change.applied);
     std::optional<DiscMappingUndo> counterpart(change);
     const auto report=render_disc_assignment_summary(state,restored);
-    invalidate_cue_copy(state);
+    const auto revision=state.review_revision,action=state.action_revision;
+    const auto disc=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
+    if(!precision_workspace_is_current(state.dialog,&state) || state.review_revision!=revision ||
+       state.action_revision!=action) return;
+    const auto file=disc>=0 && static_cast<std::size_t>(disc)<restored.size()
+        ?restored[static_cast<std::size_t>(disc)]:state.files.size();
     state.reviewed_mapping=std::move(restored);
     if(redo) { state.mapping_undo=std::move(counterpart); state.mapping_redo.reset(); }
     else { state.mapping_redo=std::move(counterpart); state.mapping_undo.reset(); }
-    const auto disc=SendDlgItemMessageW(state.dialog,IDC_PRECISION_DISC_PICKER,CB_GETCURSEL,0,0);
-    const auto file=disc>=0 && static_cast<std::size_t>(disc)<state.reviewed_mapping.size()
-        ?state.reviewed_mapping[static_cast<std::size_t>(disc)]:state.files.size();
-    SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,
-        file<state.files.size()?static_cast<WPARAM>(file):static_cast<WPARAM>(-1),0);
-    update_disc_assignment_actions(state); show_text(state.dialog,report);
-    SetDlgItemTextW(state.dialog,IDC_PRECISION_SOURCE_HINT,redo
+    present_committed_disc_mapping(state,report,
+        file<state.files.size()?static_cast<WPARAM>(file):static_cast<WPARAM>(-1),redo
         ?L"Last disc mapping edit redone. Preview and confirm the edition again; no review or write approval was restored."
         :L"Last disc mapping edit undone. Preview and confirm the edition again; no review or write approval was restored.");
 }
@@ -2521,13 +2558,10 @@ void swap_selected_disc_assignment(Workspace& state) {
        selected_disc_swap_proposal(state)!=proposed)
         throw std::invalid_argument("Disc swap context changed; choose the discs again.");
     const auto report=render_disc_assignment_summary(state,proposed);
-    invalidate_cue_copy(state);
+    const auto selected_file=static_cast<WPARAM>(proposed[static_cast<std::size_t>(disc)]);
     state.reviewed_mapping=std::move(proposed);
     state.mapping_undo=std::move(undo); state.mapping_redo.reset();
-    SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,
-        state.reviewed_mapping[static_cast<std::size_t>(disc)],0);
-    update_disc_assignment_actions(state); show_text(state.dialog,report);
-    SetDlgItemTextW(state.dialog,IDC_PRECISION_SOURCE_HINT,
+    present_committed_disc_mapping(state,report,selected_file,
         L"Two disc assignments swapped. Preview and confirm the edition again; no files were changed and no approval was restored.");
 }
 
@@ -2642,7 +2676,7 @@ void clear_selected_disc_assignment(Workspace& state) {
        static_cast<std::size_t>(files)!=state.files.size() || selected<0 ||
        static_cast<std::size_t>(selected)>=state.reviewed_mapping.size())
         throw std::invalid_argument("Choose a current assigned disc after the album lookup finishes.");
-    auto& assignment=state.reviewed_mapping[static_cast<std::size_t>(selected)];
+    const auto assignment=state.reviewed_mapping[static_cast<std::size_t>(selected)];
     if(assignment>state.files.size())
         throw std::invalid_argument("Disc assignment changed; review the album again.");
     if(assignment==state.files.size()) { update_disc_assignment_actions(state); return; }
@@ -2650,14 +2684,11 @@ void clear_selected_disc_assignment(Workspace& state) {
     proposed[static_cast<std::size_t>(selected)]=state.files.size();
     const bool mapping_changed=proposed!=state.reviewed_mapping;
     auto undo=prepare_disc_mapping_undo(state,proposed);
-    invalidate_cue_copy(state);
+    const auto report=render_disc_assignment_summary(state,proposed);
+    state.reviewed_mapping=std::move(proposed);
     state.mapping_undo=std::move(undo);
     if(mapping_changed) state.mapping_redo.reset();
-    assignment=state.files.size(); // Existing unassigned sentinel; retain every other disc.
-    SendDlgItemMessageW(state.dialog,IDC_PRECISION_MP3_PICKER,CB_SETCURSEL,static_cast<WPARAM>(-1),0);
-    update_disc_assignment_actions(state);
-    show_disc_assignment_summary(state);
-    SetDlgItemTextW(state.dialog,IDC_PRECISION_SOURCE_HINT,
+    present_committed_disc_mapping(state,report,static_cast<WPARAM>(-1),
         L"Disc assignment cleared. Assign each disc and preview again; no files were changed.");
 }
 
@@ -2713,12 +2744,11 @@ void assign_selected_disc(Workspace& state) {
         throw std::invalid_argument("Disc assignment context changed; choose again.");
     const bool mapping_changed=proposed!=state.reviewed_mapping;
     auto undo=prepare_disc_mapping_undo(state,proposed);
-    invalidate_cue_copy(state);
+    const auto report=render_disc_assignment_summary(state,proposed);
     state.mapping_undo=std::move(undo);
     if(mapping_changed) state.mapping_redo.reset();
     state.reviewed_mapping = std::move(proposed);
-    update_disc_assignment_actions(state);
-    show_disc_assignment_summary(state);
+    present_committed_disc_mapping(state,report,std::nullopt);
 }
 
 void copy_reviewed_disc_cue(Workspace& state) {
