@@ -1874,6 +1874,18 @@ struct LiteralDestinationEvidence {
     }
 };
 
+// Fixed, path-free diagnostics only; never grant or relax target evidence.
+std::wstring_view sdk_literal_instability_reason(const LiteralDestinationEvidence& evidence) {
+    if(!evidence.before.qualified() || !evidence.after.qualified())
+        return L"SDK_EVIDENCE_UNQUALIFIED";
+    const bool parents=stable_raw_destination_parent_chain(evidence.before.parents,evidence.after.parents);
+    const bool file=stable_raw_target_observation(evidence.before.file,evidence.after.file);
+    if(!parents && !file) return L"SDK_EVIDENCE_PARENT_AND_FILE_CHANGED";
+    if(!parents) return L"SDK_EVIDENCE_PARENT_CHANGED";
+    if(!file) return L"SDK_EVIDENCE_FILE_CHANGED";
+    return L"SDK_EVIDENCE_STABLE";
+}
+
 // Inspection-local shared first/second pass for SDK samples and CUE graphs.
 // A refused first observation is never reopened; a later inspection may retry.
 class LiteralDestinationPass {
@@ -1999,6 +2011,8 @@ std::wstring native_sdk_target_review(const SdkTargetSample& sample) {
             text+=from_utf8(key.first)+L" - ";
             if(!observed.before.parents.qualified) {
                 text+=L"BLOCKED: root/parent chain unqualified.";
+                if(!observed.before.parents.rejection.empty())
+                    text+=L" "+from_utf8(observed.before.parents.rejection);
                 continue;
             }
             // The common lifecycle deliberately does not re-open a refused
@@ -2010,10 +2024,14 @@ std::wstring native_sdk_target_review(const SdkTargetSample& sample) {
             }
             if(!observed.after.parents.qualified) {
                 text+=L"BLOCKED: root/parent chain changed or unqualified.";
+                if(!observed.after.parents.rejection.empty())
+                    text+=L" "+from_utf8(observed.after.parents.rejection);
                 continue;
             }
             if(!observed.stable()) {
                 text+=L"BLOCKED: target observation changed or unqualified.";
+                text+=L" ";
+                text+=sdk_literal_instability_reason(observed);
                 continue;
             }
             if(observed.after.file.state==HostFileState::Missing)

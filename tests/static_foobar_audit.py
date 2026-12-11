@@ -3339,6 +3339,21 @@ for begin,end in (("void apply_disc_mapping_history(", "void undo_disc_mapping("
     assert "invalidate_cue_copy(state)" not in edit
     assert edit.index("state.reviewed_mapping")<edit.index("present_committed_disc_mapping(state,report")
 assert "auto& assignment=state.reviewed_mapping" not in precision
+# Read-only status rows grow with their paired right-aligned actions.
+precision_layout=precision.split("void capture_precision_window_layout(",1)[1].split(
+    "void resize_precision_window_controls(",1)[0]
+for marker in ("{IDC_PRECISION_TRACK_STATUS, kGrowWidth}",
+               "{IDC_PRECISION_EDITION_CONFIRMED, kGrowWidth | kShiftY}",
+               "{IDC_PRECISION_OPTIONAL_STATUS, kGrowWidth | kShiftY}",
+               "{IDC_PRECISION_CLEAR_DISC, kShiftX}",
+               "{IDC_PRECISION_COPY_CUE, kShiftX | kShiftY}",
+               "{IDC_PRECISION_SAVE_ALL_CUES, kShiftX | kShiftY}"):
+    assert marker in precision_layout, "Missing adaptive CUE status anchor: "+marker
+for marker in ("{IDC_PRECISION_SOURCE_HINT, L", "{IDC_PRECISION_TRACK_STATUS, L",
+               "{IDC_PRECISION_PREVIEW_TEXT, L", "{IDC_PRECISION_OPTIONAL_STATUS, L",
+               "MulDiv(360,native_window_dpi(state.dialog),96)",
+               "MulDiv(360,native_window_dpi(dialog),96)"):
+    assert marker in precision, "Missing DPI-aware CUE status help: "+marker
 mapping_progress=precision.split("std::wstring precision_mapping_progress_text(",1)[1].split(
     "// Track controls are a view",1)[0]
 for marker in ("state.reviewed_mapping", "seen[index]", "assigned==total",
@@ -3390,6 +3405,12 @@ for marker in ("if(rows.size()>=8) break;", "probe_raw_destination_parent_chain_
 for forbidden in ("filesystem_target_checked", "cue_dependencies_checked", "target_key=",
                   "CreateDirectory", "MoveFile", "CopyFile", "DeleteFile"):
     assert forbidden not in sdk_targets, "SDK target sample must not authorize or mutate: "+forbidden
+# Fixed diagnostic labels must remain independent of admission and user paths.
+for marker in ("sdk_literal_instability_reason(observed)", "SDK_EVIDENCE_PARENT_CHANGED",
+               "SDK_EVIDENCE_FILE_CHANGED", "SDK_EVIDENCE_PARENT_AND_FILE_CHANGED",
+               "SDK_EVIDENCE_UNQUALIFIED"):
+    assert marker in sdk_targets, "Missing SDK evidence diagnostic: "+marker
+assert "if(!observed.stable())" in sdk_targets
 assert "capture_sdk_target_sample(state)!=sdk_sample" in batch_rules_guard
 sdk_capture=sdk_targets.split("SdkTargetSample capture_sdk_target_sample(",1)[1].split("std::string sdk_literal_target_path(",1)[0]
 assert "sample.rows.push_back" in sdk_capture and "sample.rows.size()>=8" not in sdk_capture

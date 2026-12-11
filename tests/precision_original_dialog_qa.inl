@@ -243,8 +243,27 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             }
         };
         require_precision_alignment();
-        RECT original{},pane{},client{};
-        GetWindowRect(studio,&original);
+        RECT original{},pane{},client{},initial_inner{};
+        require(GetWindowRect(studio,&original)!=FALSE);
+        require(GetClientRect(dialog,&initial_inner)!=FALSE);
+        const auto local_bounds=[&](int id) {
+            RECT rect{};
+            require(GetWindowRect(GetDlgItem(dialog,id),&rect)!=FALSE);
+            MapWindowPoints(HWND_DESKTOP,dialog,reinterpret_cast<POINT*>(&rect),2);
+            return rect;
+        };
+        struct StatusPair { int field,action; };
+        const std::array<StatusPair,3> status_pairs{{
+            {IDC_PRECISION_TRACK_STATUS,IDC_PRECISION_CLEAR_DISC},
+            {IDC_PRECISION_OPTIONAL_STATUS,IDC_PRECISION_SAVE_ALL_CUES},
+            {IDC_PRECISION_EDITION_CONFIRMED,IDC_PRECISION_COPY_CUE}}};
+        std::array<RECT,3> status_fields{},status_actions{};
+        for(std::size_t i=0;i<status_pairs.size();++i) {
+            status_fields[i]=local_bounds(status_pairs[i].field);
+            status_actions[i]=local_bounds(status_pairs[i].action);
+            require(status_fields[i].right<=status_actions[i].left);
+        }
+        const auto layout_review=state->review_revision,layout_action=state->action_revision;
         for (const int delta:{160,0,320,0}) {
             SetWindowPos(studio,nullptr,0,0,original.right-original.left+delta,
                 original.bottom-original.top+delta,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
@@ -257,6 +276,16 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             GetWindowRect(GetDlgItem(dialog,IDCANCEL),&button);
             MapWindowPoints(HWND_DESKTOP,dialog,reinterpret_cast<POINT*>(&button),2);
             require(button.left>=0 && button.top>=0 && button.right<=inner.right && button.bottom<=inner.bottom);
+            const auto grown=inner.right-initial_inner.right;
+            for(std::size_t i=0;i<status_pairs.size();++i) {
+                const auto field=local_bounds(status_pairs[i].field);
+                const auto action=local_bounds(status_pairs[i].action);
+                require(field.left==status_fields[i].left &&
+                    field.right==status_fields[i].right+grown &&
+                    action.left==status_actions[i].left+grown &&
+                    action.left-field.right==status_actions[i].left-status_fields[i].right);
+            }
+            require(state->review_revision==layout_review && state->action_revision==layout_action);
             require_precision_alignment();
         }
         // Repeated native re-alignment must be idempotent and not change
@@ -316,6 +345,18 @@ void run_precision_dialog_qa_impl(HWND studio, void (*invalidate)(HWND),
             require(std::wstring(tooltip).find(L"Enter searches")!=std::wstring::npos);
             require(std::wstring(tooltip).find(L"Escape cancels")!=std::wstring::npos);
             require(std::wstring(tooltip).find(L"IME")!=std::wstring::npos);
+            require(SendMessageW(state->tooltips,TTM_GETMAXTIPWIDTH,0,0)==
+                MulDiv(360,native_window_dpi(dialog),96));
+            for(const auto& [id,marker]:std::array<std::pair<int,const wchar_t*>,4>{{
+                    {IDC_PRECISION_SOURCE_HINT,L"not permission to write"},
+                    {IDC_PRECISION_TRACK_STATUS,L"assignment progress only"},
+                    {IDC_PRECISION_PREVIEW_TEXT,L"not sample-exact"},
+                    {IDC_PRECISION_OPTIONAL_STATUS,L"not guessed"}}}) {
+                help.uId=reinterpret_cast<UINT_PTR>(GetDlgItem(dialog,id));
+                tooltip[0]=L'\0';
+                SendMessageW(state->tooltips,TTM_GETTEXTW,512,reinterpret_cast<LPARAM>(&help));
+                require(std::wstring_view(tooltip).find(marker)!=std::wstring_view::npos);
+            }
             require((SendMessageW(query,WM_GETDLGCODE,VK_RETURN,0)&DLGC_WANTMESSAGE)!=0);
             require((SendMessageW(query,WM_GETDLGCODE,VK_ESCAPE,0)&DLGC_WANTMESSAGE)!=0);
             SendMessageW(query,WM_KEYDOWN,VK_RETURN,0);
