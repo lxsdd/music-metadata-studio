@@ -654,7 +654,10 @@ void run_native_preferences_original_qa() {
                     "explicit mode overrides ranking");
             }
         }
-        SendDlgItemMessageW(window,IDC_DEFAULT_ONLINE_PROVIDER,CB_SETCURSEL,-1,0);
+        // Win32 specifies (WPARAM)-1 to clear the selection; make the conversion explicit.
+        SendDlgItemMessageW(window,IDC_DEFAULT_ONLINE_PROVIDER,CB_SETCURSEL,static_cast<WPARAM>(-1),0);
+        require(SendDlgItemMessageW(window,IDC_DEFAULT_ONLINE_PROVIDER,CB_GETCURSEL,0,0)==CB_ERR,
+            "native combo selection cleared");
         notify(window,IDC_DEFAULT_ONLINE_PROVIDER,CBN_SELCHANGE);
         require(text(window,IDC_DEFAULT_PROVIDER_EFFECTIVE).find(L"valid initial source")!=std::wstring::npos,
             "invalid mode blocks explanation");
@@ -693,7 +696,9 @@ void run_native_preferences_original_qa() {
         require(reordered.preferred_order[2]=="musicbrainz" &&
             text(window,IDC_PROVIDER_EFFECTIVE_ORDER).starts_with(L"Staged automatic order resolves to MusicBrainz") &&
             text(window,IDC_PROVIDER_CAPABILITY).starts_with(L"MusicBrainz:"),"reordered identity and effective source");
-        SendDlgItemMessageW(window,IDC_PROVIDER_PRIORITY_LIST,LB_SETCURSEL,-1,0);
+        SendDlgItemMessageW(window,IDC_PROVIDER_PRIORITY_LIST,LB_SETCURSEL,static_cast<WPARAM>(-1),0);
+        require(SendDlgItemMessageW(window,IDC_PROVIDER_PRIORITY_LIST,LB_GETCURSEL,0,0)==LB_ERR,
+            "native list selection cleared");
         notify(window,IDC_PROVIDER_PRIORITY_LIST,LBN_SELCHANGE);
         require(!IsWindowEnabled(up) && !IsWindowEnabled(down) &&
             text(window,IDC_PROVIDER_CAPABILITY).starts_with(L"Select a source"),"no-selection disables both controls");
