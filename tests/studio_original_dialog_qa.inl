@@ -3732,6 +3732,68 @@ void run_studio_original_dialog_qa(HWND dialog) {
                     state->candidate_source_index=0;
                     TabCtrl_SetCurSel(state->tabs,0); show_preview_page(dialog,*state,true,true);
                     require(qualified_online_field_preview(*state));
+                    // Use the real native date control and Include handler.
+                    // A paired preset can discover an edition date even if
+                    // its full evidence inventory blocks that original row.
+                    {
+                        const auto prior_capture=state->online_field_snapshot;
+                        const auto prior_edition=state->online_physical_edition;
+                        const auto prior_fields=state->online_included_fields;
+                        const auto prior_targets=state->online_date_targets;
+                        const auto prior_preview=state->online_field_preview;
+                        const auto prior_raw=state->online_raw_route_after;
+                        const auto saved_target=SendDlgItemMessageW(dialog,IDC_ONLINE_DATE_TARGET,CB_GETCURSEL,0,0);
+                        const auto assert_retained=[&] {
+                            require(state->online_included_fields==prior_fields &&
+                                state->online_date_targets==prior_targets &&
+                                state->online_field_preview && prior_preview &&
+                                state->online_field_preview->planned==prior_preview->planned &&
+                                state->online_field_preview->explicitly_changed==prior_preview->explicitly_changed &&
+                                state->online_raw_route_after==prior_raw &&
+                                state->preview_history.events().size()==joint_events+1 &&
+                                !state->stale);
+                        };
+                        SendDlgItemMessageW(dialog,IDC_ONLINE_DATE_TARGET,CB_SETCURSEL,static_cast<WPARAM>(-1),0);
+                        require(SendDlgItemMessageW(dialog,IDC_ONLINE_DATE_TARGET,CB_GETCURSEL,0,0)==CB_ERR);
+                        bool invalid_target=false;
+                        try {change_online_field_preview(*state,IDC_ONLINE_INCLUDE_FIELDS);}
+                        catch(const std::invalid_argument& error) {
+                            invalid_target=std::string_view(error.what())=="Choose a valid online date target.";
+                        }
+                        require(invalid_target);
+                        assert_retained();
+                        const djmeta::online::FieldEvidence master{"DATE",{"1998"},"discogs",
+                            "master:4343",djmeta::online::EvidenceScope::Release,
+                            djmeta::online::DateMeaning::OriginalRelease};
+                        const djmeta::online::FieldEvidence edition_date{"RELEASEDATE",{"2001-02-03"},
+                            "discogs","qa-route-edition",djmeta::online::EvidenceScope::Edition,
+                            djmeta::online::DateMeaning::EditionRelease};
+                        auto competing=edition_date;
+                        competing.values={"2002-03-04"};
+                        competing.date_meaning=djmeta::online::DateMeaning::OriginalRelease;
+                        state->online_physical_edition->master_id="4343";
+                        state->online_physical_edition->fields={edition_date,competing};
+                        state->online_field_snapshot=djmeta::online::capture_online_field_review(
+                            copy_original_doc,{master,edition_date,competing},true,true);
+                        require(state->online_field_snapshot->comparisons[1].state==
+                                djmeta::online::FieldReviewState::Blocked &&
+                            djmeta::online::discogs_dual_date_indices(*state->online_physical_edition,
+                                state->online_field_snapshot->evidence).has_value());
+                        for(int preset:{6,7}) {
+                            SendDlgItemMessageW(dialog,IDC_ONLINE_DATE_TARGET,CB_SETCURSEL,static_cast<WPARAM>(preset),0);
+                            require(SendDlgItemMessageW(dialog,IDC_ONLINE_DATE_TARGET,CB_GETCURSEL,0,0)==preset);
+                            bool rejected=false;
+                            try {change_online_field_preview(*state,IDC_ONLINE_INCLUDE_FIELDS);}
+                            catch(const std::invalid_argument& error) {
+                                rejected=std::string_view(error.what())=="Unqualified original online field";
+                            }
+                            require(rejected);
+                            assert_retained();
+                        }
+                        state->online_field_snapshot=prior_capture;
+                        state->online_physical_edition=prior_edition;
+                        SendDlgItemMessageW(dialog,IDC_ONLINE_DATE_TARGET,CB_SETCURSEL,static_cast<WPARAM>(saved_target),0);
+                    }
                     const auto prior_date_targets=state->online_date_targets;
                     const auto prior_online_fields=state->online_included_fields;
                     const auto prior_joint_route=state->online_raw_route_after;
