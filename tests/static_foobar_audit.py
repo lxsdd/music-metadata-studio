@@ -1634,7 +1634,7 @@ for token in (
 if workflow.count(
     "lxsdd/dev-infrastructure-public/.github/actions/foobar-host-smoke@"
     "31930d4fca571f449f2c57044bea5ba2e01f0ca7"
-) != 2 or protected_job.count(
+) != 4 or protected_job.count(
     "lxsdd/dev-infrastructure-public/.github/actions/foobar-host-smoke@"
     "2878afb5c1625dc1344ff357353133ef0a11b5eb"
 ) != 1 or "MMS_PROTECTED_NATIVE_HOST=SKIPPED_PINNED_ACTION_MANUAL_ONLY" in protected_job:
