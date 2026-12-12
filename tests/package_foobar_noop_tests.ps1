@@ -39,7 +39,7 @@ try {
                               'external_cue_write_enabled=false',
                               'external_cue_write_scope=none',
                               'embedded_cue_write_enabled=false',
-                              'file_operations_write_enabled=false','status=PASS')) {
+                              'file_operations_write_enabled=false','archive_dll_readback=PASS','status=PASS')) {
         if (-not $proof.Contains($expected)) { throw "Manifest missing $expected" }
     }
     $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -55,6 +55,27 @@ try {
         }
         if ($names.Count -ne 2) { throw 'Unexpected archive contents' }
     } finally { $zip.Dispose() }
+    $verifyScript = Join-Path $PSScriptRoot '..\scripts\verify-component-archive.ps1'
+    & $verifyScript -Component $package -Win32Sha256 $source32 -X64Sha256 $source64
+    # Change bytes without changing the member name or PE machine.
+    $bad = Join-Path $root 'modified.fb2k-component'
+    Copy-Item -LiteralPath $package -Destination $bad
+    $update = [IO.Compression.ZipFile]::Open($bad,[IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $member = @($update.Entries | Where-Object { $_.FullName.Replace('\','/') -ceq 'x64/foo_music_metadata_studio.dll' })[0]
+        $stream = $member.Open()
+        try {
+            $stream.Position = 159
+            $stream.WriteByte(42)
+        } finally { $stream.Dispose() }
+    } finally { $update.Dispose() }
+    $rejected = $false
+    try { & $verifyScript -Component $bad -Win32Sha256 $source32 -X64Sha256 $source64 }
+    catch {
+        if ($_.Exception.Message -like 'Component DLL bytes differ:*') { $rejected = $true }
+        else { throw }
+    }
+    if (-not $rejected) { throw 'Modified packaged DLL accepted' }
     if ((Get-FileHash -LiteralPath $win32 -Algorithm SHA256).Hash -cne $source32 -or
         (Get-FileHash -LiteralPath $x64 -Algorithm SHA256).Hash -cne $source64) {
         throw 'Synthetic source DLL mutated during packaging'
@@ -68,10 +89,10 @@ try {
                               'external_cue_write_enabled=true',
                               'external_cue_write_scope=value-only-exact-edition',
                               'embedded_cue_write_enabled=false',
-                              'file_operations_write_enabled=false','status=PASS')) {
+                              'file_operations_write_enabled=false','archive_dll_readback=PASS','status=PASS')) {
         if (-not $writeManifest.Contains($expected)) { throw "Write-mode manifest missing $expected" }
     }
-    foreach ($script in @('build-foobar.ps1','local-acceptance-build.ps1','package-foobar.ps1')) {
+    foreach ($script in @('build-foobar.ps1','local-acceptance-build.ps1','package-foobar.ps1','verify-component-archive.ps1')) {
         $scriptPath = Join-Path $PSScriptRoot ("..\\scripts\\" + $script)
         $tokens = $null
         $parseErrors = $null

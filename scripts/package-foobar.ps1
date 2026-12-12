@@ -35,6 +35,12 @@ Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Compression
 Move-Item -LiteralPath $zip -Destination $component
 $win32Hash = (Get-FileHash -LiteralPath (Join-Path $stage 'foo_music_metadata_studio.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
 $x64Hash = (Get-FileHash -LiteralPath (Join-Path $stage 'x64\foo_music_metadata_studio.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+# Bind the archive proof to the original build outputs as well as staging.
+if ($win32Hash -ine (Get-FileHash -LiteralPath $Win32Dll -Algorithm SHA256).Hash -or
+    $x64Hash -ine (Get-FileHash -LiteralPath $X64Dll -Algorithm SHA256).Hash) {
+    throw 'Staged DLL differs from original build output.'
+}
+& (Join-Path $PSScriptRoot 'verify-component-archive.ps1') -Component $component -Win32Sha256 $win32Hash -X64Sha256 $x64Hash
 $componentHash = (Get-FileHash -LiteralPath $component -Algorithm SHA256).Hash.ToLowerInvariant()
 $analysisOnly = if ($WriteMode -eq 'readonly') { 'true' } else { 'false' }
 $physicalTagsEnabled = if ($WriteMode -eq 'physical-tags') { 'true' } else { 'false' }
@@ -48,6 +54,7 @@ $externalCueScope = if ($externalCueWriteEnabled -eq 'true') { 'value-only-exact
     "root_dll_sha256=$win32Hash",
     "x64_dll_sha256=$x64Hash",
     "component_sha256=$componentHash",
+    'archive_dll_readback=PASS',
     "layout=root:foo_music_metadata_studio.dll;x64:x64/foo_music_metadata_studio.dll",
     "analysis_only=$analysisOnly",
     "write_mode=$WriteMode",
