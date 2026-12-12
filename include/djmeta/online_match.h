@@ -39,12 +39,29 @@ struct Candidate {
 struct ProviderPreferences {
     std::vector<std::string> preferred_order{"beatport", "crates", "discogs", "deezer", "musicbrainz"};
 
+    // Exact tag keys only; an absent override inherits the general order.
+    // These are display preferences, never provider admission or approval.
+    std::map<std::string,std::string> field_first{};
     bool operator==(const ProviderPreferences&) const = default;
 };
 
 inline constexpr std::array<std::string_view, 5> kProviderNames = {
     "beatport", "crates", "discogs", "deezer", "musicbrainz"
 };
+
+inline constexpr std::array<std::string_view,13> kProviderPreferenceFields = {
+    "TITLE","ARTIST","ALBUM","GENRE","STYLE","LABEL","REMIXER",
+    "DATE","ORIGINALDATE","RELEASEDATE","DATE_RAW","PUBLISHDATE","PUBLISH_DATE"
+};
+
+inline bool known_provider_preference_field(std::string_view field) {
+    return std::find(kProviderPreferenceFields.begin(),kProviderPreferenceFields.end(),
+                     field)!=kProviderPreferenceFields.end();
+}
+
+inline bool known_preference_provider(std::string_view provider) {
+    return std::find(kProviderNames.begin(),kProviderNames.end(),provider)!=kProviderNames.end();
+}
 
 // Only a full permutation of the five known source identities may be saved.
 // Disabling or authorizing a provider is a separate, explicit user decision.
@@ -55,33 +72,75 @@ inline bool valid_provider_preferences(const ProviderPreferences& value) {
                        value.preferred_order.end(), known) != 1)
             return false;
     }
+    for(const auto& [field,provider]:value.field_first)
+        if(!known_provider_preference_field(field) || !known_preference_provider(provider))
+            return false;
     return true;
 }
 
 inline std::string serialize_provider_preferences(const ProviderPreferences& value) {
     if (!valid_provider_preferences(value)) return {};
-    std::string result = "v1|";
+    std::string result = value.field_first.empty() ? "v1|" : "v2|";
     for (const auto& provider : value.preferred_order) {
         if (result.size() > 3) result += ',';
         result += provider;
     }
+    for(const auto& [field,provider]:value.field_first)
+        result+="|"+field+"="+provider;
     return result;
 }
 
 inline ProviderPreferences parse_provider_preferences(std::string_view raw) {
-    ProviderPreferences result;
-    if (!raw.starts_with("v1|")) return result;
+    const ProviderPreferences defaults;
+    if(raw.size()>1024) return defaults;
+    const bool version2=raw.starts_with("v2|");
+    if(!version2 && !raw.starts_with("v1|")) return defaults;
+    raw.remove_prefix(3);
+    const auto boundary=raw.find('|');
+    if(version2!=(boundary!=std::string_view::npos)) return defaults;
+    auto order=raw.substr(0,boundary);
     ProviderPreferences parsed;
     parsed.preferred_order.clear();
-    raw.remove_prefix(3);
-    while (!raw.empty()) {
-        const auto comma = raw.find(',');
-        parsed.preferred_order.emplace_back(raw.substr(0, comma));
-        if (comma == std::string_view::npos) break;
-        raw.remove_prefix(comma + 1);
-        if (raw.empty()) return result; // Trailing separator is corruption.
+    while(!order.empty()) {
+        const auto comma=order.find(',');
+        parsed.preferred_order.emplace_back(order.substr(0,comma));
+        if(comma==std::string_view::npos) break;
+        order.remove_prefix(comma+1);
+        if(order.empty()) return defaults;
     }
-    return valid_provider_preferences(parsed) ? parsed : result;
+    if(version2) {
+        raw.remove_prefix(boundary+1);
+        if(raw.empty()) return defaults;
+        while(!raw.empty()) {
+            const auto bar=raw.find('|');
+            const auto pair=raw.substr(0,bar);
+            const auto eq=pair.find('=');
+            if(eq==std::string_view::npos) return defaults;
+            const auto field=pair.substr(0,eq),provider=pair.substr(eq+1);
+            if(!known_provider_preference_field(field) || !known_preference_provider(provider) ||
+               !parsed.field_first.emplace(std::string(field),std::string(provider)).second)
+                return defaults;
+            if(bar==std::string_view::npos) break;
+            raw.remove_prefix(bar+1);
+            if(raw.empty()) return defaults;
+        }
+    }
+    return valid_provider_preferences(parsed) ? parsed : defaults;
+}
+
+// Field-specific first source, followed by the remaining general order.
+// Invalid settings use the existing safe defaults; field never affects
+// recording identity scoring, auto-search or staging eligibility.
+inline std::vector<std::string> field_provider_order(
+    std::string_view field,const ProviderPreferences& value) {
+    if(!valid_provider_preferences(value)) return ProviderPreferences{}.preferred_order;
+    auto order=value.preferred_order;
+    const auto it=value.field_first.find(std::string(field));
+    if(it!=value.field_first.end()) {
+        const auto pos=std::find(order.begin(),order.end(),it->second);
+        std::rotate(order.begin(),pos,pos+1);
+    }
+    return order;
 }
 
 // Auto-select only a provider with *native title-based discovery*.

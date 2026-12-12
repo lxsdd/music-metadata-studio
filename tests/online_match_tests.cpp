@@ -278,6 +278,46 @@ int main() {
                ProviderPreferences{{"discogs", "discogs", "beatport",
                                     "deezer", "musicbrainz"}}).empty(),
            "partial or repeated identities cannot be persisted");
+    // v1 stays byte-identical; v2 adds exact field-specific overrides in
+    // the same preference store. No ranking or lookup authorization change.
+    auto field_preferences=discogs_first;
+    field_preferences.field_first={{"TITLE","musicbrainz"},{"GENRE","beatport"},
+        {"ORIGINALDATE","crates"},{"RELEASEDATE","discogs"}};
+    const auto field_encoded=serialize_provider_preferences(field_preferences);
+    expect(field_encoded.starts_with("v2|discogs,beatport,crates,deezer,musicbrainz|") &&
+           parse_provider_preferences(field_encoded)==field_preferences &&
+           parse_provider_preferences(saved_priority).field_first.empty(),
+           "field preference v2 round-trip and legacy v1 migration");
+    expect(field_provider_order("TITLE",field_preferences)==
+               std::vector<std::string>({"musicbrainz","discogs","beatport","crates","deezer"}) &&
+           field_provider_order("GENRE",field_preferences)==
+               std::vector<std::string>({"beatport","discogs","crates","deezer","musicbrainz"}) &&
+           field_provider_order("ORIGINALDATE",field_preferences).front()=="crates" &&
+           field_provider_order("RELEASEDATE",field_preferences).front()=="discogs" &&
+           field_provider_order("DATE",field_preferences)==discogs_first.preferred_order &&
+           field_provider_order("X_CUSTOM",field_preferences)==discogs_first.preferred_order,
+           "field promotion preserves all other providers and independent date tags");
+    expect(first_supported_search_mode(field_preferences)==first_supported_search_mode(discogs_first) &&
+           rank(original,{beatport_equal,discogs_equal,musicbrainz_equal},field_preferences).front().provider=="discogs",
+           "field policy never changes recording ranking or initial lookup");
+    for(const auto field:kProviderPreferenceFields)
+        for(const auto provider:kProviderNames) {
+            auto all=discogs_first;
+            all.field_first.emplace(std::string(field),std::string(provider));
+            expect(parse_provider_preferences(serialize_provider_preferences(all))==all &&
+                   field_provider_order(field,all).front()==provider,
+                   "every supported field/source pair round-trips");
+        }
+    for(const std::string bad:{"|TITLE=other","|title=discogs","|BPM=discogs","|TITLE=discogs|TITLE=beatport","|TITLE=discogs|","|TITLE=","|TITLE=discogs=crates"}) {
+        const auto corrupt=std::string("v2|discogs,beatport,crates,deezer,musicbrainz")+bad;
+        expect(parse_provider_preferences(corrupt)==ProviderPreferences{},
+               "malformed v2 field policy fails closed to defaults");
+    }
+    auto invalid_fields=field_preferences;
+    invalid_fields.field_first["BPM"]="discogs";
+    expect(serialize_provider_preferences(invalid_fields).empty() &&
+           field_provider_order("TITLE",invalid_fields)==ProviderPreferences{}.preferred_order,
+           "invalid in-memory override cannot persist or alter display priority");
     Candidate wrong_mix_beatport = beatport_equal;
     wrong_mix_beatport.identity.mix = MixKind::Radio;
     const auto safety_wins = rank(original,

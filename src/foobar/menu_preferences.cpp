@@ -499,7 +499,7 @@ public:
         t_uint32 flags = preferences_state::resettable |
                          preferences_state::dark_mode_supported;
         try {
-            if (!(read_provider_order(m_window) == load_online_provider_preferences()))
+            if (!(read_preferences() == load_online_provider_preferences()))
                 flags |= preferences_state::changed;
         } catch (const std::exception&) {
             flags |= preferences_state::changed;
@@ -509,23 +509,110 @@ public:
 
     void apply() override {
         try {
-            const auto edited = read_provider_order(m_window);
+            const auto edited = read_preferences();
             store_online_provider_preferences(edited);
             state_changed();
         } catch (const std::exception&) {
             MessageBoxW(m_window,
-                L"Source order must include Beatport, Crates, Discogs, "
-                L"Deezer and MusicBrainz exactly once. Nothing was changed.",
+                L"Correct the source order and field preferences before Apply. "
+                L"Nothing was changed.",
                 L"Music Metadata Studio", MB_OK | MB_ICONWARNING);
         }
     }
 
     void reset() override {
+        m_field_first.clear();
         show_provider_order(m_window, {});
+        SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD,CB_SETCURSEL,0,0);
+        show_field_choice();
         state_changed(); // Stage only. Apply/OK persists.
     }
 
 private:
+    std::string selected_field() const {
+        const auto i=SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD,CB_GETCURSEL,0,0);
+        if(i<0 || i>=static_cast<LRESULT>(djmeta::online::kProviderPreferenceFields.size()))
+            throw std::invalid_argument("Invalid field selection.");
+        return std::string(djmeta::online::kProviderPreferenceFields[static_cast<std::size_t>(i)]);
+    }
+
+    int field_source_choice(const std::string& field) const {
+        const auto it=m_field_first.find(field);
+        if(it==m_field_first.end()) return 0;
+        const auto& names=djmeta::online::kProviderNames;
+        const auto source=std::find(names.begin(),names.end(),it->second);
+        if(source==names.end()) throw std::invalid_argument("Invalid field source.");
+        return static_cast<int>(source-names.begin())+1;
+    }
+
+    djmeta::online::ProviderPreferences read_preferences() const {
+        auto result=read_provider_order(m_window);
+        result.field_first=m_field_first;
+        const auto choice=SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD_FIRST,CB_GETCURSEL,0,0);
+        if(choice!=field_source_choice(selected_field()) ||
+           !djmeta::online::valid_provider_preferences(result))
+            throw std::invalid_argument("Invalid field preferences.");
+        return result;
+    }
+
+    void update_field_summary() {
+        try {
+            const auto edited=read_preferences();
+            const auto field=selected_field();
+            const auto order=djmeta::online::field_provider_order(field,edited);
+            std::wstring summary=edited.field_first.contains(field)?L"Field order: ":L"Inherited order: ";
+            for(std::size_t i=0;i<order.size();++i) {
+                if(i) summary+=L" > ";
+                summary+=utf8_to_wide(order[i]);
+            }
+            SetDlgItemTextW(m_window,IDC_PROVIDER_FIELD_SUMMARY,summary.c_str());
+        } catch(const std::exception&) {
+            SetDlgItemTextW(m_window,IDC_PROVIDER_FIELD_SUMMARY,L"Invalid field preference. Correct the selection before Apply.");
+        }
+    }
+
+    void show_field_choice() {
+        try {
+            const auto field=selected_field();
+            SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD_FIRST,CB_SETCURSEL,
+                static_cast<WPARAM>(field_source_choice(field)),0);
+            EnableWindow(GetDlgItem(m_window,IDC_PROVIDER_FIELD_FIRST),TRUE);
+        } catch(const std::exception&) {
+            SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD_FIRST,CB_SETCURSEL,static_cast<WPARAM>(-1),0);
+            EnableWindow(GetDlgItem(m_window,IDC_PROVIDER_FIELD_FIRST),FALSE);
+        }
+        update_field_summary();
+    }
+
+    void edit_field_choice() {
+        try {
+            const auto field=selected_field();
+            const auto choice=SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD_FIRST,CB_GETCURSEL,0,0);
+            if(choice<0 || choice>static_cast<LRESULT>(djmeta::online::kProviderNames.size()))
+                throw std::invalid_argument("Invalid field source.");
+            if(choice==0) m_field_first.erase(field);
+            else m_field_first[field]=std::string(djmeta::online::kProviderNames[static_cast<std::size_t>(choice-1)]);
+        } catch(const std::exception&) {
+            // Invalid native selections do not mutate staged preferences.
+        }
+        update_field_summary();
+        state_changed();
+    }
+
+    void initialize_fields(const djmeta::online::ProviderPreferences& saved) {
+        m_field_first=saved.field_first;
+        for(const auto field:djmeta::online::kProviderPreferenceFields) {
+            const auto name=utf8_to_wide(std::string(field));
+            SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(name.c_str()));
+        }
+        SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD_FIRST,CB_ADDSTRING,0,
+            reinterpret_cast<LPARAM>(L"Use general order"));
+        for(const auto* name:kOnlineProviderLabels)
+            SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD_FIRST,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(name));
+        SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD,CB_SETCURSEL,0,0);
+        show_field_choice();
+    }
+
     void move_selection(int direction) {
         const auto row = SendDlgItemMessageW(
             m_window, IDC_PROVIDER_PRIORITY_LIST, LB_GETCURSEL, 0, 0);
@@ -537,6 +624,7 @@ private:
         std::swap(edited.preferred_order[static_cast<std::size_t>(row)],
                   edited.preferred_order[static_cast<std::size_t>(row + direction)]);
         show_provider_order(m_window, edited, static_cast<int>(row + direction));
+        update_field_summary();
         state_changed();
     }
 
@@ -548,7 +636,9 @@ private:
             SetWindowLongPtrW(window, GWLP_USERDATA,
                 reinterpret_cast<LONG_PTR>(self));
             self->m_dark.AddDialogWithControls(window);
-            show_provider_order(window, load_online_provider_preferences());
+            const auto saved=load_online_provider_preferences();
+            show_provider_order(window,saved);
+            self->initialize_fields(saved);
             return TRUE;
         }
         auto* self = reinterpret_cast<ProviderPreferencesInstance*>(
@@ -556,12 +646,24 @@ private:
         if (!self) return FALSE;
         if(msg==WM_SHOWWINDOW && wp) {
             update_provider_order_explanation(window);
+            self->update_field_summary();
             return FALSE;
         }
         if(msg==WM_COMMAND && LOWORD(wp)==IDC_PROVIDER_PRIORITY_LIST &&
            HIWORD(wp)==LBN_SELCHANGE) {
             update_provider_order_explanation(window);
             return TRUE;
+        }
+        if(msg==WM_COMMAND && HIWORD(wp)==CBN_SELCHANGE) {
+            if(LOWORD(wp)==IDC_PROVIDER_FIELD) {
+                self->show_field_choice();
+                self->state_changed();
+                return TRUE;
+            }
+            if(LOWORD(wp)==IDC_PROVIDER_FIELD_FIRST) {
+                self->edit_field_choice();
+                return TRUE;
+            }
         }
         if (msg == WM_COMMAND && HIWORD(wp) == BN_CLICKED) {
             try {
@@ -588,6 +690,7 @@ private:
         if (m_callback.is_valid()) m_callback->on_state_changed();
     }
 
+    std::map<std::string,std::string> m_field_first;
     preferences_page_callback::ptr m_callback;
     fb2k::hwnd_t m_window = nullptr;
     fb2k::CCoreDarkModeHooks m_dark;
@@ -711,6 +814,44 @@ void run_native_preferences_original_qa() {
             text(window,IDC_PROVIDER_EFFECTIVE_ORDER).starts_with(L"Invalid priority order"),"invalid identity fail-closed");
         page->reset();
         require(read_provider_order(window)==defaults,"reset repairs staged order");
+        // Real native field and provider combo notifications. Each field
+        // has independent staged state; global reordering never erases it.
+        const auto pick=[&](int id,int row) {
+            SendDlgItemMessageW(window,id,CB_SETCURSEL,static_cast<WPARAM>(row),0);
+            notify(window,id,CBN_SELCHANGE);
+        };
+        require(GetDlgItem(window,IDC_PROVIDER_FIELD) && GetDlgItem(window,IDC_PROVIDER_FIELD_FIRST) &&
+            GetDlgItem(window,IDC_PROVIDER_FIELD_SUMMARY),"field preference controls");
+        pick(IDC_PROVIDER_FIELD,0);
+        pick(IDC_PROVIDER_FIELD_FIRST,5); // TITLE: MusicBrainz
+        require(text(window,IDC_PROVIDER_FIELD_SUMMARY).starts_with(L"Field order: musicbrainz > beatport"),
+            "title explicit preference");
+        pick(IDC_PROVIDER_FIELD,3); // GENRE
+        require(SendDlgItemMessageW(window,IDC_PROVIDER_FIELD_FIRST,CB_GETCURSEL,0,0)==0 &&
+            text(window,IDC_PROVIDER_FIELD_SUMMARY).starts_with(L"Inherited order: beatport"),
+            "other field inherits global order");
+        pick(IDC_PROVIDER_FIELD_FIRST,3); // GENRE: Discogs
+        pick(IDC_PROVIDER_FIELD,0);
+        require(SendDlgItemMessageW(window,IDC_PROVIDER_FIELD_FIRST,CB_GETCURSEL,0,0)==5 &&
+            text(window,IDC_PROVIDER_FIELD_SUMMARY).starts_with(L"Field order: musicbrainz"),
+            "field switch preserves previous staged choice");
+        pick(IDC_PROVIDER_FIELD_FIRST,-1);
+        require(text(window,IDC_PROVIDER_FIELD_SUMMARY).starts_with(L"Invalid field preference"),
+            "missing source selection refuses apply");
+        pick(IDC_PROVIDER_FIELD,3);
+        require(SendDlgItemMessageW(window,IDC_PROVIDER_FIELD_FIRST,CB_GETCURSEL,0,0)==3 &&
+            text(window,IDC_PROVIDER_FIELD_SUMMARY).starts_with(L"Field order: discogs"),
+            "invalid selection leaves other field intact");
+        pick(IDC_PROVIDER_FIELD_FIRST,0);
+        require(text(window,IDC_PROVIDER_FIELD_SUMMARY).starts_with(L"Inherited order"),
+            "inherit clears only selected field");
+        pick(IDC_PROVIDER_FIELD,0);
+        require(SendDlgItemMessageW(window,IDC_PROVIDER_FIELD_FIRST,CB_GETCURSEL,0,0)==5,
+            "inherit leaves independent title preference");
+        page->reset();
+        require(SendDlgItemMessageW(window,IDC_PROVIDER_FIELD_FIRST,CB_GETCURSEL,0,0)==0 &&
+            text(window,IDC_PROVIDER_FIELD_SUMMARY).starts_with(L"Inherited order"),
+            "reset clears field overrides");
         require(load_online_provider_preferences()==saved_providers,"provider staging never persists");
     }
     require(load_workspace_defaults()==saved_workspace &&

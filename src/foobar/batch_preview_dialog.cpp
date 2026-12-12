@@ -369,6 +369,9 @@ struct PreviewState {
     bool online_user_cancel_requested=false; // UI-only, never a write authorization
     ReadOnlyContextVersion online_context_version;
     std::shared_ptr<std::stop_source> cue_target_job; // UI-only cancellation/identity
+    // Profile preferences are captured once, alongside the initial provider.
+    // They describe evidence only and never mutate current field approvals.
+    djmeta::online::ProviderPreferences provider_preferences;
     bool discogs_provider_selected = false; // visible runtime-only source selector
     bool beatport_offline_selected = false; // no approved Beatport API transport
     bool discogs_live_view = false; // last response, never inferred from combo
@@ -3187,7 +3190,7 @@ void refresh_musicbrainz_detail_rows(PreviewState& state) {
         }
         const auto proposed=(local_original || local_cue)
             ? L"(not supplied)" : show_field_values(row.candidate.values);
-        const std::wstring status=row.reason=="local_physical_inventory_overflow"
+        std::wstring status=row.reason=="local_physical_inventory_overflow"
             ? L"More original tags" :
             row.candidate.field=="MATCH_DIAGNOSTIC"
             ? (row.state==djmeta::online::FieldReviewState::Unchanged
@@ -3210,6 +3213,11 @@ void refresh_musicbrainz_detail_rows(PreviewState& state) {
             djmeta::online::FieldReviewState::Blocked ? L"Blocked"
             : row.state==djmeta::online::FieldReviewState::Unchanged
             ? L"No change" : L"Review";
+        if(!local_original && !local_cue) {
+            const auto preference=djmeta::online::online_field_preference_note(row,state.provider_preferences);
+            if(preference.starts_with("Field preference"))
+                status+=L" | "+from_utf8(preference);
+        }
         if (!insert_native_preview_detail_row(state.musicbrainz_details,
               static_cast<int>(i),field,original,proposed,status,
               static_cast<LPARAM>(i)))
@@ -11319,9 +11327,10 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         // Workspace 'first available' honors the profile's ranking while
         // preserving the existing explicit-only provider search workflow.
         // Deezer has no native lookup yet and is never auto-selected here.
+        state->provider_preferences=load_online_provider_preferences();
         const int search_mode=workspace_defaults.online_provider == 3
             ? djmeta::online::first_supported_search_mode(
-                load_online_provider_preferences())
+                state->provider_preferences)
             : workspace_defaults.online_provider;
         SendDlgItemMessageW(dialog,IDC_METADATA_ONLINE_PROVIDER,
             CB_SETCURSEL,search_mode,0);
@@ -12600,6 +12609,9 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                                 djmeta::online::is_local_physical_original(item);
                             const bool cue_source=
                                 djmeta::online::is_local_cue_inventory(item);
+                            const auto preference=physical_source || cue_source
+                                ? std::string{} : djmeta::online::online_field_preference_note(
+                                    item,state->provider_preferences);
                             const auto label=
                                 L"Source: "+(cue_source
                                     ? from_utf8(item.candidate.provider)
@@ -12617,6 +12629,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                                     djmeta::online::online_evidence_date_label(
                                         item.candidate.date_meaning))+
                                 L"\nReason: "+from_utf8(item.reason)+
+                                (preference.empty()?std::wstring{}:L"\n"+from_utf8(preference))+
                                 L"\nOriginal: "+show_field_values(item.original_values)+
                                 L"\nEvidence: "+show_field_values(item.candidate.values)+
                                 L"\nRead-only; no tag or CUE write authorization.";
