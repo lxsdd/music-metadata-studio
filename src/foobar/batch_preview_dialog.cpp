@@ -9797,6 +9797,8 @@ void change_online_field_preview(PreviewState& state,int action) {
     const int chosen_target=static_cast<int>(SendDlgItemMessageW(
         state.dialog,IDC_ONLINE_DATE_TARGET,CB_GETCURSEL,0,0));
     require_field_current();
+    if(action==IDC_ONLINE_INCLUDE_FIELDS && (chosen_target<0 || chosen_target>7))
+        throw std::invalid_argument("Choose a valid online date target.");
     std::optional<std::size_t> selected_group;
     std::vector<std::size_t> selected_fields;
     if(action==IDC_ONLINE_RESET_FIELDS) {
@@ -9853,6 +9855,10 @@ void change_online_field_preview(PreviewState& state,int action) {
             static constexpr const char* target_names[]={
                 "", "DATE", "RELEASEDATE", "ORIGINALDATE", "DATE_RAW", "PUBLISHDATE"};
             const bool target_chosen=target_choice>0 && target_choice<6;
+            // Even an exact no-op date needs a named target for Include.
+            // Ignore does not index the target array and remains independent.
+            if(action==IDC_ONLINE_INCLUDE_FIELDS && is_date && !target_chosen)
+                throw std::invalid_argument("Choose a named target for the selected date.");
             auto index=djmeta::online::physical_discogs_stageable_field_index(
                 *state.online_physical_edition,
                 state.online_field_snapshot->evidence,detail,

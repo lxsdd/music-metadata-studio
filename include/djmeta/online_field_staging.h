@@ -151,6 +151,10 @@ inline OnlineFieldStagedPreview stage_selected_online_fields(
         if (index>=verified.size() || !chosen_rows.insert(index).second)
             throw std::invalid_argument("Unknown or duplicate online field index");
         const auto& verified_row=verified[index];
+        // Destination mapping must not erase the full-inventory evidence
+        // admission (e.g. duplicate provider fields or protected metadata).
+        if(verified_row.state==FieldReviewState::Blocked)
+            throw std::invalid_argument("Unqualified original online field");
         auto row=verified_row;
         // Re-review exact provider evidence against the selected TARGET
         // field. The original DATE is not automatically an edition date.

@@ -497,6 +497,48 @@ int main() {
           refuses_date_target({1},{{1,"RELEASEDATE"}}) &&
           refuses_date_target({2,1},{{2,"GENRE"}}),
           "invalid, unselected, nondate and conflicting target mappings are blocked");
+    // Destination mapping must never erase the original full-inventory
+    // admission result. The old singleton re-review accepted these rows.
+    const FieldEvidence qualified_origin{"DATE",{"2001-02-03"},"discogs",
+        "release:date-origin",EvidenceScope::Edition,DateMeaning::EditionRelease};
+    auto conflicting_origin=qualified_origin;
+    conflicting_origin.values={"2002-03-04"};
+    auto protected_origin=qualified_origin;
+    protected_origin.field="CUESHEET";
+    auto disguised_origin=qualified_origin;
+    disguised_origin.field="TITLE";
+    auto malformed_date_origin=qualified_origin;
+    malformed_date_origin.field="";
+    const auto refuses_all_mappings=[&](const MetadataDocument& physical,
+                                        const std::vector<FieldEvidence>& evidence) {
+        const auto capture=capture_online_field_review(physical,evidence,true,true);
+        check(capture.comparisons[0].state==FieldReviewState::Blocked,
+              "fixture is blocked by original complete review");
+        for(const auto* target:{"DATE","DATE_RAW","ORIGINALDATE","RELEASEDATE","PUBLISHDATE","PUBLISH_DATE"}) {
+            bool refused=false;
+            try {(void)stage_selected_online_fields(capture,physical,{0},{{0,target}});}
+            catch(const std::invalid_argument&) {refused=true;}
+            check(refused,"mapping cannot rehabilitate originally blocked evidence");
+        }
+        check(stage_selected_online_fields(capture,physical,{}).planned==physical,
+              "unselected blocked evidence preserves original metadata");
+    };
+    refuses_all_mappings(stage_original,{qualified_origin,conflicting_origin});
+    refuses_all_mappings(stage_original,{qualified_origin,qualified_origin});
+    refuses_all_mappings(stage_original,{protected_origin});
+    refuses_all_mappings(stage_original,{disguised_origin});
+    refuses_all_mappings(stage_original,{malformed_date_origin});
+    auto ambiguous_dates=stage_original;
+    ambiguous_dates.fields.push_back({"date",{"2000"}});
+    refuses_all_mappings(ambiguous_dates,{qualified_origin});
+    const auto isolated_origin=capture_online_field_review(stage_original,{qualified_origin},true,true);
+    const auto qualified_mapping=stage_selected_online_fields(
+        isolated_origin,stage_original,{0},{{0,"RELEASEDATE"}});
+    check(qualified_mapping.explicitly_changed==1 &&
+          qualified_mapping.planned.fields.back()==MetadataField{"RELEASEDATE",{"2001-02-03"}} &&
+          qualified_mapping.planned.fields[3]==stage_original.fields[3],
+          "valid independent edition evidence still maps with full precision");
+
     // Two independent official date meanings can be staged to two explicit
     // targets without changing DATE or flattening any original values.
     auto master_linked=approved_edition;

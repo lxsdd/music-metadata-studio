@@ -97,6 +97,23 @@ int main(){
     check(!verify_online_physical_tag_postimage(virtual_source,original,
           "physical:one","guard:v1",captured,{0,1,2,3},{},projected).eligible,
           "virtual subsongs cannot qualify physical tag postimage");
+    const FieldEvidence valid_date{"DATE",{"2001-02-03"},"discogs",
+        "release:date",EvidenceScope::Edition,DateMeaning::EditionRelease};
+    const auto valid_date_capture=capture_online_field_review(original,{valid_date},true,true);
+    const std::map<std::size_t,std::string> target_date{{0,"RELEASEDATE"}};
+    const auto valid_date_preview=stage_selected_online_fields(
+        valid_date_capture,original,{0},target_date);
+    check(verify_online_physical_tag_postimage(source,original,"physical:one","guard:v1",
+        valid_date_capture,{0},target_date,valid_date_preview).eligible,
+        "valid mapped date postimage remains qualified");
+    auto competing_date=valid_date;
+    competing_date.values={"2002-03-04"};
+    const auto blocked_date_capture=capture_online_field_review(
+        original,{valid_date,competing_date},true,true);
+    const auto blocked_date=verify_online_physical_tag_postimage(source,original,
+        "physical:one","guard:v1",blocked_date_capture,{0},target_date,valid_date_preview);
+    check(!blocked_date.eligible && !blocked_date.changed && !blocked_date.rejection.empty(),
+        "valid-looking mapped postimage cannot conceal duplicate original evidence");
     bool cuesheet_blocked=false;
     try {
         (void)stage_selected_online_fields(captured,original,{4});
