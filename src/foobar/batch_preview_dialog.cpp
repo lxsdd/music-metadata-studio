@@ -2731,6 +2731,41 @@ inline bool pasted_comparison_group_view(const PreviewState& state) {
            state.candidate_rows.front().reason=="manual_pasted_candidate_group";
 }
 
+constexpr UINT kManualCompareAddCommand=41412u;
+
+bool manual_source_comparison_can_add(const PreviewState& state) {
+    using namespace djmeta::online;
+    if(!state.dialog || !state.show_candidate || state.stale || state.refreshing ||
+       state.checking_snapshot || state.retired || state.plan_review_visible ||
+       !pasted_comparison_group_view(state) ||
+       state.cue_inspection_mode || state.cue_candidate_comparison_mode ||
+       state.discogs_live_view || state.musicbrainz_release_loaded ||
+       state.discogs_request || state.musicbrainz_request || state.beatport_public_request ||
+       state.cue_target_job || !state.online_included_fields.empty() ||
+       state.selected_track_index>=state.entries.size() ||
+       state.selected_track_index!=state.candidate_source_index ||
+       !state.entries[state.selected_track_index].input.physical_source_qualified ||
+       state.candidate_rows.size()!=2 || state.musicbrainz_detail_groups.size()!=2 ||
+       state.candidate_rows[1].reason!="local_physical_group") return false;
+    const auto selected=native_online_selected_candidate_index(
+        state.metadata_list,state.candidate_view_order,state.candidate_rows.size());
+    if(!selected || *selected!=0) return false;
+    const auto& prior=state.musicbrainz_detail_groups[0];
+    if(prior.empty() || prior.size()>96*(kProviderNames.size()-1)) return false;
+    std::set<std::string> providers;
+    for(const auto& row:prior) {
+        if(!known_preference_provider(row.candidate.provider)) return false;
+        providers.insert(row.candidate.provider);
+    }
+    return providers.size()<kProviderNames.size();
+}
+
+bool manual_source_comparison_group(const PreviewState& state,std::size_t group) {
+    return pasted_comparison_group_view(state) && group==0 &&
+        state.candidate_rows[0].candidate.field=="MULTI_SOURCE_COMPARISON" &&
+        !state.cue_inspection_mode && !state.cue_candidate_comparison_mode;
+}
+
 std::wstring track_master_cell(PreviewState& state, std::size_t row, int col) {
     if (row >= state.track_view_order.size()) return {};
     const auto index = state.track_view_order[row];
@@ -3222,6 +3257,10 @@ void refresh_musicbrainz_detail_rows(PreviewState& state) {
                preference.starts_with("Physical tag preview excluded"))
                 status+=L" | "+from_utf8(preference);
         }
+        if(manual_source_comparison_group(state,*index)) {
+            const auto comparison=djmeta::online::manual_source_comparison_note(detail,i);
+            if(!comparison.empty()) status+=L" | "+from_utf8(comparison);
+        }
         if (!insert_native_preview_detail_row(state.musicbrainz_details,
               static_cast<int>(i),field,original,proposed,status,
               static_cast<LPARAM>(i)))
@@ -3369,6 +3408,19 @@ bool online_selected_release_verified(const PreviewState& state,int selected,
 // merely when some unrelated release is present in provider results.
 void update_online_release_load_button(PreviewState& state) {
     if(!state.dialog || !state.metadata_list) return;
+    // In a pasted comparison this same native action slot is explicitly
+    // read-only. Keep the independent Import clipboard action for starting
+    // a new comparison, and never present a pasted candidate as a release.
+    const bool pasted=pasted_comparison_group_view(state) &&
+        !state.cue_inspection_mode && !state.cue_candidate_comparison_mode;
+    SetDlgItemTextW(state.dialog,IDC_METADATA_MB_LOAD_RELEASE,
+        pasted ? L"Add pasted source" : L"Inspect release tracks");
+    if(pasted) {
+        EnableWindow(GetDlgItem(state.dialog,IDC_METADATA_MB_LOAD_RELEASE),
+                     manual_source_comparison_can_add(state)?TRUE:FALSE);
+        update_online_field_preview_controls(state);
+        return;
+    }
     std::vector<std::string> exact_ids;
     if(state.discogs_live_view) {
         for(const auto& hit:state.discogs_results) {
@@ -8045,7 +8097,7 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_METADATA_MB_SEARCH,native_search_action_tooltip(
             state.discogs_provider_selected,state.beatport_offline_selected)},
         {IDC_METADATA_DISCOGS_NEXT_PAGE,L"Discogs: explicitly load one more page. Beatport: Find in Crates opens a public search with full TITLE/mix plus qualified ARTIST credits when available (otherwise TITLE only). Clipboard is unchanged on success; a failed browser launch copies the query as a fallback. No credentials, cookies or audio files are transferred."},
-        {IDC_METADATA_MB_LOAD_RELEASE,L"Inspect a verified exact edition. MusicBrainz physical releases are comparison-only; unmatched track credits remain blocked."},
+        {IDC_METADATA_MB_LOAD_RELEASE,L"Inspect a verified exact edition, or add another structured clipboard source to a selected pasted physical comparison. Pasted evidence is unverified and read-only; Import clipboard starts a new comparison. MusicBrainz physical releases are comparison-only; unmatched track credits remain blocked."},
         {IDC_ONLINE_INCLUDE_FIELDS,L"Include highlighted exact edition album fields or independently verified release-track credits in a detached preview. No files are changed."},
         {IDC_ONLINE_IGNORE_FIELDS,L"Remove highlighted edition fields from the in-memory preview. Existing tags remain intact."},
         {IDC_ONLINE_RESET_FIELDS,L"Clear every included online field for this exact edition. Does not modify any file or saved metadata."},
@@ -8054,7 +8106,7 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_METADATA_INSPECT_CUE,L"Inspect original CUE metadata, structure, FILE sources and sidecar actions. Double-click/Enter a linked FILE routing row to jump to its exact physical source, or the carrier row to stage its sidecar action in File locations. No file changes."},
         {IDC_METADATA_IMPORT_CANDIDATE,L"Import structured clipboard evidence for Beatport/Crates, MusicBrainz, Discogs, Deezer or Spotify. Manual @provider claims are unverified, even if an ID is supplied. No authentication claim, tag change or file write."},
         {IDC_METADATA_LIST,L"Select a candidate or proposed change to inspect its source and status."},
-        {IDC_METADATA_MB_DETAILS,L"Read-only field evidence: click a header to sort without changing source identities. Right-click or Ctrl+C copies provenance and ordered values."},
+        {IDC_METADATA_MB_DETAILS,L"Read-only field evidence: click a header to sort without changing source identities. Right-click or Ctrl+C copies provenance and ordered values. For a structured pasted physical candidate, right-click Add another pasted source to compare providers."},
         {IDC_ONLINE_DATE_TARGET_LABEL,L"Do not infer an edition date from your current physical DATE."},
         {IDC_ONLINE_DATE_TARGET,L"Choose a tag for each verified release date. DATE keeps only the four-digit year (YYYY); RELEASEDATE and DATE_RAW keep the full ISO date. PAIR stages Master -> ORIGINALDATE (or year-only DATE) plus Edition -> RELEASEDATE. Memory-only preview, no file write."},
         {IDC_METADATA_FILTER,L"Limit normalization review to music, extended or all tags. In source/detail lists, Ctrl+Shift+Left/Right resizes the divider; Ctrl+Shift+Home resets it."},
@@ -8203,6 +8255,11 @@ void show_workspace_help(HWND dialog) {
         L"TITLE=... and ARTIST=... on separate lines. Explicit dates use "
         L"DATE@digital=YYYY-MM-DD. These fields are labeled Pasted, never "
         L"official API evidence, and cannot silently change physical tags. "
+        L"To compare more providers, select the pasted source group, copy the next structured @provider candidate, "
+        L"then choose Add pasted source (also available in the field comparison context menu). "
+        L"One per supported provider (Beatport, Crates, Discogs, Deezer, MusicBrainz); "
+        L"same/different values do not prove a recording match. Date scopes stay separate. "
+        L"Import clipboard starts a new comparison. "
         L"For a single Crates recording, open a track detail page and run "
         L"scripts/crates-copy-visible-track-facts.js as a bookmarklet. "
         L"For an entire release including its catalog number and tracklist, "
@@ -12627,6 +12684,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                             const auto preference=physical_source || cue_source
                                 ? std::string{} : djmeta::online::online_field_preference_note(
                                     item,state->provider_preferences);
+                            const auto comparison=manual_source_comparison_group(*state,*idx)
+                                ? djmeta::online::manual_source_comparison_note(rows,*row):std::string{};
                             const auto label=
                                 L"Source: "+(cue_source
                                     ? from_utf8(item.candidate.provider)
@@ -12645,6 +12704,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                                         item.candidate.date_meaning))+
                                 L"\nReason: "+from_utf8(item.reason)+
                                 (preference.empty()?std::wstring{}:L"\n"+from_utf8(preference))+
+                                (comparison.empty()?std::wstring{}:L"\n"+from_utf8(comparison))+
                                 L"\nOriginal: "+show_field_values(item.original_values)+
                                 L"\nEvidence: "+show_field_values(item.candidate.values)+
                                 L"\nRead-only; no tag or CUE write authorization.";
@@ -13105,6 +13165,11 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             AppendMenuW(menu,MF_STRING | (can_copy?MF_ENABLED:MF_GRAYED),
                         copyEvidenceCommand,
                         L"Copy selected field evidence (Ctrl+C, read-only)");
+            const bool can_add=manual_source_comparison_can_add(*state);
+            const NativeWorkflowAuditFence add_menu_fence(*state);
+            const auto add_menu_source=state->selected_track_index;
+            AppendMenuW(menu,MF_STRING | (can_add?MF_ENABLED:MF_GRAYED),
+                        kManualCompareAddCommand,L"Add another pasted source (read-only)");
             POINT point{};
             if(lp==static_cast<LPARAM>(-1)) {
                 RECT rect{};
@@ -13118,7 +13183,13 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,
                 point.x,point.y,0,dialog,nullptr);
             DestroyMenu(menu);
-            if(selected==cuePreviewCommand || selected==copyEvidenceCommand)
+            if(selected==kManualCompareAddCommand &&
+               (!can_add || !add_menu_fence.current() ||
+                state->selected_track_index!=add_menu_source ||
+                !manual_source_comparison_can_add(*state)))
+                return TRUE;
+            if(selected==cuePreviewCommand || selected==copyEvidenceCommand ||
+               selected==kManualCompareAddCommand)
                 SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(selected,0),0);
             return TRUE;
         }
@@ -13598,6 +13669,84 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
         if ((id==IDC_ONLINE_INCLUDE_FIELDS || id==IDC_ONLINE_IGNORE_FIELDS ||
              id==IDC_ONLINE_RESET_FIELDS) && HIWORD(wp)==BN_CLICKED) {
             change_online_field_preview(*state,id);
+            return TRUE;
+        }
+        if(id==kManualCompareAddCommand ||
+           (id==IDC_METADATA_MB_LOAD_RELEASE && HIWORD(wp)==BN_CLICKED &&
+            pasted_comparison_group_view(*state))) {
+            try {
+            // No provider lookup, approval, or physical staging: add a
+            // separately pasted candidate to the currently selected group.
+            // Prepare and verify every row before replacing the projection.
+            if(!manual_source_comparison_can_add(*state))
+                throw std::invalid_argument("Select the current pasted physical source group first.");
+            const NativeWorkflowAuditFence fence(*state);
+            fence.require_current();
+            const auto source=state->selected_track_index;
+            const auto entry=state->entries.at(source);
+            const auto prior=state->musicbrainz_detail_groups[0];
+            const auto text=read_manual_clipboard_text(dialog);
+            verify_snapshot(entry);
+            fence.require_current();
+            verify_rules_snapshot(state->captured_rules);
+            fence.require_current();
+            if(entry.handle->get_subsong_index()!=0 || is_external_cue_locator(entry.input.source_path))
+                throw std::invalid_argument("Additional sources require a qualified physical audio file.");
+            const auto info=entry.handle->get_info_ref();
+            const auto original=metadata_from_file_info(info->info());
+            fence.require_current();
+            auto combined=djmeta::online::append_manual_physical_source(original,prior,text);
+            verify_snapshot(entry);
+            fence.require_current();
+            const auto observed=probe_host_file_readonly(entry.input.source_path);
+            fence.require_current();
+            if(observed.state!=HostFileState::ExistingFile ||
+               observed.host_physical_key!=entry.observed_physical_key ||
+               observed.source_guard!=entry.observed_source_guard)
+                throw std::invalid_argument("Physical source changed; refresh the comparison.");
+            if(!manual_source_comparison_can_add(*state) || state->selected_track_index!=source ||
+               state->entries[source].handle!=entry.handle ||
+               state->entries[source].input_fingerprint!=entry.input_fingerprint ||
+               state->musicbrainz_detail_groups[0].size()!=prior.size() ||
+               !std::equal(prior.begin(),prior.end(),state->musicbrainz_detail_groups[0].begin(),
+                   djmeta::online::same_online_field_review_row))
+                throw std::invalid_argument("Pasted comparison changed; retry.");
+            auto summary=state->candidate_rows[0];
+            summary.field="Pasted source comparison (unverified)";
+            summary.candidate.field="MULTI_SOURCE_COMPARISON";
+            summary.candidate.provider="pasted sources";
+            summary.candidate.source_id.clear();
+            summary.candidate.values.clear();
+            summary.original_values.clear();
+            summary.state=djmeta::online::FieldReviewState::Unchanged;
+            std::set<std::string> providers;
+            for(const auto& row:combined) {
+                providers.insert(row.candidate.provider);
+                if(row.state==djmeta::online::FieldReviewState::Blocked)
+                    summary.state=djmeta::online::FieldReviewState::Blocked;
+                else if(row.state==djmeta::online::FieldReviewState::NeedsReview &&
+                        summary.state!=djmeta::online::FieldReviewState::Blocked)
+                    summary.state=djmeta::online::FieldReviewState::NeedsReview;
+            }
+            auto notice=std::to_wstring(providers.size())+
+                L" pasted sources compared (UNVERIFIED). Agree/differ refers to exact values, not identity. "
+                L"Add pasted source compares another provider; Import clipboard starts over. No writes.";
+            // One publication, same physical original group, no approval.
+            // No plan/modal or pending provider job exists at this boundary.
+            invalidate_online_request(*state);
+            ++state->workflow_revision;
+            state->candidate_rows[0]=std::move(summary);
+            state->musicbrainz_detail_groups[0]=std::move(combined);
+            state->search_attempt_notice=std::move(notice);
+            update_metadata_table(*state);
+            } catch(const std::exception& error) {
+                if(!state->retired && IsWindow(dialog) &&
+                   g_workspace==dialog &&
+                   GetWindowLongPtrW(dialog,GWLP_USERDATA)==reinterpret_cast<LONG_PTR>(state)) {
+                    const auto hint=L"Add pasted source blocked: "+from_utf8(error.what());
+                    SetDlgItemTextW(dialog,IDC_BATCH_HINT,hint.c_str());
+                }
+            }
             return TRUE;
         }
         if(id==41411u) {
@@ -14449,7 +14598,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 : pasted_physical
                 ? L"Structured provider values pasted by the user are "
                   L"UNVERIFIED. Select a group to compare every field "
-                  L"against all original physical tags; no file writes."
+                  L"against all original physical tags. Right-click the pasted source's fields to add another "
+                  L"structured provider candidate. Import clipboard starts over. No file writes."
                 : pasted_cue
                 ? L"Structured CUE values pasted by the user are UNVERIFIED. "
                   L"Select Album, Track or CUE Original groups to inspect "

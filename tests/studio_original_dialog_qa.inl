@@ -4599,6 +4599,104 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         require(read_cue_raw_on_demand(cue_fixture_handle,cue_fixture_url).raw_text==cue_fixture_bytes &&
                             std::filesystem::last_write_time(cue_fixture_path)==cue_fixture_time &&
                             !std::filesystem::exists(destination_fixture/L"Album"));
+                        // Actual clipboard Import -> Add source command in
+                        // the original dialog, on the disposable physical
+                        // source. Do not copy or reinterpret CUE evidence.
+                        state->selected_track_index=0;
+                        state->updating_track_selection=true;
+                        restore_native_view_selection(state->metadata_track_list,state->track_view_order,{0},0);
+                        state->updating_track_selection=false;
+                        state->cue_inspection_mode=false;
+                        state->cue_candidate_comparison_mode=false;
+                        TabCtrl_SetCurSel(state->tabs,0);
+                        show_preview_page(dialog,*state,true,true);
+                        const auto original_before=metadata_from_file_info(state->entries[0].handle->get_info_ref()->info());
+                        const auto history_before=state->preview_history.events().size();
+                        const auto cue_before=state->cue_inspections.export_tsv({1});
+                        const auto saved_field_policy=state->provider_preferences;
+                        state->provider_preferences={};
+                        native_copy_audit_text_to_clipboard(dialog,
+                            L"@provider=discogs\n@id=track:1\nTITLE=First mix\nARTIST=Shared artist\nDATE@original=1998\n");
+                        nav_command(IDC_METADATA_IMPORT_CANDIDATE);
+                        require(state->candidate_rows.size()==2 &&
+                            state->musicbrainz_detail_groups[0].size()==3 &&
+                            state->candidate_rows[0].reason=="manual_pasted_candidate_group");
+                        const auto select_pasted_group=[&] {
+                            const auto found=std::find(state->candidate_view_order.begin(),
+                                state->candidate_view_order.end(),std::size_t{0});
+                            require(found!=state->candidate_view_order.end());
+                            ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                            ListView_SetItemState(state->metadata_list,
+                                static_cast<int>(found-state->candidate_view_order.begin()),
+                                LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+                            refresh_musicbrainz_detail_rows(*state);
+                        };
+                        select_pasted_group();
+                        require(manual_source_comparison_can_add(*state));
+                        update_online_release_load_button(*state);
+                        const HWND add_source_button=GetDlgItem(dialog,IDC_METADATA_MB_LOAD_RELEASE);
+                        require(IsWindowVisible(add_source_button) &&
+                            IsWindowEnabled(add_source_button) &&
+                            read_control(dialog,IDC_METADATA_MB_LOAD_RELEASE)==L"Add pasted source");
+                        // The local original group is never an append target.
+                        const auto local_group=std::find(state->candidate_view_order.begin(),
+                            state->candidate_view_order.end(),std::size_t{1});
+                        require(local_group!=state->candidate_view_order.end());
+                        ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                        ListView_SetItemState(state->metadata_list,
+                            static_cast<int>(local_group-state->candidate_view_order.begin()),
+                            LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+                        update_online_release_load_button(*state);
+                        require(!IsWindowEnabled(add_source_button));
+                        native_copy_audit_text_to_clipboard(dialog,
+                            L"@provider=musicbrainz\n@id=recording:2\nTITLE=Second mix\nARTIST=Shared artist\nDATE@edition=1998\n");
+                        nav_command(IDC_METADATA_MB_LOAD_RELEASE);
+                        require(state->musicbrainz_detail_groups[0].size()==3 &&
+                            read_control(dialog,IDC_BATCH_HINT).starts_with(L"Add pasted source blocked:"));
+                        select_pasted_group();
+                        update_online_release_load_button(*state);
+                        require(IsWindowEnabled(add_source_button));
+                        nav_command(IDC_METADATA_MB_LOAD_RELEASE);
+                        select_pasted_group();
+                        require(manual_source_comparison_group(*state,0) &&
+                            state->musicbrainz_detail_groups[0].size()==6 &&
+                            ListView_GetItemCount(state->musicbrainz_details)==6 &&
+                            state->online_included_fields.empty() &&
+                            !qualified_online_field_preview(*state));
+                        const auto status_for_source=[&](std::size_t source) {
+                            for(int i=0;i<ListView_GetItemCount(state->musicbrainz_details);++i) {
+                                if(native_evidence_source_row(state->musicbrainz_details,i,6)==
+                                        std::optional<std::size_t>{source}) {
+                                    wchar_t status[512]{};
+                                    ListView_GetItemText(state->musicbrainz_details,i,3,status,512);
+                                    return std::wstring(status);
+                                }
+                            }
+                            return std::wstring{};
+                        };
+                        require(status_for_source(0).find(L"Pasted values differ; identity unverified")!=std::wstring::npos &&
+                            status_for_source(1).find(L"Pasted values agree; identity unverified")!=std::wstring::npos &&
+                            status_for_source(2).find(L"Different scope/date meaning")!=std::wstring::npos);
+                        const auto retained_sources=state->musicbrainz_detail_groups[0];
+                        const auto retained_version=state->online_context_version.current();
+                        // Same provider and malformed input must leave the
+                        // already compared rows and physical/CUE plan intact.
+                        for(const auto* malformed:{L"@provider=musicbrainz\n@id=recording:3\nTITLE=Duplicate\n",
+                                                   L"@provider=deezer\nTITLE=Missing ID\n"}) {
+                            native_copy_audit_text_to_clipboard(dialog,malformed);
+                            nav_command(kManualCompareAddCommand);
+                            require(state->musicbrainz_detail_groups[0].size()==retained_sources.size() &&
+                                std::equal(retained_sources.begin(),retained_sources.end(),
+                                    state->musicbrainz_detail_groups[0].begin(),
+                                    djmeta::online::same_online_field_review_row) &&
+                                state->online_context_version.matches(retained_version) &&
+                                read_control(dialog,IDC_BATCH_HINT).starts_with(L"Add pasted source blocked:"));
+                        }
+                        state->provider_preferences=saved_field_policy;
+                        require(metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==original_before &&
+                            state->preview_history.events().size()==history_before &&
+                            state->cue_inspections.export_tsv({1})==cue_before &&
+                            !state->discogs_request && !state->musicbrainz_request && !state->beatport_public_request);
                     } catch(...) {
                         if(state->cue_target_job) state->cue_target_job->request_stop();
                         (void)drain_cue();
