@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -42,12 +43,17 @@ struct ProviderPreferences {
     // Exact tag keys only; an absent override inherits the general order.
     // These are display preferences, never provider admission or approval.
     std::map<std::string,std::string> field_first{};
+    // Only physical online tag preview is restricted. An absent mask permits
+    // all sources; zero ignores that tag. Never an authorization to write.
+    std::map<std::string,std::uint32_t> field_allowed{};
     bool operator==(const ProviderPreferences&) const = default;
 };
 
 inline constexpr std::array<std::string_view, 5> kProviderNames = {
     "beatport", "crates", "discogs", "deezer", "musicbrainz"
 };
+
+inline constexpr std::uint32_t kAllFieldProviders=(1u<<kProviderNames.size())-1u;
 
 inline constexpr std::array<std::string_view,13> kProviderPreferenceFields = {
     "TITLE","ARTIST","ALBUM","GENRE","STYLE","LABEL","REMIXER",
@@ -75,29 +81,42 @@ inline bool valid_provider_preferences(const ProviderPreferences& value) {
     for(const auto& [field,provider]:value.field_first)
         if(!known_provider_preference_field(field) || !known_preference_provider(provider))
             return false;
+    for(const auto& [field,mask]:value.field_allowed)
+        if(!known_provider_preference_field(field) || mask>=kAllFieldProviders)
+            return false; // Canonical: omit unrestricted masks.
     return true;
 }
 
 inline std::string serialize_provider_preferences(const ProviderPreferences& value) {
     if (!valid_provider_preferences(value)) return {};
-    std::string result = value.field_first.empty() ? "v1|" : "v2|";
+    std::string result = !value.field_allowed.empty() ? "v3|" :
+        value.field_first.empty() ? "v1|" : "v2|";
     for (const auto& provider : value.preferred_order) {
         if (result.size() > 3) result += ',';
         result += provider;
     }
     for(const auto& [field,provider]:value.field_first)
         result+="|"+field+"="+provider;
+    for(const auto& [field,mask]:value.field_allowed)
+        result+="|"+field+"!"+std::to_string(mask);
     return result;
 }
 
 inline ProviderPreferences parse_provider_preferences(std::string_view raw) {
-    const ProviderPreferences defaults;
+    ProviderPreferences defaults;
+    const bool version3=raw.starts_with("v3|");
+    // A damaged persisted exclusion policy must not silently reopen a tag.
+    // Keep comparisons visible; Reset explicitly restores unrestricted fields.
+    if(version3)
+        for(const auto field:kProviderPreferenceFields)
+            defaults.field_allowed.emplace(std::string(field),0u);
     if(raw.size()>1024) return defaults;
     const bool version2=raw.starts_with("v2|");
-    if(!version2 && !raw.starts_with("v1|")) return defaults;
+    const bool extended=version2 || version3;
+    if(!extended && !raw.starts_with("v1|")) return defaults;
     raw.remove_prefix(3);
     const auto boundary=raw.find('|');
-    if(version2!=(boundary!=std::string_view::npos)) return defaults;
+    if(extended!=(boundary!=std::string_view::npos)) return defaults;
     auto order=raw.substr(0,boundary);
     ProviderPreferences parsed;
     parsed.preferred_order.clear();
@@ -108,29 +127,51 @@ inline ProviderPreferences parse_provider_preferences(std::string_view raw) {
         order.remove_prefix(comma+1);
         if(order.empty()) return defaults;
     }
-    if(version2) {
+    if(extended) {
         raw.remove_prefix(boundary+1);
         if(raw.empty()) return defaults;
         while(!raw.empty()) {
             const auto bar=raw.find('|');
             const auto pair=raw.substr(0,bar);
             const auto eq=pair.find('=');
-            if(eq==std::string_view::npos) return defaults;
-            const auto field=pair.substr(0,eq),provider=pair.substr(eq+1);
-            if(!known_provider_preference_field(field) || !known_preference_provider(provider) ||
-               !parsed.field_first.emplace(std::string(field),std::string(provider)).second)
-                return defaults;
+            const auto bang=pair.find('!');
+            if(eq!=std::string_view::npos && bang==std::string_view::npos) {
+                const auto field=pair.substr(0,eq),provider=pair.substr(eq+1);
+                if(!known_provider_preference_field(field) || !known_preference_provider(provider) ||
+                   !parsed.field_first.emplace(std::string(field),std::string(provider)).second)
+                    return defaults;
+            } else if(version3 && eq==std::string_view::npos && bang!=std::string_view::npos) {
+                const auto field=pair.substr(0,bang),number=pair.substr(bang+1);
+                if(number.empty() || !known_provider_preference_field(field)) return defaults;
+                std::uint32_t mask=0;
+                const auto parsed_number=std::from_chars(number.data(),number.data()+number.size(),mask);
+                if(parsed_number.ec!=std::errc{} || parsed_number.ptr!=number.data()+number.size() ||
+                   mask>=kAllFieldProviders || std::to_string(mask)!=number ||
+                   !parsed.field_allowed.emplace(std::string(field),mask).second)
+                    return defaults;
+            } else return defaults;
             if(bar==std::string_view::npos) break;
             raw.remove_prefix(bar+1);
             if(raw.empty()) return defaults;
         }
     }
+    if(version3 && parsed.field_allowed.empty()) return defaults;
     return valid_provider_preferences(parsed) ? parsed : defaults;
 }
 
+inline bool field_provider_allowed(std::string_view field,std::string_view provider,
+                                   const ProviderPreferences& value) {
+    if(!valid_provider_preferences(value)) return false;
+    const auto it=value.field_allowed.find(std::string(field));
+    if(it==value.field_allowed.end()) return true; // Includes unmanaged custom tags.
+    const auto index=std::find(kProviderNames.begin(),kProviderNames.end(),provider);
+    if(index==kProviderNames.end()) return false;
+    return (it->second & (1u<<static_cast<unsigned>(index-kProviderNames.begin())))!=0;
+}
+
 // Field-specific first source, followed by the remaining general order.
-// Invalid settings use the existing safe defaults; field never affects
-// recording identity scoring, auto-search or staging eligibility.
+// Invalid settings use the existing safe defaults; priority itself never
+// affects recording identity scoring, auto-search or staging eligibility.
 inline std::vector<std::string> field_provider_order(
     std::string_view field,const ProviderPreferences& value) {
     if(!valid_provider_preferences(value)) return ProviderPreferences{}.preferred_order;
@@ -140,6 +181,16 @@ inline std::vector<std::string> field_provider_order(
         const auto pos=std::find(order.begin(),order.end(),it->second);
         std::rotate(order.begin(),pos,pos+1);
     }
+    return order;
+}
+
+inline std::vector<std::string> field_allowed_provider_order(
+    std::string_view field,const ProviderPreferences& value) {
+    if(!valid_provider_preferences(value)) return {};
+    auto order=field_provider_order(field,value);
+    std::erase_if(order,[&](const std::string& provider) {
+        return !field_provider_allowed(field,provider,value);
+    });
     return order;
 }
 

@@ -477,6 +477,10 @@ void show_provider_order(HWND window,
     update_provider_order_explanation(window);
 }
 
+constexpr std::array<int,5> kFieldProviderChecks={
+    IDC_PROVIDER_ALLOW_BEATPORT,IDC_PROVIDER_ALLOW_CRATES,IDC_PROVIDER_ALLOW_DISCOGS,
+    IDC_PROVIDER_ALLOW_DEEZER,IDC_PROVIDER_ALLOW_MUSICBRAINZ};
+
 class ProviderPreferencesInstance : public preferences_page_instance {
 public:
     ProviderPreferencesInstance(fb2k::hwnd_t parent,
@@ -522,6 +526,7 @@ public:
 
     void reset() override {
         m_field_first.clear();
+        m_field_allowed.clear();
         show_provider_order(m_window, {});
         SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD,CB_SETCURSEL,0,0);
         show_field_choice();
@@ -545,11 +550,45 @@ private:
         return static_cast<int>(source-names.begin())+1;
     }
 
+    std::uint32_t field_mask(const std::string& field) const {
+        const auto it=m_field_allowed.find(field);
+        return it==m_field_allowed.end()?djmeta::online::kAllFieldProviders:it->second;
+    }
+
+    std::uint32_t read_field_mask_controls() const {
+        std::uint32_t mask=0;
+        for(std::size_t i=0;i<kFieldProviderChecks.size();++i) {
+            if(!GetDlgItem(m_window,kFieldProviderChecks[i]))
+                throw std::invalid_argument("Missing source policy control.");
+            const auto checked=IsDlgButtonChecked(m_window,kFieldProviderChecks[i]);
+            if(checked==BST_CHECKED) mask|=(1u<<i);
+            else if(checked!=BST_UNCHECKED)
+                throw std::invalid_argument("Invalid source policy selection.");
+        }
+        return mask;
+    }
+
+    void edit_field_mask() {
+        try {
+            const auto field=selected_field();
+            const auto mask=read_field_mask_controls();
+            if(mask==djmeta::online::kAllFieldProviders) m_field_allowed.erase(field);
+            else m_field_allowed[field]=mask;
+        } catch(const std::exception&) {
+            // Invalid native selections do not mutate staged preferences.
+        }
+        update_field_summary();
+        state_changed();
+    }
+
     djmeta::online::ProviderPreferences read_preferences() const {
         auto result=read_provider_order(m_window);
         result.field_first=m_field_first;
+        result.field_allowed=m_field_allowed;
         const auto choice=SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD_FIRST,CB_GETCURSEL,0,0);
-        if(choice!=field_source_choice(selected_field()) ||
+        const auto field=selected_field();
+        if(choice!=field_source_choice(field) ||
+           read_field_mask_controls()!=field_mask(field) ||
            !djmeta::online::valid_provider_preferences(result))
             throw std::invalid_argument("Invalid field preferences.");
         return result;
@@ -559,11 +598,18 @@ private:
         try {
             const auto edited=read_preferences();
             const auto field=selected_field();
-            const auto order=djmeta::online::field_provider_order(field,edited);
-            std::wstring summary=edited.field_first.contains(field)?L"Field order: ":L"Inherited order: ";
+            const auto order=djmeta::online::field_allowed_provider_order(field,edited);
+            std::wstring summary=order.empty()?L"Field ignored: no provider can contribute to physical tag preview.":
+                (edited.field_first.contains(field) || edited.field_allowed.contains(field)
+                    ?L"Field order: ":L"Inherited order: ");
             for(std::size_t i=0;i<order.size();++i) {
                 if(i) summary+=L" > ";
                 summary+=utf8_to_wide(order[i]);
+            }
+            if(!order.empty()) {
+                const auto first=edited.field_first.find(field);
+                if(first!=edited.field_first.end() && first->second!=order.front())
+                    summary+=L" (preferred source excluded)";
             }
             SetDlgItemTextW(m_window,IDC_PROVIDER_FIELD_SUMMARY,summary.c_str());
         } catch(const std::exception&) {
@@ -577,9 +623,17 @@ private:
             SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD_FIRST,CB_SETCURSEL,
                 static_cast<WPARAM>(field_source_choice(field)),0);
             EnableWindow(GetDlgItem(m_window,IDC_PROVIDER_FIELD_FIRST),TRUE);
+            const auto mask=field_mask(field);
+            for(std::size_t i=0;i<kFieldProviderChecks.size();++i) {
+                CheckDlgButton(m_window,kFieldProviderChecks[i],
+                    (mask&(1u<<i))!=0?BST_CHECKED:BST_UNCHECKED);
+                EnableWindow(GetDlgItem(m_window,kFieldProviderChecks[i]),TRUE);
+            }
         } catch(const std::exception&) {
             SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD_FIRST,CB_SETCURSEL,static_cast<WPARAM>(-1),0);
             EnableWindow(GetDlgItem(m_window,IDC_PROVIDER_FIELD_FIRST),FALSE);
+            for(const auto id:kFieldProviderChecks)
+                EnableWindow(GetDlgItem(m_window,id),FALSE);
         }
         update_field_summary();
     }
@@ -601,6 +655,7 @@ private:
 
     void initialize_fields(const djmeta::online::ProviderPreferences& saved) {
         m_field_first=saved.field_first;
+        m_field_allowed=saved.field_allowed;
         for(const auto field:djmeta::online::kProviderPreferenceFields) {
             const auto name=utf8_to_wide(std::string(field));
             SendDlgItemMessageW(m_window,IDC_PROVIDER_FIELD,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(name.c_str()));
@@ -671,6 +726,9 @@ private:
                     self->move_selection(-1);
                 else if (LOWORD(wp) == IDC_PROVIDER_PRIORITY_DOWN)
                     self->move_selection(+1);
+                else if(std::find(kFieldProviderChecks.begin(),kFieldProviderChecks.end(),
+                    static_cast<int>(LOWORD(wp)))!=kFieldProviderChecks.end())
+                    self->edit_field_mask();
                 else
                     return FALSE;
             } catch (const std::exception&) {
@@ -691,6 +749,7 @@ private:
     }
 
     std::map<std::string,std::string> m_field_first;
+    std::map<std::string,std::uint32_t> m_field_allowed;
     preferences_page_callback::ptr m_callback;
     fb2k::hwnd_t m_window = nullptr;
     fb2k::CCoreDarkModeHooks m_dark;
@@ -852,6 +911,41 @@ void run_native_preferences_original_qa() {
         require(SendDlgItemMessageW(window,IDC_PROVIDER_FIELD_FIRST,CB_GETCURSEL,0,0)==0 &&
             text(window,IDC_PROVIDER_FIELD_SUMMARY).starts_with(L"Inherited order"),
             "reset clears field overrides");
+        // The real checkbox controls restrict only the selected field.
+        const auto allow=[&](int id,bool on) {
+            CheckDlgButton(window,id,on?BST_CHECKED:BST_UNCHECKED);
+            notify(window,id,BN_CLICKED);
+        };
+        pick(IDC_PROVIDER_FIELD,0);
+        pick(IDC_PROVIDER_FIELD_FIRST,5);
+        for(const auto id:kFieldProviderChecks)
+            require(GetDlgItem(window,id) && IsDlgButtonChecked(window,id)==BST_CHECKED,
+                "all sources allowed by default");
+        allow(IDC_PROVIDER_ALLOW_MUSICBRAINZ,false);
+        require(text(window,IDC_PROVIDER_FIELD_SUMMARY).starts_with(L"Field order: beatport") &&
+            text(window,IDC_PROVIDER_FIELD_SUMMARY).find(L"preferred source excluded")!=std::wstring::npos,
+            "excluded preferred source falls back visibly");
+        for(const auto id:kFieldProviderChecks) allow(id,false);
+        require(text(window,IDC_PROVIDER_FIELD_SUMMARY).starts_with(L"Field ignored"),
+            "all unchecked explicitly ignores field");
+        pick(IDC_PROVIDER_FIELD,3);
+        require(IsDlgButtonChecked(window,IDC_PROVIDER_ALLOW_MUSICBRAINZ)==BST_CHECKED &&
+            text(window,IDC_PROVIDER_FIELD_SUMMARY).starts_with(L"Inherited order"),
+            "independent field remains unrestricted");
+        pick(IDC_PROVIDER_FIELD,0);
+        require(IsDlgButtonChecked(window,IDC_PROVIDER_ALLOW_MUSICBRAINZ)==BST_UNCHECKED &&
+            text(window,IDC_PROVIDER_FIELD_SUMMARY).starts_with(L"Field ignored"),
+            "field switch restores ignored mask");
+        pick(IDC_PROVIDER_FIELD,-1);
+        require(!IsWindowEnabled(GetDlgItem(window,IDC_PROVIDER_ALLOW_MUSICBRAINZ)),
+            "invalid field disables checkbox controls");
+        pick(IDC_PROVIDER_FIELD,0);
+        allow(IDC_PROVIDER_ALLOW_MUSICBRAINZ,true);
+        require(text(window,IDC_PROVIDER_FIELD_SUMMARY)==L"Field order: musicbrainz",
+            "single allowed provider remains advisory");
+        page->reset();
+        for(const auto id:kFieldProviderChecks)
+            require(IsDlgButtonChecked(window,id)==BST_CHECKED,"reset restores all sources");
         require(load_online_provider_preferences()==saved_providers,"provider staging never persists");
     }
     require(load_workspace_defaults()==saved_workspace &&

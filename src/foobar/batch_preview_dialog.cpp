@@ -370,7 +370,8 @@ struct PreviewState {
     ReadOnlyContextVersion online_context_version;
     std::shared_ptr<std::stop_source> cue_target_job; // UI-only cancellation/identity
     // Profile preferences are captured once, alongside the initial provider.
-    // They describe evidence only and never mutate current field approvals.
+    // Priorities are advisory; exclusions only remove preview eligibility.
+    // Neither changes the current approvals or authorizes writes.
     djmeta::online::ProviderPreferences provider_preferences;
     bool discogs_provider_selected = false; // visible runtime-only source selector
     bool beatport_offline_selected = false; // no approved Beatport API transport
@@ -1521,6 +1522,8 @@ std::wstring workflow_audit_summary(
         unified.online_capture=*state.online_field_snapshot;
         unified.selected_online_indices=state.online_included_fields;
         unified.explicit_date_targets=state.online_date_targets;
+        djmeta::online::require_online_field_policy(*state.online_field_snapshot,
+            state.online_included_fields,state.online_date_targets,state.provider_preferences);
         const auto combined=djmeta::preview_unified_review_physical_tags(unified);
         if(!combined.physical.eligible)
             throw std::invalid_argument(
@@ -3215,7 +3218,8 @@ void refresh_musicbrainz_detail_rows(PreviewState& state) {
             ? L"No change" : L"Review";
         if(!local_original && !local_cue) {
             const auto preference=djmeta::online::online_field_preference_note(row,state.provider_preferences);
-            if(preference.starts_with("Field preference"))
+            if(preference.starts_with("Field preference") ||
+               preference.starts_with("Physical tag preview excluded"))
                 status+=L" | "+from_utf8(preference);
         }
         if (!insert_native_preview_detail_row(state.musicbrainz_details,
@@ -5635,6 +5639,8 @@ void apply_review_action(HWND dialog, PreviewState& state,
                 unified.online_capture=*state.online_field_snapshot;
                 unified.selected_online_indices=state.online_included_fields;
                 unified.explicit_date_targets=state.online_date_targets;
+                djmeta::online::require_online_field_policy(*state.online_field_snapshot,
+                    state.online_included_fields,state.online_date_targets,state.provider_preferences);
                 const auto joint=djmeta::preview_unified_review_physical_tags(
                     unified);
                 if(!joint.physical.eligible)
@@ -5947,6 +5953,8 @@ void apply_to_rows(HWND dialog, PreviewState& state, NativeRoutePreviewScope sco
                     next.observed_physical_key,next.observed_source_guard,
                     original
                 };
+                djmeta::online::require_online_field_policy(*state.online_field_snapshot,
+                    state.online_included_fields,state.online_date_targets,state.provider_preferences);
                 const auto joint=native_verified_joint_route_postimage(
                     physical,original,latest.host_physical_key,
                     latest.source_guard,state.analyses.at(index),
@@ -7246,6 +7254,8 @@ std::string recheck_joint_raw_target_candidate(
     unified.online_capture=*state.online_field_snapshot;
     unified.selected_online_indices=state.online_included_fields;
     unified.explicit_date_targets=state.online_date_targets;
+    djmeta::online::require_online_field_policy(*state.online_field_snapshot,
+        state.online_included_fields,state.online_date_targets,state.provider_preferences);
     const auto post=djmeta::preview_unified_review_physical_tags(unified);
     if(!post.physical.eligible)
         throw std::invalid_argument(
@@ -9256,10 +9266,13 @@ void publish_discogs_master_year(
     if(grouped.summary.size()!=1 || grouped.detail.size()!=1)
         throw std::invalid_argument("Master date review group ambiguous");
     std::optional<OnlineFieldStagedPreview> preserved;
-    if(!state.online_included_fields.empty())
+    if(!state.online_included_fields.empty()) {
+        require_online_field_policy(snapshot,state.online_included_fields,
+            state.online_date_targets,state.provider_preferences);
         preserved=stage_selected_online_fields(
             snapshot,current,state.online_included_fields,
             state.online_date_targets);
+    }
     state.online_field_snapshot=std::move(snapshot);
     state.online_field_preview=std::move(preserved);
     state.candidate_rows.push_back(std::move(grouped.summary.front()));
@@ -9899,6 +9912,8 @@ void change_online_field_preview(PreviewState& state,int action) {
     // Recompute the ENTIRE projection against the immutable physical snapshot
     // before committing any in-memory selection. An exception leaves all
     // previous selections and the original untouched.
+    djmeta::online::require_online_field_policy(*state.online_field_snapshot,
+        proposed,date_targets,state.provider_preferences);
     auto projected=djmeta::online::stage_selected_online_fields(
         *state.online_field_snapshot,current,proposed,date_targets);
     // Independent postimage safety boundary: preserve ALL original custom,
@@ -14867,6 +14882,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                 entry.input.source_path,source,*state->online_field_snapshot,
                 *state->online_field_preview,state->online_included_fields,
                 state->online_date_targets};
+            djmeta::online::require_online_field_policy(*state->online_field_snapshot,
+                state->online_included_fields,state->online_date_targets,state->provider_preferences);
             const auto verified=djmeta::online::verify_frozen_physical_write(
                 frozen,tags,entry.input.source_path,observation.host_physical_key,
                 observation.source_guard);
@@ -14909,6 +14926,8 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
                    frozen.official.physical_before)
                 throw std::runtime_error(
                     "Reviewed selection changed during confirmation. Refresh.");
+            djmeta::online::require_online_field_policy(*state->online_field_snapshot,
+                state->online_included_fields,state->online_date_targets,state->provider_preferences);
             verify_snapshot(entry);
             verify_rules_snapshot(state->captured_rules);
             const auto source_name=from_utf8(
