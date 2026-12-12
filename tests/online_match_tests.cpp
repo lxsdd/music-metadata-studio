@@ -318,6 +318,56 @@ int main() {
     expect(serialize_provider_preferences(invalid_fields).empty() &&
            field_provider_order("TITLE",invalid_fields)==ProviderPreferences{}.preferred_order,
            "invalid in-memory override cannot persist or alter display priority");
+    // Exhaustive field/source subsets. A zero mask ignores one exact field;
+    // all sources is canonical inheritance, not a stored redundant override.
+    for(const auto field:kProviderPreferenceFields) {
+        for(std::uint32_t mask=0;mask<=kAllFieldProviders;++mask) {
+            auto policy=field_preferences;
+            if(mask!=kAllFieldProviders) policy.field_allowed.emplace(std::string(field),mask);
+            const auto encoded=serialize_provider_preferences(policy);
+            expect(!encoded.empty() && parse_provider_preferences(encoded)==policy,
+                   "all 416 field/subset combinations round-trip");
+            const auto allowed=field_allowed_provider_order(field,policy);
+            const auto all=field_provider_order(field,policy);
+            std::vector<std::string> expected;
+            for(const auto& provider:all) {
+                const auto pos=std::find(kProviderNames.begin(),kProviderNames.end(),provider);
+                const bool permit=(mask&(1u<<static_cast<unsigned>(pos-kProviderNames.begin())))!=0;
+                expect(field_provider_allowed(field,provider,policy)==permit,
+                       "exact source mask membership");
+                if(permit) expected.push_back(provider);
+            }
+            expect(allowed==expected &&
+                field_provider_allowed("X_CUSTOM","discogs",policy) &&
+                first_supported_search_mode(policy)==first_supported_search_mode(field_preferences),
+                "filtered order preserves priority and unmanaged fields; lookup unchanged");
+        }
+    }
+    auto excluded_policy=field_preferences;
+    excluded_policy.field_allowed={{"TITLE",0u},{"GENRE",4u}};
+    expect(serialize_provider_preferences(excluded_policy).starts_with("v3|") &&
+           parse_provider_preferences(serialize_provider_preferences(excluded_policy))==excluded_policy &&
+           field_allowed_provider_order("TITLE",excluded_policy).empty() &&
+           field_allowed_provider_order("GENRE",excluded_policy)==std::vector<std::string>{"discogs"} &&
+           !field_provider_allowed("GENRE","unknown",excluded_policy) &&
+           parse_provider_preferences(field_encoded).field_allowed.empty() &&
+           rank(original,{beatport_equal,discogs_equal,musicbrainz_equal},excluded_policy).front().provider=="discogs",
+           "ignore, fallback, migration and recording rank stay independent");
+    for(const std::string bad:{"|TITLE!31","|TITLE!32","|TITLE!-1","|TITLE!04","|TITLE!4x",
+        "|TITLE!","|title!0","|BPM!0","|TITLE!4|TITLE!0","|TITLE!0|","|TITLE=discogs"}) {
+        const auto corrupt=std::string("v3|discogs,beatport,crates,deezer,musicbrainz")+bad;
+        const auto fallback=parse_provider_preferences(corrupt);
+        expect(valid_provider_preferences(fallback) &&
+            fallback.field_allowed.size()==kProviderPreferenceFields.size() &&
+            !field_provider_allowed("TITLE","discogs",fallback) &&
+            !field_provider_allowed("GENRE","beatport",fallback),
+            "damaged v3 cannot silently reopen managed fields");
+    }
+    auto invalid_mask=excluded_policy;
+    invalid_mask.field_allowed["TITLE"]=kAllFieldProviders;
+    expect(serialize_provider_preferences(invalid_mask).empty() &&
+           field_allowed_provider_order("TITLE",invalid_mask).empty(),
+           "noncanonical masks cannot persist");
     Candidate wrong_mix_beatport = beatport_equal;
     wrong_mix_beatport.identity.mix = MixKind::Radio;
     const auto safety_wins = rank(original,

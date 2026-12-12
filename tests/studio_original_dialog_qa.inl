@@ -168,6 +168,17 @@ void run_studio_original_dialog_qa(HWND dialog) {
             status_for(0)==L"Review | Field preference #1 (musicbrainz first; advisory only)" &&
             status_for(1)==L"Review | Field preference #4 (musicbrainz first; advisory only)" &&
             status_for(2)==L"Blocked");
+        projection.provider_preferences.field_allowed["TITLE"]=16u;
+        refresh_musicbrainz_detail_rows(projection);
+        require(status_for(0)==L"Review | Field preference #1 (musicbrainz first; advisory only)" &&
+            status_for(1)==L"Review | Physical tag preview excluded by field policy" &&
+            status_for(2)==L"Blocked" && ListView_GetItemCount(projection.musicbrainz_details)==3);
+        projection.provider_preferences.field_allowed["TITLE"]=0u;
+        refresh_musicbrainz_detail_rows(projection);
+        require(status_for(0)==L"Review | Physical tag preview excluded by field policy" &&
+            status_for(1)==L"Review | Physical tag preview excluded by field policy" &&
+            status_for(2)==L"Blocked" && ListView_GetItemCount(projection.musicbrainz_details)==3);
+        projection.provider_preferences.field_allowed.clear();
         projection.provider_preferences.field_first.clear();
         refresh_musicbrainz_detail_rows(projection);
         require(status_for(0)==L"Review" && status_for(1)==L"Review" &&
@@ -3829,6 +3840,35 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         const djmeta::online::FieldEvidence edition_date{"RELEASEDATE",{"2001-02-03"},
                             "discogs","qa-route-edition",djmeta::online::EvidenceScope::Edition,
                             djmeta::online::DateMeaning::EditionRelease};
+                        // A valid pair cannot bypass either an origin or
+                        // its explicit destination's captured field policy.
+                        const auto saved_policy=state->provider_preferences;
+                        auto independent_date=edition_date;
+                        independent_date.field="DATE_RAW";
+                        independent_date.date_meaning=djmeta::online::DateMeaning::DigitalPublication;
+                        state->online_physical_edition->master_id="4343";
+                        state->online_physical_edition->fields={edition_date,independent_date};
+                        state->online_field_snapshot=djmeta::online::capture_online_field_review(
+                            copy_original_doc,{master,edition_date,independent_date},true,true);
+                        require(djmeta::online::discogs_dual_date_indices(
+                            *state->online_physical_edition,state->online_field_snapshot->evidence).has_value());
+                        for(const auto* excluded:{"RELEASEDATE","ORIGINALDATE"}) {
+                            state->provider_preferences={};
+                            state->provider_preferences.field_allowed[excluded]=0u;
+                            SendDlgItemMessageW(dialog,IDC_ONLINE_DATE_TARGET,CB_SETCURSEL,6,0);
+                            require(SendDlgItemMessageW(dialog,IDC_ONLINE_DATE_TARGET,CB_GETCURSEL,0,0)==6);
+                            bool refused=false;
+                            try {change_online_field_preview(*state,IDC_ONLINE_INCLUDE_FIELDS);}
+                            catch(const std::invalid_argument& error) {
+                                refused=std::string_view(error.what())==
+                                    (std::string_view(excluded)=="RELEASEDATE"?
+                                        "Online field excluded by configured source policy.":
+                                        "Mapped date target excluded by configured source policy.");
+                            }
+                            require(refused);
+                            assert_retained();
+                        }
+                        state->provider_preferences=saved_policy;
                         auto competing=edition_date;
                         competing.values={"2002-03-04"};
                         competing.date_meaning=djmeta::online::DateMeaning::OriginalRelease;

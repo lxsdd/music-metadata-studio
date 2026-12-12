@@ -37,7 +37,7 @@ BEGIN
     LTEXT           "New windows only. No automatic search, tag writes or remembered approvals.", -1, 12, 171, 459, 17
 END
 
-IDD_PROVIDER_PREFERENCES DIALOGEX 0, 0, 485, 234
+IDD_PROVIDER_PREFERENCES DIALOGEX 0, 0, 485, 260
 STYLE DS_SETFONT | DS_CONTROL | WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS
 FONT 9, "Segoe UI"
 BEGIN
@@ -51,8 +51,14 @@ BEGIN
     LTEXT           "Preferred source:", -1, 189, 141, 283, 12
     COMBOBOX        IDC_PROVIDER_FIELD, 12, 154, 172, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     COMBOBOX        IDC_PROVIDER_FIELD_FIRST, 189, 154, 283, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "", IDC_PROVIDER_FIELD_SUMMARY, 12, 174, 460, 22
-    LTEXT           "Preference only; not confidence or approval. Apply saves choices for new workspaces. No lookup starts.", -1, 12, 203, 460, 24
+    LTEXT           "Allow for physical tag preview (uncheck all to ignore field):", -1, 12, 174, 460, 12
+    AUTOCHECKBOX    "Beatport", IDC_PROVIDER_ALLOW_BEATPORT, 12, 188, 78, 13, WS_TABSTOP
+    AUTOCHECKBOX    "Crates", IDC_PROVIDER_ALLOW_CRATES, 96, 188, 75, 13, WS_TABSTOP
+    AUTOCHECKBOX    "Discogs", IDC_PROVIDER_ALLOW_DISCOGS, 177, 188, 80, 13, WS_TABSTOP
+    AUTOCHECKBOX    "Deezer", IDC_PROVIDER_ALLOW_DEEZER, 263, 188, 78, 13, WS_TABSTOP
+    AUTOCHECKBOX    "MusicBrainz", IDC_PROVIDER_ALLOW_MUSICBRAINZ, 347, 188, 125, 13, WS_TABSTOP
+    LTEXT           "", IDC_PROVIDER_FIELD_SUMMARY, 12, 207, 460, 22
+    LTEXT           "Apply for new workspaces. Evidence stays visible. No lookup or approval; CUE rules are separate.", -1, 12, 235, 460, 20
 END
 
 IDD_BATCH_PREVIEW DIALOGEX 0, 0, 560, 396

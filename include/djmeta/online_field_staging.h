@@ -110,6 +110,30 @@ inline bool same_online_field_review_snapshot(const OnlineFieldReviewSnapshot& a
                    same_online_field_review_row);
 }
 
+// A profile policy can only REMOVE eligibility from explicitly selected
+// physical evidence. Check both raw field and mapped date destination so
+// mapping cannot circumvent an exclusion. The evidence inventory stays
+// unchanged. Reset (empty selection) always remains available.
+inline void require_online_field_policy(
+    const OnlineFieldReviewSnapshot& capture,
+    const std::vector<std::size_t>& selected_indices,
+    const std::map<std::size_t,std::string>& date_targets,
+    const ProviderPreferences& policy) {
+    if(selected_indices.empty()) return;
+    if(!valid_provider_preferences(policy) || selected_indices.size()>1024)
+        throw std::invalid_argument("Invalid online field source policy.");
+    for(const auto index:selected_indices) {
+        if(index>=capture.evidence.size())
+            throw std::invalid_argument("Unknown online field source policy index.");
+        const auto& evidence=capture.evidence[index];
+        if(!field_provider_allowed(ascii_upper_field(evidence.field),evidence.provider,policy))
+            throw std::invalid_argument("Online field excluded by configured source policy.");
+        if(const auto target=date_targets.find(index);target!=date_targets.end() &&
+           !field_provider_allowed(ascii_upper_field(target->second),evidence.provider,policy))
+            throw std::invalid_argument("Mapped date target excluded by configured source policy.");
+    }
+}
+
 // Explicit indices only: no accept-all default. Recompute the review from
 // immutable evidence and the exact current physical document before staging.
 // Conflicting providers targeting one tag, ambiguous local names, protected

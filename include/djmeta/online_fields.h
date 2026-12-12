@@ -205,10 +205,13 @@ inline std::string online_field_preference_note(
        !known_preference_provider(row.candidate.provider) ||
        !valid_provider_preferences(preferences))
         return {};
-    const auto order=field_provider_order(field,preferences);
+    if(!field_provider_allowed(field,row.candidate.provider,preferences))
+        return "Physical tag preview excluded by field policy";
+    const auto order=field_allowed_provider_order(field,preferences);
     const auto position=std::find(order.begin(),order.end(),row.candidate.provider);
     if(position==order.end()) return {};
-    return std::string(preferences.field_first.contains(field)?"Field":"General")+
+    return std::string(preferences.field_first.contains(field) ||
+        preferences.field_allowed.contains(field)?"Field":"General")+
         " preference #"+std::to_string(position-order.begin()+1)+
         " ("+order.front()+" first; advisory only)";
 }

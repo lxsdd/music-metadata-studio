@@ -99,6 +99,42 @@ int main() {
           original==saved && rows[1].state==FieldReviewState::NeedsReview,
           "local, unknown and conflicting sources remain unapproved and unchanged");
 
+    auto source_exclusion=field_policy;
+    source_exclusion.field_allowed["GENRE"]=16u; // MusicBrainz only.
+    check(online_field_preference_note(rows[1],source_exclusion)==
+          "Physical tag preview excluded by field policy" &&
+          rows[1].state==FieldReviewState::NeedsReview &&
+          online_field_preference_note(rows[5],source_exclusion).empty(),
+          "excluded evidence remains visible and blocked evidence unchanged");
+    const auto policy_capture=capture_online_field_review(original,{evidence[1],evidence[2]},true,true);
+    const auto policy_refuses=[&](const std::vector<std::size_t>& selection,
+                                  const std::map<std::size_t,std::string>& targets,
+                                  const char* expected) {
+        try {require_online_field_policy(policy_capture,selection,targets,source_exclusion);}
+        catch(const std::invalid_argument& error) {return std::string_view(error.what())==expected;}
+        return false;
+    };
+    check(policy_refuses({0},{}, "Online field excluded by configured source policy.") &&
+          policy_refuses({0,1},{{1,"RELEASEDATE"}}, "Online field excluded by configured source policy."),
+          "single or mixed selection cannot include an excluded origin");
+    source_exclusion.field_allowed.clear();
+    source_exclusion.field_allowed["DATE"]=0u;
+    check(policy_refuses({1},{{1,"RELEASEDATE"}}, "Online field excluded by configured source policy."),
+          "mapping cannot escape origin-field ignore");
+    source_exclusion.field_allowed.clear();
+    source_exclusion.field_allowed["RELEASEDATE"]=0u;
+    check(policy_refuses({1},{{1,"releasedate"}}, "Mapped date target excluded by configured source policy."),
+          "mapping cannot enter an excluded destination, including lowercase alias");
+    require_online_field_policy(policy_capture,{1},{{1,"DATE_RAW"}},source_exclusion);
+    const auto still_valid=stage_selected_online_fields(policy_capture,original,{1},{{1,"DATE_RAW"}});
+    check(still_valid.explicitly_changed==1 && original==saved &&
+          still_valid.planned.fields.back()==MetadataField{"DATE_RAW",{"2005-04-01"}},
+          "permitted separate target preserves full precision and original");
+    source_exclusion.field_allowed["DATE"]=0u;
+    require_online_field_policy(policy_capture,{}, {},source_exclusion);
+    check(stage_selected_online_fields(policy_capture,original,{}).planned==original,
+          "reset remains available regardless of ignore policy");
+
     const auto typed_date_guard=review_online_fields(original,{
         {"RELEASEDATE",{"2026-10-21"},"discogs","release:100"},
         {"ORIGINALDATE",{"1998"},"discogs","master:4343"},
