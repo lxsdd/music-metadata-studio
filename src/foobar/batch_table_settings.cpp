@@ -211,13 +211,15 @@ djmeta::ReviewGridLayout<5> default_detail_grid_layout() {
 djmeta::ReviewGridLayout<4> load_track_grid_layout() {
     // The original unmodified factory layout was far too narrow. Only
     // migrate that *exact* seed, never a customized existing profile.
-    const std::string_view saved=g_track_grid_layout.get().c_str();
+    const auto stored=g_track_grid_layout.get();
+    const std::string_view saved(stored.c_str());
     if(saved=="v1|0,1,2,3|150,48,48,48|15|0|0")
         return default_track_grid_layout();
     return djmeta::parse_review_grid_layout(saved, default_track_grid_layout());
 }
 djmeta::ReviewGridLayout<5> load_detail_grid_layout() {
-    const std::string_view saved=g_detail_grid_layout.get().c_str();
+    const auto stored=g_detail_grid_layout.get();
+    const std::string_view saved(stored.c_str());
     if(saved=="v1|0,1,2,3,4|80,105,105,60,75|31|0|0")
         return default_detail_grid_layout();
     return djmeta::parse_review_grid_layout(saved, default_detail_grid_layout());
@@ -232,6 +234,80 @@ djmeta::ReviewGridLayout<5> load_candidate_detail_grid_layout() {
         std::string_view(g_candidate_detail_grid.get().c_str()),
         djmeta::default_review_grid_layout<5>({260,165,130,95,160}));
 }
+
+#ifdef MMS_DIALOG_DISPATCH_QA
+// Runs only in the existing disposable original-foobar QA component.
+// Exercise the actual SDK cfg_string and production loaders, not a mock.
+// Restore exact raw bytes even on assertion failure; the read path itself
+// must never write the migrated/default layout back to the profile.
+void run_native_review_grid_settings_original_qa() {
+    struct RestoreReviewGridSettings {
+        pfc::string8 track=g_track_grid_layout.get();
+        pfc::string8 detail=g_detail_grid_layout.get();
+        ~RestoreReviewGridSettings() noexcept {
+            g_track_grid_layout.set(track.c_str());
+            g_detail_grid_layout.set(detail.c_str());
+        }
+    } restore;
+    const auto verify=[](auto& cfg,auto load,const char* fixture,
+                         const auto& expected,const char* label) {
+        cfg.set(fixture);
+        const auto expected_text=djmeta::serialize_review_grid_layout(expected);
+        if(expected_text.empty())
+            throw std::runtime_error("Invalid review-grid QA expectation.");
+        for(int pass=0;pass<8;++pass) {
+            const auto actual=load();
+            if(djmeta::serialize_review_grid_layout(actual)!=expected_text)
+                throw std::runtime_error(std::string("Native review-grid load mismatch: ")+label);
+            const auto raw=cfg.get();
+            if(std::string_view(raw.c_str())!=fixture)
+                throw std::runtime_error(std::string("Native review-grid read changed profile: ")+label);
+        }
+    };
+    const auto track_default=default_track_grid_layout();
+    const auto detail_default=default_detail_grid_layout();
+    verify(g_track_grid_layout,load_track_grid_layout,
+        "v1|0,1,2,3|150,48,48,48|15|0|0",track_default,"legacy track factory");
+    verify(g_detail_grid_layout,load_detail_grid_layout,
+        "v1|0,1,2,3,4|80,105,105,60,75|31|0|0",detail_default,"legacy detail factory");
+    verify(g_track_grid_layout,load_track_grid_layout,
+        "v1|0,1,2,3|265,68,75,85|15|0|0",track_default,"current track factory");
+    verify(g_detail_grid_layout,load_detail_grid_layout,
+        "v1|0,1,2,3,4|150,185,185,88,105|31|0|0",detail_default,"current detail factory");
+    auto track_custom=track_default;
+    track_custom.order={2,0,3,1};
+    track_custom.widths={410,92,130,220};
+    track_custom.visible_mask=13u;
+    track_custom.sort_column=2;
+    track_custom.sort_descending=true;
+    auto detail_custom=detail_default;
+    detail_custom.order={4,1,0,3,2};
+    detail_custom.widths={180,245,310,88,200};
+    detail_custom.visible_mask=27u;
+    detail_custom.sort_column=4;
+    detail_custom.sort_descending=true;
+    verify(g_track_grid_layout,load_track_grid_layout,
+        "v1|2,0,3,1|410,92,130,220|13|2|1",track_custom,"custom track");
+    verify(g_detail_grid_layout,load_detail_grid_layout,
+        "v1|4,1,0,3,2|180,245,310,88,200|27|4|1",detail_custom,"custom detail");
+    // A one-unit deviation from the old factory is still a user layout.
+    auto track_near=djmeta::default_review_grid_layout<4>({151,48,48,48});
+    auto detail_near=djmeta::default_review_grid_layout<5>({81,105,105,60,75});
+    verify(g_track_grid_layout,load_track_grid_layout,
+        "v1|0,1,2,3|151,48,48,48|15|0|0",track_near,"near-legacy track");
+    verify(g_detail_grid_layout,load_detail_grid_layout,
+        "v1|0,1,2,3,4|81,105,105,60,75|31|0|0",detail_near,"near-legacy detail");
+    for(const char* bad: {"","v2|future","v1|broken",
+                         "v1|0,0,2,3|150,48,48,48|15|0|0",
+                         "v1|0,1,2,3|150,48,48,48|0|0|0"})
+        verify(g_track_grid_layout,load_track_grid_layout,bad,track_default,"invalid track");
+    for(const char* bad: {"","v2|future","v1|broken",
+                         "v1|0,1,2,3,3|80,105,105,60,75|31|0|0",
+                         "v1|0,1,2,3,4|80,105,105,60,75|31|5|0"})
+        verify(g_detail_grid_layout,load_detail_grid_layout,bad,detail_default,"invalid detail");
+}
+#endif
+
 void store_candidate_track_grid_layout(const djmeta::ReviewGridLayout<4>& layout) {
     const auto text=djmeta::serialize_review_grid_layout(layout);
     if(text.empty()) throw std::invalid_argument("Invalid browser track layout.");

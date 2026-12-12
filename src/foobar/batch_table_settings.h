@@ -56,6 +56,9 @@ djmeta::ReviewGridLayout<4> load_track_grid_layout();
 djmeta::ReviewGridLayout<5> load_detail_grid_layout();
 void store_track_grid_layout(const djmeta::ReviewGridLayout<4>& layout);
 void store_detail_grid_layout(const djmeta::ReviewGridLayout<5>& layout);
+#ifdef MMS_DIALOG_DISPATCH_QA
+void run_native_review_grid_settings_original_qa();
+#endif
 // Browser layouts never borrow local rule-review widths or reset on track changes.
 djmeta::ReviewGridLayout<4> load_candidate_track_grid_layout();
 djmeta::ReviewGridLayout<5> load_candidate_detail_grid_layout();
