@@ -1,5 +1,7 @@
 #include "stdafx.h"
 
+#include <new>
+
 #include <SDK/coreDarkMode.h>
 #include <SDK/modeless_dialog.h>
 #include <SDK/threaded_process.h>
@@ -596,6 +598,10 @@ std::string to_utf8(std::wstring_view text) {
     return out;
 }
 
+#ifdef MMS_DIALOG_DISPATCH_QA
+bool g_qa_fail_manual_clipboard_capture=false;
+#endif
+
 std::string read_manual_clipboard_text(HWND dialog, SIZE_T max_bytes=131074) {
     if (!native_open_clipboard_bounded(dialog))
         throw std::runtime_error("Cannot open clipboard; retry the explicit action.");
@@ -609,17 +615,26 @@ std::string read_manual_clipboard_text(HWND dialog, SIZE_T max_bytes=131074) {
     const SIZE_T bytes = GlobalSize(value);
     if (!bytes || bytes > max_bytes || bytes % sizeof(wchar_t) != 0)
         throw std::invalid_argument("Clipboard candidate exceeds size limit.");
-    const wchar_t* text = static_cast<const wchar_t*>(GlobalLock(value));
-    if (!text) throw std::runtime_error("Cannot read clipboard text.");
-    const std::size_t max_chars = bytes / sizeof(wchar_t);
-    std::size_t length = 0;
-    while (length < max_chars && text[length] != L'\0') ++length;
-    if (length == max_chars) {
-        GlobalUnlock(value);
-        throw std::invalid_argument("Clipboard text is not null-terminated.");
-    }
-    std::wstring captured(text, length);
-    GlobalUnlock(value);
+    std::wstring captured;
+    {
+        const wchar_t* text = static_cast<const wchar_t*>(GlobalLock(value));
+        if (!text) throw std::runtime_error("Cannot read clipboard text.");
+        struct UnlockClipboardText {
+            HANDLE value;
+            ~UnlockClipboardText() { GlobalUnlock(value); }
+        } unlock{value};
+        const std::size_t max_chars = bytes / sizeof(wchar_t);
+        std::size_t length = 0;
+        while (length < max_chars && text[length] != L'\0') ++length;
+        if (length == max_chars)
+            throw std::invalid_argument("Clipboard text is not null-terminated.");
+#ifdef MMS_DIALOG_DISPATCH_QA
+        // Deterministic failure at the actual owning-copy boundary, only in
+        // the disposable original-host QA build. Never fail production reads.
+        if(g_qa_fail_manual_clipboard_capture) throw std::bad_alloc{};
+#endif
+        captured.assign(text, length);
+    } // Release borrowed storage before Unicode conversion or any exception.
     return to_utf8(captured);
 }
 
