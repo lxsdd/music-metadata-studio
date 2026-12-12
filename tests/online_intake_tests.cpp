@@ -78,6 +78,47 @@ int main() {
               std::vector<std::string>({"House","Deep House"}) &&
           local.fields[2].values==std::vector<std::string>({"House","Deep House"}),
           "structured pasted comparison preserves per-field evidence and complete physical inventory");
+    // Real structured manual intake: adding a second provider rechecks the
+    // old raw evidence and retains ordered multivalues and original scope.
+    const std::string next_source=
+        "@provider=musicbrainz\n@id=recording:42\n@scope=edition\n"
+        "ARTIST=Example DJ\nTITLE=Other mix\nGENRE=Deep House\nGENRE=House\n"
+        "DATE_RAW@original=1998-05-06\nCUESHEET=Protected\n";
+    const auto combined=append_manual_physical_source(local,compare,next_source);
+    check(combined.size()==compare.size()+5 &&
+          combined[0].candidate==candidate.fields[0] &&
+          combined[0].field=="ARTIST [discogs; release:100]" &&
+          manual_source_comparison_note(combined,0)=="Pasted values agree; identity unverified" &&
+          manual_source_comparison_note(combined,1)=="Pasted values differ; identity unverified" &&
+          manual_source_comparison_note(combined,2)=="Pasted values differ; identity unverified" &&
+          manual_source_comparison_note(combined,3)=="Different scope/date meaning; not interchangeable" &&
+          combined.back().state==FieldReviewState::Blocked &&
+          manual_source_comparison_note(combined,combined.size()-1).empty() &&
+          combined[2].candidate.values==std::vector<std::string>({"House","Deep House"}),
+          "multi-source conflict, exact agreement, ordered values, date separation, protected row");
+    const auto rejects_append=[&](const std::vector<FieldReviewRow>& previous,
+                                  std::string_view next) {
+        try {(void)append_manual_physical_source(local,previous,next);}
+        catch(const std::invalid_argument&) {return true;}
+        return false;
+    };
+    check(rejects_append(combined,next_source) &&
+          rejects_append(compare,"@provider=local-physical\n@id=source\nTITLE=forged\n") &&
+          rejects_append(compare,"@provider=deezer\n@id=track:1\n@cue_track_ordinal=1\nTITLE=CUE\n"),
+          "duplicate, unknown and CUE sources refuse without replacing comparison");
+    auto forged_prior=compare;
+    forged_prior[1].original_values={"Forged original"};
+    check(rejects_append(forged_prior,next_source),"prior original witness rechecked");
+    auto altered_prior=compare;
+    altered_prior[1].state=FieldReviewState::Unchanged;
+    check(rejects_append(altered_prior,next_source),"prior review status rechecked");
+    const auto third=append_manual_physical_source(local,combined,
+        "@provider=beatport\n@id=track:3\n@scope=edition\nARTIST=Example DJ\nTITLE=Third mix\n");
+    check(third.size()==combined.size()+2 &&
+          manual_source_comparison_note(third,0)=="Pasted values agree; identity unverified" &&
+          manual_source_comparison_note(third,1)=="Pasted values differ; identity unverified" &&
+          local.fields[1].values==std::vector<std::string>{"Old track"},
+          "third source retains both prior sources and exact original");
     auto tagless_manual=compare;
     append_pasted_physical_comparison_rows(
         tagless_manual,MetadataDocument{},candidate.provider);
