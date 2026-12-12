@@ -1,0 +1,15 @@
+# AGENT review: native Review filter Clear consistency
+
+Reviewed original source: `e17999e9e291ce6f69a34b68e600082e5783d106`. At review entry, AGENT Draft #65 (`chat/studio-native-ci-repair-20261103`) and CHAT Draft #67 (`chat/studio-product-development`) both pointed to that source. Their common ancestor and tree were identical; there was no donor delta to import. Existing shared-baseline source qualification remains historical, not qualification of this correction. No CHAT ref was modified.
+
+## Confirmed finding and correction
+
+MMS-UI-07/08: the native filename query dispatcher treated Clear as a no-op when its model string was empty, even if the EDIT still contained text. A hidden EDIT notification is deliberately ignored by the existing page/origin checks; restoring the visible control and clicking Clear could therefore leave an apparent active query while showing the unfiltered/status-filtered queue. The original-tag query dispatcher already handled this case correctly.
+
+Both original production paths now share query/Clear dispatch. Clear returns early only when model and displayed query are empty; otherwise it clears the actual EDIT and rebuilds the appropriate projection. Ordinary EN_CHANGE no-ops, query bounds, native HWND/notification/page checks and the inventory's additional refresh/snapshot exclusions are preserved. Filename changes rebuild the track projection; field changes rebuild only the inventory/detail projection. No new UX feature, scope, network request, rule revision, consent, media writer or productive action is introduced.
+
+## Regression and handoff scope
+
+The existing Original tags hidden-edit/Clear test remains mandatory under the consolidated path. A new original Studio HWND regression produces the filename text/model divergence through an actual hidden EDIT notification, reveals it and dispatches Clear through `batch_dialog_proc`. It checks actual text, model, status filter and exact visible source queue, including transient unmatched UTF-16 surrogate text that Clear removes without parsing. Repeated empty Clear must preserve source/proposal selection and provider generation. Existing wrong-origin, hidden, stale and Find rejection, nonempty Clear, source ordinal, Manual decision and disposable physical-byte readback tests remain in the same original host suite. The pre-fix filename guard returns before SetDlgItemText for this fixture, so the new empty-text assertion distinguishes the regression.
+
+Changed implementation: `src/foobar/batch_preview_dialog.cpp`; original host regression: `tests/studio_original_dialog_qa.inl`; this receipt. The receiving commit is the commit containing this receipt; exact required Win32/x64/core CI and artifact count are recorded with the source result. The CHAT lane may independently review and import this exact commit after qualification, preserving any later product changes. Owner-installed visual/keyboard/accessibility acceptance and protected/product qualification remain separate. Productive writers stay disabled.
