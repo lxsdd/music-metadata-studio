@@ -113,6 +113,67 @@ void run_studio_original_dialog_qa(HWND dialog) {
     };
     require(state && !state->entries.empty() && !state->stale);
     run_native_preferences_original_qa();
+    // Exercise the actual comparison renderer with isolated real HWNDs,
+    // independent of the installed profile and any provider credentials.
+    {
+        struct FieldPriorityParent {
+            HWND window=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,800,400,
+                nullptr,nullptr,core_api::get_my_instance(),nullptr);
+            ~FieldPriorityParent() { if(window) DestroyWindow(window); }
+        } parent;
+        require(parent.window!=nullptr);
+        PreviewState projection;
+        projection.metadata_list=CreateWindowExW(0,WC_LISTVIEWW,L"",
+            WS_CHILD|LVS_REPORT|LVS_OWNERDATA,0,0,400,160,
+            parent.window,nullptr,core_api::get_my_instance(),nullptr);
+        projection.musicbrainz_details=CreateWindowExW(0,WC_LISTVIEWW,L"",
+            WS_CHILD|LVS_REPORT,0,170,700,160,
+            parent.window,nullptr,core_api::get_my_instance(),nullptr);
+        require(projection.metadata_list && projection.musicbrainz_details);
+        add_column(projection.metadata_list,0,L"Candidate",180);
+        constexpr std::array<const wchar_t*,4> headings{L"Field",L"Original",L"Evidence",L"Status"};
+        for(int col=0;col<4;++col)
+            add_column(projection.musicbrainz_details,col,headings[static_cast<std::size_t>(col)],160);
+        const djmeta::MetadataDocument original{{{"TITLE",{"Original"}}}};
+        const std::vector<djmeta::online::FieldEvidence> evidence{
+            {"TITLE",{"MusicBrainz suggestion"},"musicbrainz","qa:mb"},
+            {"TITLE",{"Discogs suggestion"},"discogs","qa:dg"},
+            {"TITLE",{},"discogs","qa:blocked"}};
+        projection.musicbrainz_detail_groups={djmeta::online::review_online_fields(original,evidence)};
+        projection.candidate_rows.resize(1);
+        projection.candidate_view_order={0};
+        projection.show_candidate=true;
+        projection.musicbrainz_live_view=true;
+        projection.selected_track_index=0;
+        projection.candidate_source_index=0;
+        projection.online_detail_grid.sort_column=0;
+        projection.provider_preferences.field_first["TITLE"]="musicbrainz";
+        ListView_SetItemCountEx(projection.metadata_list,1,LVSICF_NOSCROLL);
+        ListView_SetItemState(projection.metadata_list,0,LVIS_SELECTED,LVIS_SELECTED);
+        require(native_online_selected_candidate_index(projection.metadata_list,
+            projection.candidate_view_order,1)==std::optional<std::size_t>{0});
+        const auto status_for=[&](std::size_t source) {
+            for(int i=0;i<ListView_GetItemCount(projection.musicbrainz_details);++i) {
+                if(native_evidence_source_row(projection.musicbrainz_details,i,3)==
+                        std::optional<std::size_t>{source}) {
+                    wchar_t text[512]{};
+                    ListView_GetItemText(projection.musicbrainz_details,i,3,text,512);
+                    return std::wstring(text);
+                }
+            }
+            return std::wstring{};
+        };
+        refresh_musicbrainz_detail_rows(projection);
+        require(ListView_GetItemCount(projection.musicbrainz_details)==3 &&
+            status_for(0)==L"Review | Field preference #1 (musicbrainz first; advisory only)" &&
+            status_for(1)==L"Review | Field preference #4 (musicbrainz first; advisory only)" &&
+            status_for(2)==L"Blocked");
+        projection.provider_preferences.field_first.clear();
+        refresh_musicbrainz_detail_rows(projection);
+        require(status_for(0)==L"Review" && status_for(1)==L"Review" &&
+            status_for(2)==L"Blocked" && projection.online_included_fields.empty() &&
+            !projection.online_field_preview && projection.musicbrainz_detail_groups[0][0].candidate==evidence[0]);
+    }
     // Real native controls and the production resize implementation.
     // The test uses an explicit client-size delta, independent of the
     // disposable host's monitor bounds or saved maximized placement.

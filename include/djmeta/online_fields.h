@@ -194,6 +194,25 @@ inline bool is_structural_or_non_tag_field(const std::string& uppercase) {
            uppercase.rfind("REPLAYGAIN_", 0) == 0;
 }
 
+// Presentation only. The raw candidate field, not a decorated group caption,
+// identifies the configured tag. Blocked evidence and local-only rows cannot
+// acquire an apparent preference or higher confidence.
+inline std::string online_field_preference_note(
+    const FieldReviewRow& row,const ProviderPreferences& preferences) {
+    const auto field=ascii_upper_field(row.candidate.field);
+    if(row.state==FieldReviewState::Blocked || is_local_physical_original(row) ||
+       row.candidate.values.empty() || !known_provider_preference_field(field) ||
+       !known_preference_provider(row.candidate.provider) ||
+       !valid_provider_preferences(preferences))
+        return {};
+    const auto order=field_provider_order(field,preferences);
+    const auto position=std::find(order.begin(),order.end(),row.candidate.provider);
+    if(position==order.end()) return {};
+    return std::string(preferences.field_first.contains(field)?"Field":"General")+
+        " preference #"+std::to_string(position-order.begin()+1)+
+        " ("+order.front()+" first; advisory only)";
+}
+
 // A field may appear more than once in foobar metadata. Never choose an
 // arbitrary duplicate or flatten multi-value entries into a joined string.
 inline std::vector<FieldReviewRow> review_online_fields(

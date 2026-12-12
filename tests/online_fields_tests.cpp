@@ -74,6 +74,31 @@ int main() {
           rows[9].candidate.values.size() == 2,
           "unknown future custom fields and multivalue inputs remain visible");
 
+    ProviderPreferences field_policy;
+    field_policy.field_first={{"ARTIST","discogs"},{"GENRE","musicbrainz"},
+        {"DATE","discogs"},{"DATE_RAW","musicbrainz"}};
+    check(online_field_preference_note(rows[0],field_policy)=="Field preference #1 (discogs first; advisory only)" &&
+          online_field_preference_note(rows[1],field_policy)=="Field preference #2 (musicbrainz first; advisory only)" &&
+          online_field_preference_note(rows[2],field_policy).starts_with("Field preference #1") &&
+          online_field_preference_note(rows[3],field_policy).starts_with("Field preference #1") &&
+          online_field_preference_note(rows[9],field_policy).starts_with("General preference #3"),
+          "exact field rank, case-insensitive canonical tag and general fallback");
+    for(std::size_t blocked:{4u,5u,6u,7u,8u})
+        check(online_field_preference_note(rows[blocked],field_policy).empty(),
+              "blocked evidence cannot acquire priority");
+    auto decorated_field=rows[0];
+    decorated_field.field="Album / artist";
+    check(online_field_preference_note(decorated_field,field_policy)==
+          online_field_preference_note(rows[0],field_policy),
+          "display prefix does not replace actual field identity");
+    auto unknown_provider=rows[0];
+    unknown_provider.candidate.provider="unknown";
+    check(online_field_preference_note(unknown_provider,field_policy).empty() &&
+          online_field_preference_note(make_local_physical_original(original.fields[0],
+              "local_physical_inventory_readonly"),field_policy).empty() &&
+          original==saved && rows[1].state==FieldReviewState::NeedsReview,
+          "local, unknown and conflicting sources remain unapproved and unchanged");
+
     const auto typed_date_guard=review_online_fields(original,{
         {"RELEASEDATE",{"2026-10-21"},"discogs","release:100"},
         {"ORIGINALDATE",{"1998"},"discogs","master:4343"},

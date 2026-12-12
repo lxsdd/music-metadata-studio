@@ -37,7 +37,7 @@ BEGIN
     LTEXT           "New windows only. No automatic search, tag writes or remembered approvals.", -1, 12, 171, 459, 17
 END
 
-IDD_PROVIDER_PREFERENCES DIALOGEX 0, 0, 485, 194
+IDD_PROVIDER_PREFERENCES DIALOGEX 0, 0, 485, 234
 STYLE DS_SETFONT | DS_CONTROL | WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS
 FONT 9, "Segoe UI"
 BEGIN
@@ -47,8 +47,12 @@ BEGIN
     PUSHBUTTON      "Move down", IDC_PROVIDER_PRIORITY_DOWN, 373, 23, 99, 19, WS_TABSTOP
     LTEXT           "", IDC_PROVIDER_CAPABILITY, 269, 48, 203, 57
     LTEXT           "", IDC_PROVIDER_EFFECTIVE_ORDER, 12, 111, 460, 24
-    LTEXT           "Ranking breaks ties only. It never replaces recording, mix or edition evidence.", -1, 12, 141, 460, 24
-    LTEXT           "Apply saves the order. All searches remain explicit; no connection check runs here.", -1, 12, 171, 460, 18
+    LTEXT           "Field preference (optional):", -1, 12, 141, 172, 12
+    LTEXT           "Preferred source:", -1, 189, 141, 283, 12
+    COMBOBOX        IDC_PROVIDER_FIELD, 12, 154, 172, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_PROVIDER_FIELD_FIRST, 189, 154, 283, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "", IDC_PROVIDER_FIELD_SUMMARY, 12, 174, 460, 22
+    LTEXT           "Preference only; not confidence or approval. Apply saves choices for new workspaces. No lookup starts.", -1, 12, 203, 460, 24
 END
 
 IDD_BATCH_PREVIEW DIALOGEX 0, 0, 560, 396
