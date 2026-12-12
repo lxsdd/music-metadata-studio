@@ -113,6 +113,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
     };
     require(state && !state->entries.empty() && !state->stale);
     run_native_preferences_original_qa();
+    run_native_review_grid_settings_original_qa();
     // Exercise the actual comparison renderer with isolated real HWNDs,
     // independent of the installed profile and any provider credentials.
     {
