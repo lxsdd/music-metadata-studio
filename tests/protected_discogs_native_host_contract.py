@@ -41,8 +41,22 @@ def problems(full:str)->list[str]:
         bad.append("protected token scope changed or escaped")
     if full.count("lxsdd/dev-infrastructure-public/.github/actions/foobar-host-smoke@"+NEW)!=1:
         bad.append("new privileged ref reused by unprotected job")
-    if full.count("lxsdd/dev-infrastructure-public/.github/actions/foobar-host-smoke@"+OLD)!=2:
-        bad.append("original unprivileged action pin drift")
+    # Count the ordinary build and the regular archive host loads separately.
+    # Neither may borrow the privileged action or its environment.
+    ordinary_start="  windows-build:\n"
+    regular_start="  regular-package-readonly-host:\n"
+    regular_end="  # Real SDK metadata mutation, but ONLY on one generated FLAC inside"
+    pin="lxsdd/dev-infrastructure-public/.github/actions/foobar-host-smoke@"+OLD
+    if head.count(ordinary_start)!=1 or head.count(regular_start)!=1 or head.count(regular_end)!=1:
+        bad.append("missing distinct ordinary and regular package host scopes")
+    else:
+        ordinary, regular=head.split(regular_start,1)
+        regular=regular.split(regular_end,1)[0]
+        ordinary=ordinary.split(ordinary_start,1)[1]
+        if ordinary.count(pin)!=2 or regular.count(pin)!=2 or full.count(pin)!=4:
+            bad.append("original unprivileged action pin drift")
+        if "environment:" in regular or "secrets." in regular or "contents: write" in regular:
+            bad.append("regular package job gained privilege")
     if "pull_request_target:" in full or "uses: actions/upload-artifact@" not in full:
         bad.append("unexpected protected event or publication contract changed")
     return bad
@@ -73,6 +87,19 @@ def main()->None:
     )
     for mutated in fixtures:
         assert problems(mutated),"unsafe protected-host workflow mutation escaped"
+    # The additional ordinary archive loads are required in their own job,
+    # and must not substitute a protected action or gain secret access.
+    head, rest=SOURCE.split("  regular-package-readonly-host:\n",1)
+    job, tail=rest.split("  # Real SDK metadata mutation, but ONLY on one generated FLAC inside",1)
+    for old,new in (
+        ("foobar-host-smoke@"+OLD,"foobar-host-smoke@"+NEW),
+        ("foobar-host-smoke@"+OLD,"foobar-host-smoke@"+"0"*40),
+        ("permissions:\n      contents: read","permissions:\n      contents: write"),
+        ("permissions:\n      contents: read","environment: discogs-qa\n    permissions:\n      contents: read"),
+    ):
+        assert old in job
+        mutated=head+"  regular-package-readonly-host:\n"+job.replace(old,new,1)+"  # Real SDK metadata mutation, but ONLY on one generated FLAC inside"+tail
+        assert problems(mutated),"unsafe regular-package host mutation escaped"
     print("PASS: real authenticated native protected PR-only source-pinned Win32/x64 host policy and negative mutations")
 
 if __name__=="__main__": main()
