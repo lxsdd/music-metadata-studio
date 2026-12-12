@@ -10,7 +10,10 @@ namespace {
 std::wstring roaming_rules_path() {
     PWSTR raw = nullptr;
     const HRESULT hr = SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr, &raw);
-    if (FAILED(hr) || raw == nullptr) return {};
+    if (FAILED(hr) || raw == nullptr) {
+        if(raw) CoTaskMemFree(raw);
+        throw std::runtime_error("Could not resolve the shared ruleset location; defaults were not substituted.");
+    }
 
     std::wstring path(raw);
     CoTaskMemFree(raw);
@@ -18,7 +21,9 @@ std::wstring roaming_rules_path() {
     return path;
 }
 
-bool read_file_utf8(const std::wstring& path, std::string& out) {
+} // namespace
+
+bool read_shared_rules_file(const std::wstring& path, std::string& out) {
     HANDLE handle = CreateFileW(
         path.c_str(),
         GENERIC_READ,
@@ -27,7 +32,12 @@ bool read_file_utf8(const std::wstring& path, std::string& out) {
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,
         nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return false;
+    if (handle == INVALID_HANDLE_VALUE) {
+        const auto error=GetLastError();
+        if(error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND) return false;
+        throw std::runtime_error("Could not open the shared ruleset (Windows error "+
+            std::to_string(error)+"); defaults were not substituted.");
+    }
 
     LARGE_INTEGER size{};
     if (!GetFileSizeEx(handle, &size) || size.QuadPart < 0 || size.QuadPart > 16 * 1024 * 1024) {
@@ -52,6 +62,8 @@ bool read_file_utf8(const std::wstring& path, std::string& out) {
     out.resize(total);
     return true;
 }
+
+namespace {
 
 std::string load_embedded_rules() {
     HMODULE module = nullptr;
@@ -92,11 +104,9 @@ std::string narrow_path_for_display(const std::wstring& path) {
 
 loaded_rules_text load_rules_text() {
     const std::wstring shared_path = roaming_rules_path();
-    if (!shared_path.empty()) {
-        std::string shared;
-        if (read_file_utf8(shared_path, shared)) {
-            return {std::move(shared), narrow_path_for_display(shared_path)};
-        }
+    std::string shared;
+    if (read_shared_rules_file(shared_path, shared)) {
+        return {std::move(shared), narrow_path_for_display(shared_path)};
     }
     return {load_embedded_rules(), "embedded default ruleset"};
 }

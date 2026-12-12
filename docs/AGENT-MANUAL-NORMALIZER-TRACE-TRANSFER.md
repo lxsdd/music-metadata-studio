@@ -1,0 +1,3 @@
+# Receive qualified normalizer trace aggregation
+
+MMS-NRM-01/08/10. Receiver parent 7e35e07aea62e6df60a99650d2fe9f3b5bb5fea2; donor ec9f3e64ddda95279884a3f9b3e9528a55b9b256; preimage 3ad5079c1449b3a8756979c87fe0d253ba0c2dcd. Both preimages byte-identical; exact two donor blobs. Donor 48322328122/48322327737 six required jobs PASS, zero artifacts, actual core 70/70 Linux and 72/72 Windows including djmeta_core_tests. Receiver base 48321860932/48321860718 six required jobs PASS, zero artifacts. No ruleset/ABI change. Independent second review OPEN; elapsed performance NOT_MEASURED. Receiver CI pending. Controller 095af4b82973935651a55b8d063dd95dc6f545fc MANUAL_FULL_SCOPE, paused terminal task, both claims null. No productive writes, merge, release or added costs.

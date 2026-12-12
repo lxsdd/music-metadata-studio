@@ -1,0 +1,5 @@
+# R2-008 F — qualified visual profile and review filters transfer
+
+Donor CHAT 728733116ce7f7c2042b3e422e8753b55f1010d8, tree bdc84d01023aa5f7e0551037d38729e3c1a22f88; base e23f98d43df2c24e539bdf5d320ebf9e477c1564, tree 0a68338ce42b6b5b739016f5a3cc06fddb3699ea; receiver 1ec2d1c46f72f3923317aaaa310873511df081be, tree 564ffac616cc9f73e8dd3ccee9f49cfd668a7984. Controller c056d1816b40baf60b870b2b0ba1f4b7ce441ee6 MANUAL_FULL_SCOPE. Donor exact PR Core 48626114307 and native 48626114775 all six required jobs PASS, original dialog dispatch x64 149437265594 and Win32 149437265780 success, zero artifacts. Previous receiver exact PR 48624038312/48624038309 all six PASS, zero artifacts.
+
+Six original donor blobs verified by pinned full Git trees and actual bytes, one exact receiver-preserving static audit hunk; unrelated receiver changes retained. Dedicated visual-only profile, two catalog/advisory filters and native/portable tests transferred. Receiving exact CI pending. Actual multi-monitor DPI, reopen restoration, accessibility, independent second review and performance remain separate/open. No new productive write authority, task or ownership change.

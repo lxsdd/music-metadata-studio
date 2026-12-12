@@ -1,0 +1,6 @@
+# Qualified shared route revision transfer
+
+PR65 parent c15ebc609982e3b30b17d4b31d01197648431d2e: exact 48183938911/48183938875 mandatory six PASS including original host/dispatch Win32/x64, zero artifacts at observed job/artifact checks. PR67 donor 3e8d3015297857c6a39307b1daa4408557b80a73: exact 48183809327/48183809333 same mandatory six PASS, original host/dispatch, zero artifacts. Both source/test original preimages match PR67 parent cf0dcfd21bfb36bd259aecd43ed02dc664fd1ded. Transfer only exact source/test postimages of qualified file route revision, not the newer online field candidate. Preserve prior review/Undo and CUE evidence. Original implementation binds route preparation to current reviewed workflow and validates the revision before commit; native modal rebuild regression. Separate OAuth status evidence on donor unavailable, not source CI; recipient parent central status passed; no protected action. Controller 1c6c44e51abaf0aeab625597a62899a51fea0426 MANUAL_FULL_SCOPE, exact existing task paused/terminal, both unclaimed. Receiver exact CI pending. Independent second review OPEN; performance NOT_MEASURED. No productive writes, protected operation or release.
+
+- src/foobar/batch_preview_dialog.cpp: 0be83bb23b142cf9c8aafa610fea9c245a75cf47
+- tests/studio_original_dialog_qa.inl: 7e50a627e6663494d547055d754a1b62fcee9df5

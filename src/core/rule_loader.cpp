@@ -1,4 +1,5 @@
 #include "djmeta/rule_loader.h"
+#include "djmeta/structural_guard.h"
 
 #include <charconv>
 #include <cctype>
@@ -394,6 +395,10 @@ std::vector<Rule> parse_rules(JsonReader& reader) {
 } // namespace
 
 Ruleset parse_ruleset_json(std::string_view json) {
+    // New rules are authored UTF-8, unlike legacy original metadata bytes.
+    // Validate the entire input before decoding any fields or replacements.
+    if(!valid_utf8_metadata_text(json))
+        throw std::invalid_argument("Invalid ruleset JSON: malformed UTF-8");
     JsonReader reader(json);
     Ruleset out;
     bool have_schema = false;
