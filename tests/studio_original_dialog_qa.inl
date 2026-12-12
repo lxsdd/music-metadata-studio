@@ -4632,9 +4632,30 @@ void run_studio_original_dialog_qa(HWND dialog) {
                         };
                         select_pasted_group();
                         require(manual_source_comparison_can_add(*state));
+                        update_online_release_load_button(*state);
+                        const HWND add_source_button=GetDlgItem(dialog,IDC_METADATA_MB_LOAD_RELEASE);
+                        require(IsWindowVisible(add_source_button) &&
+                            IsWindowEnabled(add_source_button) &&
+                            read_control(dialog,IDC_METADATA_MB_LOAD_RELEASE)==L"Add pasted source");
+                        // The local original group is never an append target.
+                        const auto local_group=std::find(state->candidate_view_order.begin(),
+                            state->candidate_view_order.end(),std::size_t{1});
+                        require(local_group!=state->candidate_view_order.end());
+                        ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                        ListView_SetItemState(state->metadata_list,
+                            static_cast<int>(local_group-state->candidate_view_order.begin()),
+                            LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+                        update_online_release_load_button(*state);
+                        require(!IsWindowEnabled(add_source_button));
                         native_copy_audit_text_to_clipboard(dialog,
                             L"@provider=musicbrainz\n@id=recording:2\nTITLE=Second mix\nARTIST=Shared artist\nDATE@edition=1998\n");
-                        nav_command(kManualCompareAddCommand);
+                        nav_command(IDC_METADATA_MB_LOAD_RELEASE);
+                        require(state->musicbrainz_detail_groups[0].size()==3 &&
+                            read_control(dialog,IDC_BATCH_HINT).starts_with(L"Add pasted source blocked:"));
+                        select_pasted_group();
+                        update_online_release_load_button(*state);
+                        require(IsWindowEnabled(add_source_button));
+                        nav_command(IDC_METADATA_MB_LOAD_RELEASE);
                         select_pasted_group();
                         require(manual_source_comparison_group(*state,0) &&
                             state->musicbrainz_detail_groups[0].size()==6 &&

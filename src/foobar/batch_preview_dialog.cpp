@@ -3408,6 +3408,19 @@ bool online_selected_release_verified(const PreviewState& state,int selected,
 // merely when some unrelated release is present in provider results.
 void update_online_release_load_button(PreviewState& state) {
     if(!state.dialog || !state.metadata_list) return;
+    // In a pasted comparison this same native action slot is explicitly
+    // read-only. Keep the independent Import clipboard action for starting
+    // a new comparison, and never present a pasted candidate as a release.
+    const bool pasted=pasted_comparison_group_view(state) &&
+        !state.cue_inspection_mode && !state.cue_candidate_comparison_mode;
+    SetDlgItemTextW(state.dialog,IDC_METADATA_MB_LOAD_RELEASE,
+        pasted ? L"Add pasted source" : L"Inspect release tracks");
+    if(pasted) {
+        EnableWindow(GetDlgItem(state.dialog,IDC_METADATA_MB_LOAD_RELEASE),
+                     manual_source_comparison_can_add(state)?TRUE:FALSE);
+        update_online_field_preview_controls(state);
+        return;
+    }
     std::vector<std::string> exact_ids;
     if(state.discogs_live_view) {
         for(const auto& hit:state.discogs_results) {
@@ -8084,7 +8097,7 @@ void install_workspace_tooltips(PreviewState& state) {
         {IDC_METADATA_MB_SEARCH,native_search_action_tooltip(
             state.discogs_provider_selected,state.beatport_offline_selected)},
         {IDC_METADATA_DISCOGS_NEXT_PAGE,L"Discogs: explicitly load one more page. Beatport: Find in Crates opens a public search with full TITLE/mix plus qualified ARTIST credits when available (otherwise TITLE only). Clipboard is unchanged on success; a failed browser launch copies the query as a fallback. No credentials, cookies or audio files are transferred."},
-        {IDC_METADATA_MB_LOAD_RELEASE,L"Inspect a verified exact edition. MusicBrainz physical releases are comparison-only; unmatched track credits remain blocked."},
+        {IDC_METADATA_MB_LOAD_RELEASE,L"Inspect a verified exact edition, or add another structured clipboard source to a selected pasted physical comparison. Pasted evidence is unverified and read-only; Import clipboard starts a new comparison. MusicBrainz physical releases are comparison-only; unmatched track credits remain blocked."},
         {IDC_ONLINE_INCLUDE_FIELDS,L"Include highlighted exact edition album fields or independently verified release-track credits in a detached preview. No files are changed."},
         {IDC_ONLINE_IGNORE_FIELDS,L"Remove highlighted edition fields from the in-memory preview. Existing tags remain intact."},
         {IDC_ONLINE_RESET_FIELDS,L"Clear every included online field for this exact edition. Does not modify any file or saved metadata."},
@@ -8243,7 +8256,7 @@ void show_workspace_help(HWND dialog) {
         L"DATE@digital=YYYY-MM-DD. These fields are labeled Pasted, never "
         L"official API evidence, and cannot silently change physical tags. "
         L"To compare more providers, select the pasted source group, copy the next structured @provider candidate, "
-        L"then right-click the field comparison and choose Add another pasted source. "
+        L"then choose Add pasted source (also available in the field comparison context menu). "
         L"One per supported provider (Beatport, Crates, Discogs, Deezer, MusicBrainz); "
         L"same/different values do not prove a recording match. Date scopes stay separate. "
         L"Import clipboard starts a new comparison. "
@@ -13658,7 +13671,9 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             change_online_field_preview(*state,id);
             return TRUE;
         }
-        if(id==kManualCompareAddCommand) {
+        if(id==kManualCompareAddCommand ||
+           (id==IDC_METADATA_MB_LOAD_RELEASE && HIWORD(wp)==BN_CLICKED &&
+            pasted_comparison_group_view(*state))) {
             try {
             // No provider lookup, approval, or physical staging: add a
             // separately pasted candidate to the currently selected group.
@@ -13715,7 +13730,7 @@ INT_PTR CALLBACK batch_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM 
             }
             auto notice=std::to_wstring(providers.size())+
                 L" pasted sources compared (UNVERIFIED). Agree/differ refers to exact values, not identity. "
-                L"Right-click to add another source; Import clipboard starts over. No writes.";
+                L"Add pasted source compares another provider; Import clipboard starts over. No writes.";
             // One publication, same physical original group, no approval.
             // No plan/modal or pending provider job exists at this boundary.
             invalidate_online_request(*state);
