@@ -962,9 +962,12 @@ for token in ("IDC_METADATA_MB_QUERY", "IDC_METADATA_MB_SEARCH", "IDC_METADATA_M
 transport=(foobar / "readonly_network_request.h").read_text(encoding="utf-8")
 for token in ("std::jthread", "PostMessageW(notify,kReadOnlyNetworkDoneMessage,0,0)",
               "std::memory_order_release", "std::memory_order_acquire",
-              "if(worker.joinable()) worker.join()"):
+              "if(worker.joinable())", "worker.join()"):
     if token not in transport:
         raise SystemExit("STATIC FOOBAR AUDIT FAIL: native HTTP worker lifecycle missing: "+token)
+destructor=transport.split("~ReadOnlyNetworkJob()",1)[1].split("ReadOnlyNetworkJob()=default",1)[0]
+if "worker.request_stop();" not in destructor or destructor.index("worker.request_stop();") > destructor.index("worker.join();"):
+    raise SystemExit("STATIC FOOBAR AUDIT FAIL: native HTTP worker must stop before owner join")
 if "detach(" in transport or "metadb_handle" in transport or "get_info_ref" in transport:
     raise SystemExit("STATIC FOOBAR AUDIT FAIL: network worker lifetime or SDK access unsafe")
 
