@@ -4927,7 +4927,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                                 metadata_from_file_info(scope_entry.handle->get_info_ref()->info()));
                             scope_entry.file_action_explicitly_staged=false;
                             state->selected_track_index=1;
-                            state->metadata_focus=MetadataFocus::All;
+                            state->metadata_focus=djmeta::MetadataFocus::All;
                             TabCtrl_SetCurSel(state->tabs,0);
                             show_preview_page(dialog,*state,true,true);
                             nav_command(IDC_METADATA_INSPECT_CUE);
