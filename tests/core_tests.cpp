@@ -654,6 +654,16 @@ void test_fingerprint_contract() {
     const std::string empty = djmeta::fingerprint({});
     require(empty == "bc90e3740621acaeaf320fd210e1e592dcdb12f0f3e7e67a89c0b5e92bb3c8ad",
             "empty document SHA-256 regression vector changed");
+    // Independent SHA-256 reference vectors for the unchanged length-prefixed
+    // byte grammar, including UTF-8 and leading hexadecimal zeroes.
+    require(fa=="399099fd30bd29849a57a236608247067b9fbf5600d41936282e0ee5d6c8f359",
+        "ordered multivalue fingerprint reference changed");
+    require(djmeta::fingerprint({{{"TITLE",{"Tiësto 東京"}}}})==
+        "9c00a1c19fff854e1a90100ede2419064ef4562c28d23eef51966ed188df1da6",
+        "Unicode fingerprint reference changed");
+    require(djmeta::fingerprint({{{"TITLE",{"Leading 256"}}}})==
+        "00bf54f2a25f9fffea45a85f73e5689536b8908d0db339d6201b481b75c0d0c1",
+        "leading-zero fingerprint reference changed");
     struct GroupedFingerprint final : std::numpunct<char> {
         std::string grouping;
         explicit GroupedFingerprint(std::string value):grouping(std::move(value)) {}

@@ -4,9 +4,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <iomanip>
-#include <locale>
-#include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -208,11 +205,14 @@ public:
         }
         process_block(buffer_.data());
 
-        std::ostringstream out;
-        out.imbue(std::locale::classic()); // Stable SHA-256 bytes across host numeric locales.
-        out << std::hex << std::setfill('0');
-        for (std::uint32_t word : state_) out << std::setw(8) << word;
-        return out.str();
+        // A digest is exactly 64 lowercase hex bytes, not localized numeric
+        // presentation. Emit into its one owned result allocation directly.
+        static constexpr char hex[]="0123456789abcdef";
+        std::string out(64,'0');
+        for(std::size_t word=0;word<state_.size();++word)
+            for(unsigned digit=0;digit<8;++digit)
+                out[word*8+digit]=hex[(state_[word]>>(28u-digit*4u))&15u];
+        return out;
     }
 
 private:
