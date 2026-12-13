@@ -114,6 +114,41 @@ void run_studio_original_dialog_qa(HWND dialog) {
     require(state && !state->entries.empty() && !state->stale);
     run_native_preferences_original_qa();
     run_native_review_grid_settings_original_qa();
+    run_native_shared_rules_reader_original_qa();
+    // Actual rules parser in the original host must agree with the strict
+    // persisted JSON grammar, without rewriting the captured active rules.
+    {
+        const auto integer_rules_before=state->captured_rules.json;
+        const auto integer_decisions_before=state->review_decisions;
+        const auto integer_history_before=state->preview_history.events().size();
+        const auto integer_priority_json=[](std::string_view number) {
+            return std::string(R"({"schema_version":1,"ruleset_id":"integer","revision":"r","rules":[{"id":"review.integer","enabled":true,"priority":)")+
+                std::string(number)+R"(,"fields":["TITLE"],"match":{"kind":"always"},"transform":{"kind":"trim_whitespace"},"safety":"REVIEW","source":{"kind":"manual","rationale":"integer fixture"}}]})";
+        };
+        for(const auto& [number,expected]:std::vector<std::pair<std::string,int>>{
+                {"0",0},{"-0",0},{"1",1},{"-1",-1},{"10",10},{"-10",-10},
+                {"2147483647",2147483647},{"-2147483648",(-2147483647-1)}}) {
+            const auto integer_rules=djmeta::parse_ruleset_json(integer_priority_json(number));
+            require(integer_rules.rules.size()==1 && integer_rules.rules[0].priority==expected);
+        }
+        for(const auto* number:{"00","01","-01","-00","0001","+1","1.0","1e0",
+                                "2147483648","-2147483649"}) {
+            bool integer_refused=false;
+            try {(void)djmeta::parse_ruleset_json(integer_priority_json(number));}
+            catch(const std::invalid_argument&) {integer_refused=true;}
+            require(integer_refused);
+        }
+        for(const auto* number:{"01","02","00","-01"}) {
+            bool schema_integer_refused=false;
+            try {(void)djmeta::parse_ruleset_json(std::string(R"({"schema_version":)")+number+
+                R"(,"ruleset_id":"integer","revision":"r","rules":[]})");}
+            catch(const std::invalid_argument&) {schema_integer_refused=true;}
+            require(schema_integer_refused);
+        }
+        require(state->captured_rules.json==integer_rules_before &&
+            state->review_decisions==integer_decisions_before &&
+            state->preview_history.events().size()==integer_history_before && !state->stale);
+    }
     // Metadata/rules identity is byte-defined, independent of other plugins'
     // process-global C++ number formatting. Exercise actual SDK snapshots and
     // the production full source verifier in both adverse grouping locales.

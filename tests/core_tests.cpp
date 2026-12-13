@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <locale>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -363,6 +364,28 @@ void require_invalid_ruleset(const std::string& json, const char* message) {
     require(false, message);
 }
 
+void test_ruleset_integer_grammar() {
+    const auto priority_json=[](std::string_view number) {
+        return std::string(R"({"schema_version":1,"ruleset_id":"integer","revision":"r","rules":[{"id":"review.integer","enabled":true,"priority":)")+
+            std::string(number)+R"(,"fields":["TITLE"],"match":{"kind":"always"},"transform":{"kind":"trim_whitespace"},"safety":"REVIEW","source":{"kind":"manual","rationale":"integer fixture"}}]})";
+    };
+    for(const auto& [number,expected]:std::vector<std::pair<std::string,int>>{
+            {"0",0},{"-0",0},{"1",1},{"-1",-1},{"10",10},{"-10",-10},
+            {std::to_string((std::numeric_limits<int>::max)()),(std::numeric_limits<int>::max)()},
+            {std::to_string((std::numeric_limits<int>::min)()),(std::numeric_limits<int>::min)()}}) {
+        const auto parsed=djmeta::parse_ruleset_json(priority_json(number));
+        require(parsed.rules.size()==1 && parsed.rules[0].priority==expected,
+            "valid signed JSON integer priority changed");
+    }
+    for(const auto* number:{"00","01","-01","-00","0001","+1","1.0","1e0",
+                            "2147483648","-2147483649"})
+        require_invalid_ruleset(priority_json(number),"invalid JSON integer priority accepted");
+    for(const auto* number:{"01","02","00","-01"})
+        require_invalid_ruleset(std::string(R"({"schema_version":)")+number+
+            R"(,"ruleset_id":"integer","revision":"r","rules":[]})",
+            "malformed schema integer was normalized into an accepted version");
+}
+
 void test_bridge_metadata_vector_loader() {
     const std::string json =
         R"([{"name":"ARTIST","values":["A","B"]},{"name":"ARTIST","values":["A; B"]},)"
@@ -673,6 +696,7 @@ int main() {
     test_bridge_metadata_vector_loader();
     test_persisted_ruleset_loader();
     test_fingerprint_contract();
+    test_ruleset_integer_grammar();
     test_contiguous_trace_aggregation();
     test_readonly_title_version_suffix_diagnostic();
     test_disabled_semantic_candidates_are_opt_in();
