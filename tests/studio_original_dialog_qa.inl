@@ -4892,6 +4892,70 @@ void run_studio_original_dialog_qa(HWND dialog) {
                             state->preview_history.events().size()==history_before &&
                             state->cue_inspections.export_tsv({1})==cue_before &&
                             !state->discogs_request && !state->musicbrainz_request && !state->beatport_public_request);
+                        // Actual Inspect button and native inventory: malformed TRACK
+                        // metadata stays raw, never Album / PERFORMER. Only disposable
+                        // new sidecars are written to construct this read-only test.
+                        unsigned scope_case=0;
+                        for(const auto* bad_track:{"TRACK 00 AUDIO","TRACK 02",
+                                "TRACK 02 AUDIO extra","TRACK 1000 AUDIO"}) {
+                            const auto scope_path=copy_directory/(L"Synthetic-scope-"+
+                                std::to_wstring(++scope_case)+L".cue");
+                            const std::string scope_bytes=std::string(
+                                "PERFORMER Album artist\nFILE \"Synthetic-review.wav\" WAVE\n"
+                                "TRACK 01 AUDIO\nTITLE One\n")+bad_track+
+                                "\nPERFORMER Wrong artist\nREM UNKNOWN Keep raw\n"
+                                "TRACK 03 AUDIO\nTITLE Three\nPERFORMER Correct artist\n";
+                            {std::ofstream out(scope_path,std::ios::binary);
+                             out.write(scope_bytes.data(),static_cast<std::streamsize>(scope_bytes.size()));
+                             require(out.good());}
+                            const auto scope_time=std::filesystem::last_write_time(scope_path);
+                            const auto scope_u8=scope_path.u8string();
+                            const std::string scope_native(reinterpret_cast<const char*>(scope_u8.data()),scope_u8.size());
+                            pfc::string8 scope_canonical;
+                            filesystem::g_get_canonical_path(scope_native.c_str(),scope_canonical);
+                            auto& scope_entry=state->entries[1];
+                            metadb::get()->handle_create(scope_entry.handle,
+                                make_playable_location(scope_canonical.c_str(),0));
+                            scope_entry.input.source_path=scope_canonical.c_str();
+                            scope_entry.input.physical_id=scope_entry.input.source_path;
+                            const auto scope_observed=probe_host_file_readonly(scope_entry.input.source_path);
+                            require(scope_observed.state==HostFileState::ExistingFile);
+                            scope_entry.observed_physical_key=scope_observed.host_physical_key;
+                            scope_entry.observed_source_guard=scope_observed.source_guard;
+                            scope_entry.input.source_physical_key=scope_observed.host_physical_key;
+                            scope_entry.input_fingerprint=djmeta::fingerprint(
+                                metadata_from_file_info(scope_entry.handle->get_info_ref()->info()));
+                            scope_entry.file_action_explicitly_staged=false;
+                            state->selected_track_index=1;
+                            state->metadata_focus=MetadataFocus::All;
+                            TabCtrl_SetCurSel(state->tabs,0);
+                            show_preview_page(dialog,*state,true,true);
+                            nav_command(IDC_METADATA_INSPECT_CUE);
+                            require(!state->stale && !g_cue_target_job && state->cue_inspection_mode &&
+                                state->candidate_source_index==1 && state->online_included_fields.empty());
+                            bool raw_seen=false,album_seen=false,recovery_seen=false;
+                            for(const auto& row:state->candidate_rows) {
+                                if(row.original_values==std::vector<std::string>{"PERFORMER Wrong artist"}) {
+                                    require(row.candidate.provider=="External CUE / structure" &&
+                                        row.reason=="cue_inventory_unqualified" &&
+                                        row.field.find(" / Raw line ")!=std::string::npos);
+                                    raw_seen=true;
+                                }
+                                require(row.original_values!=std::vector<std::string>{"Wrong artist"});
+                                if(row.field=="Album / PERFORMER") {
+                                    require(row.original_values==std::vector<std::string>{"Album artist"});
+                                    album_seen=true;
+                                }
+                                if(row.original_values==std::vector<std::string>{"Correct artist"})
+                                    recovery_seen=true;
+                            }
+                            require(raw_seen && album_seen && recovery_seen &&
+                                ListView_GetItemCount(state->metadata_list)>0 &&
+                                read_cue_raw_on_demand(scope_entry.handle,scope_entry.input.source_path).raw_text==scope_bytes &&
+                                std::filesystem::last_write_time(scope_path)==scope_time &&
+                                !state->discogs_request && !state->musicbrainz_request && !state->beatport_public_request);
+                            require(std::filesystem::remove(scope_path));
+                        }
                     } catch(...) {
                         if(state->cue_target_job) state->cue_target_job->request_stop();
                         (void)drain_cue();

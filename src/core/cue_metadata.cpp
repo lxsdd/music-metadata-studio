@@ -122,6 +122,7 @@ CueMetadataInventory inspect_cue_metadata(
         out.encoding == CueTextEncoding::Utf8Bom ? 3u : 0u;
     std::size_t line_number = 0, offset = initial_offset, file_count = 0;
     std::size_t current_track = none;
+    bool unqualified_track_scope = false;
     while (offset < source.size()) {
         if (++line_number > 100000) {
             review(out, "CUE_LINE_LIMIT_EXCEEDED");
@@ -146,6 +147,7 @@ CueMetadataInventory inspect_cue_metadata(
                 !trailing.empty() || file_count == 0 || out.tracks.size() >= 1024) {
                 review(out, "CUE_TRACK_DECLARATION_UNQUALIFIED");
                 current_track = none;
+                unqualified_track_scope = true;
             } else {
                 CueTrackMetadata track;
                 track.ordinal = out.tracks.size();
@@ -157,6 +159,7 @@ CueMetadataInventory inspect_cue_metadata(
                     review(out, "CUE_DUPLICATE_TRACK_NUMBER_WITHIN_FILE");
                 if (track.track_type != "AUDIO")
                     review(out, "CUE_NON_AUDIO_TRACK");
+                unqualified_track_scope = false;
                 current_track = out.tracks.size();
                 out.tracks.push_back(std::move(track));
             }
@@ -166,7 +169,14 @@ CueMetadataInventory inspect_cue_metadata(
                 const auto rem_type = upper(next_word(line, pos));
                 name += " " + rem_type;
             }
-            if (is_field_for_scope(name, current_track != none)) {
+            // An invalid TRACK ends the previous scope without establishing
+            // another. FILE alone cannot repair it. Keep following metadata
+            // as raw source facts until a qualified TRACK resumes; never
+            // relabel it as album-global or inherit it into another track.
+            if (unqualified_track_scope) {
+                if (is_field_for_scope(name, false) || is_field_for_scope(name, true))
+                    review(out, "CUE_METADATA_SCOPE_UNQUALIFIED");
+            } else if (is_field_for_scope(name, current_track != none)) {
                 const auto value = extract_value(line, pos);
                 if (!value.valid) {
                     review(out, "CUE_METADATA_VALUE_UNQUALIFIED");

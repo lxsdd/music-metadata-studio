@@ -1,4 +1,7 @@
 #include "djmeta/cue_metadata.h"
+#include "djmeta/cue_original_inventory.h"
+#include "djmeta/cue_online_bridge.h"
+#include "djmeta/cue_value_postimage.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -155,6 +158,61 @@ int main() {
           has(malformed.diagnostics, "CUE_METADATA_VALUE_UNQUALIFIED") &&
           !effective_cue_field(malformed, 0, "TITLE").present,
           "unterminated quotes must not create invented tag values");
+
+    // A malformed TRACK starts an unknown track scope, never a new album.
+    // Retain every following source line until a qualified TRACK resumes.
+    for (const auto kind : {CueCarrierKind::ExternalText, CueCarrierKind::EmbeddedText}) {
+        for (const auto* bad_track : {"TRACK 00 AUDIO", "TRACK 02", "TRACK 02 AUDIO extra",
+                                      "TRACK 1000 AUDIO"}) {
+            for (const bool intervening_file : {false,true}) {
+                const std::string bad = std::string("FILE x.flac WAVE\nTRACK 01 AUDIO\nTITLE One\n") +
+                    bad_track + "\n" + (intervening_file ? "FILE y.flac WAVE\n" : "") +
+                    "PERFORMER Wrong artist\nREM UNKNOWN Keep raw\nCATALOG 4006381333931\n" +
+                    "TRACK 03 AUDIO\nTITLE Three\nPERFORMER Correct artist\n";
+                const auto before=bad;
+                const auto inventory=inspect_cue_metadata(bad,kind);
+                check(inventory.status==CueSyntaxStatus::NeedsReview && inventory.globals.empty(),
+                    "invalid TRACK must not promote orphan fields to album metadata");
+                check(!effective_cue_field(inventory,0,"PERFORMER").present &&
+                    effective_cue_field(inventory,1,"PERFORMER").value=="Correct artist" &&
+                    inventory.tracks[0].local_fields.size()==1 &&
+                    inventory.tracks[1].local_fields.size()==2,
+                    "orphan values cannot leak backward or forward; valid next TRACK recovers");
+                const auto rows=online::cue_original_inventory_rows(inventory);
+                for(const auto* raw : {"PERFORMER Wrong artist","REM UNKNOWN Keep raw",
+                                      "CATALOG 4006381333931"}) {
+                    const auto found=std::find_if(rows.begin(),rows.end(),[&](const auto& row) {
+                        return row.original_values==std::vector<std::string>{raw};
+                    });
+                    check(found!=rows.end() && found->candidate.provider.ends_with(" / structure") &&
+                        found->field.find(" / Raw line ")!=std::string::npos &&
+                        found->reason=="cue_inventory_unqualified",
+                        "unknown-scope metadata remains an exact read-only raw source occurrence");
+                    const auto occurrence=std::find_if(inventory.structure_lines.begin(),
+                        inventory.structure_lines.end(),[&](const auto& line){return line.raw_line==raw;});
+                    check(occurrence!=inventory.structure_lines.end() &&
+                        found->candidate.source_id=="cue-line:"+std::to_string(occurrence->line_number),
+                        "raw line provenance retains its exact original line number");
+                }
+                check(!online::prepare_cue_release_lookup(inventory).eligible &&
+                    !preview_cue_value_postimage(bad,kind,{}).eligible && bad==before,
+                    "unqualified scope cannot enable release lookup or a postimage/write");
+            }
+        }
+        const auto before_file=inspect_cue_metadata(
+            "TRACK 00 AUDIO\nPERFORMER Wrong\nFILE x.flac WAVE\nPERFORMER Still wrong\n"
+            "TRACK 01 AUDIO\nTITLE One\n",kind);
+        check(before_file.globals.empty() &&
+            !effective_cue_field(before_file,0,"PERFORMER").present,
+            "FILE alone cannot repair unresolved TRACK scope");
+        const auto valid_global=inspect_cue_metadata(
+            "PERFORMER Album artist\nFILE x.flac WAVE\nTRACK 01 AUDIO\nTITLE One\n"
+            "TRACK 00 AUDIO\nPERFORMER Wrong\nTRACK 02 AUDIO\nTITLE Two\n",kind);
+        check(valid_global.globals.size()==1 &&
+            effective_cue_field(valid_global,0,"PERFORMER").value=="Album artist" &&
+            effective_cue_field(valid_global,1,"PERFORMER").value=="Album artist",
+            "qualified original album inheritance survives a later malformed track");
+    }
 
     const auto binary = inspect_cue_metadata(
         std::string("\xff\xfe", 2) + std::string("F\0I\0", 4),
