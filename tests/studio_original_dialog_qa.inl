@@ -3025,6 +3025,44 @@ void run_studio_original_dialog_qa(HWND dialog) {
             state->metadata_focus=djmeta::MetadataFocus::All;
             state->track_discovery=djmeta::TrackDiscovery::All;
             state->selected_track_index=0;
+            // Actual selected-field Accept must fail in the shared review
+            // projector before a NUL-suffixed value can enter any preview.
+            {
+                const auto saved_analysis=state->analyses[0];
+                const auto saved_decisions=state->review_decisions;
+                state->analyses[0].proposals[0].safety=djmeta::SafetyClass::Review;
+                state->analyses[0].proposals[0].proposed_value=std::string("Visible\0hidden",14);
+                state->review_decisions[0][0]={djmeta::ReviewAction::Pending,{}};
+                update_master_table(*state); update_metadata_table(*state);
+                SendDlgItemMessageW(dialog,IDC_METADATA_REVIEW_SCOPE,CB_SETCURSEL,0,0);
+                ListView_SetItemState(state->metadata_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                bool selected=false;
+                for(std::size_t visible=0;visible<state->metadata_view_order.size();++visible) {
+                    if(state->metadata_view_group[visible]!=-1) continue;
+                    const auto row=state->metadata_view_order[visible];
+                    if(state->focused_metadata_rows[row].proposal_index!=0) continue;
+                    ListView_SetItemState(state->metadata_list,static_cast<int>(visible),
+                        LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+                    selected=true; break;
+                }
+                require(selected);
+                const auto before=state->review_decisions;
+                const auto history=state->preview_history.events().size();
+                const auto version=state->online_context_version.current();
+                bool blocked=false;
+                try {apply_review_action(dialog,*state,djmeta::ReviewAction::Accept);}
+                catch(const std::invalid_argument& error) {
+                    blocked=std::string_view(error.what())==
+                        "proposed metadata value contains malformed UTF-8 or embedded NUL";
+                }
+                require(blocked && state->review_decisions==before &&
+                    state->preview_history.events().size()==history &&
+                    state->online_context_version.matches(version) &&
+                    metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
+                state->analyses[0]=saved_analysis;
+                state->review_decisions=saved_decisions;
+                update_master_table(*state); update_metadata_table(*state);
+            }
             SendDlgItemMessageW(dialog,IDC_METADATA_REVIEW_SCOPE,CB_SETCURSEL,3,0);
             const auto bulk_baseline=[&] {
                 state->review_decisions[0]={{djmeta::ReviewAction::Pending,{}},

@@ -55,8 +55,9 @@ ReviewProjection project_review_decisions(
         if ((decision.action == ReviewAction::Accept ||
              (decision.action == ReviewAction::Pending &&
               proposal.safety == SafetyClass::Safe)) &&
-            !valid_utf8_metadata_text(proposal.proposed_value))
-            throw std::invalid_argument("proposed metadata value contains malformed UTF-8");
+            (!valid_utf8_metadata_text(proposal.proposed_value) ||
+             proposal.proposed_value.find('\0')!=std::string::npos))
+            throw std::invalid_argument("proposed metadata value contains malformed UTF-8 or embedded NUL");
         switch (decision.action) {
         case ReviewAction::Pending:
         case ReviewAction::Accept:

@@ -796,6 +796,29 @@ int main() {
         (void)project_review_decisions(malformedOriginal, malformedAnalysis,
              {ReviewDecision{ReviewAction::Accept, ""}});
     }, "explicit Accept cannot authorize invalid UTF-8 postimage");
+    for(const auto safety:{SafetyClass::Confident,SafetyClass::Review}) {
+        bad.safety=safety;
+        bad.proposed_value=std::string("Visible\0hidden",14);
+        malformedAnalysis.proposals={bad};
+        should_reject([&]{
+            (void)project_review_decisions(malformedOriginal,malformedAnalysis,
+                {{ReviewAction::Accept,{}}});
+        },"semantic Accept cannot approve a NUL-truncated replacement");
+        should_reject([&]{
+            (void)project_explicit_review_decisions(malformedOriginal,malformedAnalysis,
+                {{ReviewAction::Accept,{}}});
+        },"explicit routing projector shares the NUL refusal");
+        const auto deferred=project_explicit_review_decisions(malformedOriginal,malformedAnalysis);
+        const auto rejected=project_review_decisions(malformedOriginal,malformedAnalysis,
+            {{ReviewAction::Reject,{}}});
+        check(deferred.document==malformedOriginal && rejected.document==malformedOriginal,
+            "pending or rejected invalid proposal retains every original byte");
+        const auto manual=project_review_decisions(malformedOriginal,malformedAnalysis,
+            {{ReviewAction::ManualValue,"Valid Ω replacement"}});
+        check(manual.document.fields[0].values[0]=="Valid Ω replacement" &&
+            manual.document.fields[1]==malformedOriginal.fields[1],
+            "explicit valid Manual can replace the proposal without touching legacy data");
+    }
     const auto ignored = project_review_decisions(malformedOriginal, malformedAnalysis,
          {ReviewDecision{ReviewAction::Reject, ""}});
     check(ignored.document == malformedOriginal &&
