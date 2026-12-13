@@ -28,6 +28,7 @@
 #include "metadata_adapter.h"
 #include "resource.h"
 #ifdef MMS_DIALOG_DISPATCH_QA
+#include <locale>
 #include "menu_settings.h"
 #endif
 #include "workspace_help_dialog.h"

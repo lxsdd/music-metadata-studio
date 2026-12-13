@@ -7,9 +7,11 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -629,6 +631,27 @@ void test_fingerprint_contract() {
     const std::string empty = djmeta::fingerprint({});
     require(empty == "bc90e3740621acaeaf320fd210e1e592dcdb12f0f3e7e67a89c0b5e92bb3c8ad",
             "empty document SHA-256 regression vector changed");
+    struct GroupedFingerprint final : std::numpunct<char> {
+        std::string grouping;
+        explicit GroupedFingerprint(std::string value):grouping(std::move(value)) {}
+        char do_thousands_sep() const override { return '.'; }
+        std::string do_grouping() const override { return grouping; }
+    };
+    struct RestoreFingerprintLocale {
+        std::locale saved=std::locale();
+        ~RestoreFingerprintLocale() { std::locale::global(saved); }
+    } restore;
+    auto reordered=a;
+    std::swap(reordered.fields[0].values[0],reordered.fields[0].values[1]);
+    const auto reordered_hash=djmeta::fingerprint(reordered);
+    require(reordered_hash!=fa,"ordered multivalues change the fingerprint");
+    for(const auto* grouping:{"\3","\1"}) {
+        std::locale::global(std::locale(std::locale::classic(),new GroupedFingerprint(grouping)));
+        require(djmeta::fingerprint(a)==fa && djmeta::fingerprint(b)==fa &&
+            djmeta::fingerprint(c)!=fa && djmeta::fingerprint(reordered)==reordered_hash &&
+            djmeta::fingerprint({})==empty,
+            "host numeric locale must not alter exact SHA-256 or source-change detection");
+    }
 }
 
 } // namespace

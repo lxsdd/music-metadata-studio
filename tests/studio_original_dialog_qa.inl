@@ -114,6 +114,46 @@ void run_studio_original_dialog_qa(HWND dialog) {
     require(state && !state->entries.empty() && !state->stale);
     run_native_preferences_original_qa();
     run_native_review_grid_settings_original_qa();
+    // Metadata/rules identity is byte-defined, independent of other plugins'
+    // process-global C++ number formatting. Exercise actual SDK snapshots and
+    // the production full source verifier in both adverse grouping locales.
+    {
+        struct FingerprintHostGrouping final : std::numpunct<char> {
+            std::string grouping;
+            explicit FingerprintHostGrouping(std::string value):grouping(std::move(value)) {}
+            char do_thousands_sep() const override { return '.'; }
+            std::string do_grouping() const override { return grouping; }
+        };
+        struct RestoreFingerprintHostLocale {
+            std::locale saved=std::locale();
+            ~RestoreFingerprintHostLocale() { std::locale::global(saved); }
+        } restore;
+        const auto locale_entry=state->entries.front();
+        const auto locale_original=metadata_from_file_info(locale_entry.handle->get_info_ref()->info());
+        const auto locale_hash=djmeta::fingerprint(locale_original);
+        require(locale_hash.size()==64 && locale_hash==locale_entry.input_fingerprint);
+        auto locale_changed=locale_original;
+        locale_changed.fields.push_back({"QA_DISTINCT_SOURCE",{"changed"}});
+        const auto locale_changed_hash=djmeta::fingerprint(locale_changed);
+        const auto locale_decisions=state->review_decisions;
+        const auto locale_history=state->preview_history.events().size();
+        for(const auto* grouping:{"\3","\1"}) {
+            std::locale::global(std::locale(std::locale::classic(),new FingerprintHostGrouping(grouping)));
+            require(djmeta::fingerprint(locale_original)==locale_hash &&
+                djmeta::fingerprint(locale_changed)==locale_changed_hash && locale_changed_hash!=locale_hash);
+            verify_snapshot(locale_entry); // Unchanged original host source.
+            auto locale_stale=locale_entry;
+            locale_stale.input_fingerprint=locale_changed_hash;
+            bool stale_refused=false;
+            try {verify_snapshot(locale_stale);}
+            catch(const std::runtime_error&) {stale_refused=true;}
+            require(stale_refused);
+            revalidate_workspace(*state,true);
+            require(!state->stale && !state->retired && state->review_decisions==locale_decisions &&
+                state->preview_history.events().size()==locale_history &&
+                metadata_from_file_info(locale_entry.handle->get_info_ref()->info())==locale_original);
+        }
+    }
     // Actual production worker destruction must stop before joining. A
     // bounded rescue prevents a regression from hanging the original host;
     // using that rescue is a failure, never an accepted cancellation path.

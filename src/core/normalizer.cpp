@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <iomanip>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -208,6 +209,7 @@ public:
         process_block(buffer_.data());
 
         std::ostringstream out;
+        out.imbue(std::locale::classic()); // Stable SHA-256 bytes across host numeric locales.
         out << std::hex << std::setfill('0');
         for (std::uint32_t word : state_) out << std::setw(8) << word;
         return out.str();
