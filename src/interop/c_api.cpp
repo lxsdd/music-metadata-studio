@@ -9,10 +9,11 @@
 #include <exception>
 #include <new>
 #include <string>
+#include <string_view>
 
 namespace {
 
-char* copy_string(const std::string& value) {
+char* copy_string(std::string_view value) noexcept {
     char* out = static_cast<char*>(std::malloc(value.size() + 1));
     if (!out) return nullptr;
     std::memcpy(out, value.data(), value.size());
@@ -20,7 +21,7 @@ char* copy_string(const std::string& value) {
     return out;
 }
 
-int set_error(char** error_utf8, int status, const std::string& message) {
+int set_error(char** error_utf8, int status, std::string_view message) noexcept {
     if (error_utf8) {
         *error_utf8 = copy_string(message);
         if (!*error_utf8) return DJMETA_STATUS_OUT_OF_MEMORY;

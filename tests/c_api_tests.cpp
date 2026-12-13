@@ -231,6 +231,36 @@ void test_errors_do_not_cross_abi() {
     require(status == DJMETA_STATUS_INVALID_ARGUMENT, "null input should return invalid argument");
     require(error != nullptr, "null input should return diagnostic text");
     djmeta_free_string_v1(error);
+
+    // Invalid required arguments cannot leave stale output pointers, even
+    // when the optional diagnostic pointer is absent. Exercise the exported
+    // native ABI, not a C++ replacement for its error path.
+    char stale_abi_value[]="stale";
+    output=stale_abi_value;
+    require(djmeta_analyze_json_v1(nullptr,"{}",&output,nullptr)==DJMETA_STATUS_INVALID_ARGUMENT &&
+        output==nullptr,"null metadata with omitted diagnostic must clear preview output");
+    output=stale_abi_value; error=stale_abi_value;
+    require(djmeta_analyze_json_v1("[]",nullptr,&output,&error)==DJMETA_STATUS_INVALID_ARGUMENT &&
+        !output && error && std::string(error)=="null required argument",
+        "null rules must replace stale outputs with an owned native diagnostic");
+    djmeta_free_string_v1(error);
+    error=stale_abi_value;
+    require(djmeta_analyze_json_v1("[]","{}",nullptr,&error)==DJMETA_STATUS_INVALID_ARGUMENT &&
+        error && std::string(error)=="null required argument",
+        "null preview-output parameter retains diagnostic ownership contract");
+    djmeta_free_string_v1(error);
+    require(djmeta_analyze_json_v1(nullptr,nullptr,nullptr,nullptr)==DJMETA_STATUS_INVALID_ARGUMENT,
+        "all-null call with no diagnostic is a nonthrowing invalid argument");
+    output=stale_abi_value;
+    require(djmeta_analyze_json_v1("not-json","{}",&output,nullptr)==DJMETA_STATUS_ANALYSIS_ERROR &&
+        !output,"parse failure without diagnostic cannot leave stale analysis output");
+    // Recover through the same actual DLL after all error variants.
+    output=nullptr; error=nullptr;
+    require(djmeta_analyze_json_v1("[]",
+        R"({"schema_version":1,"ruleset_id":"recovery","revision":"r","rules":[]})",
+        &output,&error)==DJMETA_STATUS_OK && output && !error,
+        "native ABI must recover after invalid arguments and parse failure");
+    djmeta_free_string_v1(output);
 }
 
 } // namespace
