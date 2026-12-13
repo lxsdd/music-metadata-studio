@@ -3048,7 +3048,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 require(selected);
                 const auto before=state->review_decisions;
                 const auto history=state->preview_history.events().size();
-                const auto version=state->online_context_version.current();
+                const auto nul_review_context_version=state->online_context_version.current();
                 bool blocked=false;
                 try {apply_review_action(dialog,*state,djmeta::ReviewAction::Accept);}
                 catch(const std::invalid_argument& error) {
@@ -3057,7 +3057,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 }
                 require(blocked && state->review_decisions==before &&
                     state->preview_history.events().size()==history &&
-                    state->online_context_version.matches(version) &&
+                    state->online_context_version.matches(nul_review_context_version) &&
                     metadata_from_file_info(state->entries[0].handle->get_info_ref()->info())==copy_original_doc);
                 state->analyses[0]=saved_analysis;
                 state->review_decisions=saved_decisions;
