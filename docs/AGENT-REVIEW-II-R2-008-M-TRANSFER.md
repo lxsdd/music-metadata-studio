@@ -1,0 +1,9 @@
+# R2-008 M — qualified workflow presentation transfer
+
+Donor CHAT 7c302b3e158063b203301013dd51ee93749dd179, tree 4f3c48d6b45fea5d0d4a56d4a63af4b217eaa96b; parent 217ce52e08ff6394aac41233a3ebc32d4311aee9, tree c0160ad88dab32be4508f2d6c27de158da6a1fd0. Receiver 6ba32dc9a67462f9f93f0a42fbc948953c3ef189, tree 1962bc8758acdf6ac065d7523f96c4c87cd0d0a3. Controller 995c7326045fc0bcb5beb9a9a938f26b58345cb5 MANUAL_FULL_SCOPE, exact PR65/67 refs verified, task paused, last run a6f10c12-35bc-8332-9d92-dea81c07d04a terminal no_update, no in_progress in 25 visible runs. Donor core 48761845773/native 48761845877 and prior receiver core 48760692000/native 48760692075: six required jobs PASS, original Win32/x64 dispatch, zero artifacts, optional physical/protected/package skipped. Central Discogs health separate success.
+
+Nine complete original source/test blobs and donor receipt independently verified against full pinned trees. Donor's 7 production, 3 original-dialog and 1 static-audit hunks reconstruct the exact donor source; each has a unique receiver preimage and no conflict. Receiver output blob IDs:
+- src/foobar/batch_preview_dialog.cpp: 478fb6c524d672c507bd9f8b3e29be521c8574b7 -> d748c0e7dbf5eeabeddc2618dca57d6a92c8340a
+- tests/studio_original_dialog_qa.inl: 0549cb870625357d01c3a5322a00074eceb335e2 -> 7c36d172370971714996020886f09314af3c611f
+- tests/static_foobar_audit.py: 5d5661e49169fcbb9f43c6e15a93149f97d2b08f -> 7b56e02352f083f60d0477cea263c45028415786
+Only these hunks transferred, preserving all other recipient text. Shared dispatch remains authoritative; fenced Review status and File plan scope publication, owned handle/fingerprint, two original native reentry regressions. Receiver exact CI pending. Independent second review OPEN; local host NOT_RUN; performance NOT_MEASURED. Physical/protected/installed acceptance separate; no production mutation, new permission, task or release.

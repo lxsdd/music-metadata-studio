@@ -1,0 +1,3 @@
+# Original dialog filter regression compile repair
+
+Base 0ba266aea49ab7edcd41d977a42c0b92529d212d. Original-dialog QA compilation failed on both Win32 job 148678657184 and x64 job 148678657196 (PR run 48408846541), C4456 local `filter` shadows earlier declaration, promoted to C2220. Both production component builds and native host loads passed; original dialog dispatch skipped. Rename the local to `inventory_view_filter` without changing the assertions or compiler policy. Existing filter behavior, positive/negative checks and no-write gates unchanged. Candidate CI pending; do not transfer the failed donor. Independent second review OPEN; performance NOT_MEASURED.

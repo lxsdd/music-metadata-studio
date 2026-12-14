@@ -1,0 +1,15 @@
+# R2-008 P — searchable native rule inventory receiving transfer
+
+Parent 565627459c8acb360014c646c3d3837d515af035, tree fade4ea03aaaf634aaeead87f41f3faa90cf30e0. Controller 8b2b4d46348c9afcb3c91ea8e6bd93191b4572c1: MANUAL_FULL_SCOPE/cloud-first; exact PR65/67 identities and refs, unchanged registry and route, claims null, task paused last terminal a6f10c12-35bc-8332-9d92-dea81c07d04a, all 25 visible runs non-active (not a complete execution-index attestation). Existing co-load source pin remains immutable; no automatic repin. PR65 prior exact core 48786091756/native 48786091724 six required jobs and required steps PASS, zero artifacts. Qualified historical donor PR67 6f41567ac07a5b1b7809d9d9a3320a02bd9729ac exact core 48782441209/native 48782441224 six required jobs PASS, zero artifacts; optional physical/protected/package jobs skipped. Current donor 22fc290bf6b04c8298bee8cb6571230162832fc2 native CI still pending at inspection; its unrelated tooltip receiving qualification is not claimed complete.
+
+Receiver lacked searchable native rule browser and visible entry, despite existing detached draft editor and read-only inventory. Reconstruct the four original donor commits d97ceca37f146aa100de5a182566244c64c7e197, 83a6e410e0162b7291140ffe83f8f5cacff488c0, 3592c793bb3a10ad61376bc182c720a37d3b1d6d, 6f41567ac07a5b1b7809d9d9a3320a02bd9729ac. Apply 53 exact unique hunks plus four layout hunks adapted as two additions to existing receiver anchors. Independently hash all seven original receiver blobs; final seven blobs match the exact current donor tree. Preserve SDK diagnostics, shared tooltip lifecycle, existing preview/approval gates, and all other receiver files. No broad branch merge. Native rule browser search, enabled/safety filters, deterministic stored row identity/detail, explicit Review-only button/context menu, dirty draft resize/copy fence, original positive/negative HWND QA and portable controls regression; all still require exact receiver CI. No active ruleset installation, writer, productive data, credentials, protected operation or release.
+
+- src/foobar/batch_preview_dialog.cpp: 18d6d072a49379a66ed02a195cb166864e51bdac -> bbb2eca2204203eaada6062bd9e57d750b20daa8
+- src/foobar/component.rc: f35a37afc53e0beabeee6a281a0f41bad2a298a7 -> 670f3347e9c36605b3be6ad3ca70860b767873ac
+- src/foobar/normalization_review_receipt.h: 779e9f1806e5983a0eb3260b9e70104a5c48905c -> c1819be54e10d9ec70901e4ed728e35ff28be378
+- src/foobar/resource.h: 6c8fdee7be844f8fc6871b7db71dcbb9a08d47f5 -> c989e3d5c63072ce482dfbf1668a92797fe55f07
+- tests/native_preview_controls_tests.cpp: 616426bb70798c5af2d2b2a45eae3f41babfe192 -> d87e8625f7eb32123cac65380d02a8524d77c632
+- tests/static_foobar_audit.py: 8b434e3dc7b02cca926beb0880e8fa6197e17857 -> b842bb40f82e6016ca291a0053f58e4132ee3b60
+- tests/studio_original_dialog_qa.inl: 8be3b1e237c3bb761bd3216b0bcb4d65c96f9bfd -> bdb55739b12e3503449e8911329156c33af9b40a
+
+New exact recipient CI pending. Installed visual/DPI and screenreader owner acceptance separate; independent second review OPEN; performance NOT_MEASURED.

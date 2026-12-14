@@ -1,4 +1,5 @@
 #include "djmeta/rule_loader.h"
+#include "djmeta/structural_guard.h"
 
 #include <charconv>
 #include <cctype>
@@ -84,6 +85,8 @@ public:
         const std::size_t digits = pos_;
         while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') ++pos_;
         if (digits == pos_) fail("expected integer digits");
+        if (pos_ - digits > 1 && text_[digits] == '0')
+            fail("leading zero in integer");
         if (pos_ < text_.size() && (text_[pos_] == '.' || text_[pos_] == 'e' || text_[pos_] == 'E'))
             fail("integer field must not be fractional");
         int result = 0;
@@ -394,6 +397,10 @@ std::vector<Rule> parse_rules(JsonReader& reader) {
 } // namespace
 
 Ruleset parse_ruleset_json(std::string_view json) {
+    // New rules are authored UTF-8, unlike legacy original metadata bytes.
+    // Validate the entire input before decoding any fields or replacements.
+    if(!valid_utf8_metadata_text(json))
+        throw std::invalid_argument("Invalid ruleset JSON: malformed UTF-8");
     JsonReader reader(json);
     Ruleset out;
     bool have_schema = false;

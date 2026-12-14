@@ -1,0 +1,6 @@
+# Qualified native CUE action and navigation transfer
+
+PR65 parent 66fb4a3af17334f88e967afd528d814715e91a27: exact 48161180553/48161180567 mandatory six PASS, zero artifacts. PR67 donor 05f39845887bc70215f226ec59b2ee8807e79fed: exact 48168552957/48168553118 mandatory six PASS including original Win32/x64 host/dispatch, zero artifacts; preceding decision commit 5c067fd8542139a49f225a682a586cd6180b09d7 exact 48164537338/48164537212 also six PASS. Reviewed original two-commit delta from 821c2099d73a09d54a4bd241a61c490ab952f69d. Both original preimages identical on recipient, transfer exact postimages only. Preserve recipient metadata/CI and history; no merge. Consent/action revision, validated disc selection, History sequence and navigation revision guards, original nested control regressions. Newer unqualified clipboard commit explicitly excluded. Controller 357736466dfab36e87791de65cca2f87cd5bbe8a, MANUAL_FULL_SCOPE, exact task paused/terminal, both unclaimed. Receiver exact CI pending. Independent second review OPEN; performance NOT_MEASURED. Installed acceptance separate.
+
+- src/foobar/precision_cue_workspace.cpp: 5a8eb065a0ecaae156a1ebab2e092c7fb905a1d4
+- tests/precision_original_dialog_qa.inl: 7616bd11eff17c9d2e22fab32dbb1166a1b59a1d

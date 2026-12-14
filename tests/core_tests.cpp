@@ -1,4 +1,5 @@
 #include "djmeta/normalizer.h"
+#include "djmeta/title_version_review.h"
 #include "djmeta/rule_loader.h"
 #include "djmeta/rules_snapshot.h"
 #include "djmeta/structural_guard.h"
@@ -6,9 +7,12 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <locale>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -360,6 +364,28 @@ void require_invalid_ruleset(const std::string& json, const char* message) {
     require(false, message);
 }
 
+void test_ruleset_integer_grammar() {
+    const auto priority_json=[](std::string_view number) {
+        return std::string(R"({"schema_version":1,"ruleset_id":"integer","revision":"r","rules":[{"id":"review.integer","enabled":true,"priority":)")+
+            std::string(number)+R"(,"fields":["TITLE"],"match":{"kind":"always"},"transform":{"kind":"trim_whitespace"},"safety":"REVIEW","source":{"kind":"manual","rationale":"integer fixture"}}]})";
+    };
+    for(const auto& [number,expected]:std::vector<std::pair<std::string,int>>{
+            {"0",0},{"-0",0},{"1",1},{"-1",-1},{"10",10},{"-10",-10},
+            {std::to_string((std::numeric_limits<int>::max)()),(std::numeric_limits<int>::max)()},
+            {std::to_string((std::numeric_limits<int>::min)()),(std::numeric_limits<int>::min)()}}) {
+        const auto parsed=djmeta::parse_ruleset_json(priority_json(number));
+        require(parsed.rules.size()==1 && parsed.rules[0].priority==expected,
+            "valid signed JSON integer priority changed");
+    }
+    for(const auto* number:{"00","01","-01","-00","0001","+1","1.0","1e0",
+                            "2147483648","-2147483649"})
+        require_invalid_ruleset(priority_json(number),"invalid JSON integer priority accepted");
+    for(const auto* number:{"01","02","00","-01"})
+        require_invalid_ruleset(std::string(R"({"schema_version":)")+number+
+            R"(,"ruleset_id":"integer","revision":"r","rules":[]})",
+            "malformed schema integer was normalized into an accepted version");
+}
+
 void test_bridge_metadata_vector_loader() {
     const std::string json =
         R"([{"name":"ARTIST","values":["A","B"]},{"name":"ARTIST","values":["A; B"]},)"
@@ -480,6 +506,141 @@ void test_disabled_semantic_candidates_are_opt_in() {
             "rule revision provenance lost in semantic analysis");
 }
 
+void test_readonly_title_version_suffix_diagnostic() {
+    using djmeta::MetadataDocument;
+    using djmeta::TitleVersionReviewState;
+    const MetadataDocument klf{{{"TITLE", {"The KLF — What Time Is Love (Original Version)"}},
+                                 {"ARTIST", {"The KLF"}}}};
+    const auto unchanged=klf;
+    const auto before=djmeta::fingerprint(klf);
+    const auto candidate=djmeta::review_title_version(klf);
+    require(candidate.state==TitleVersionReviewState::Candidate &&
+            candidate.suffix=="Original Version" &&
+            candidate.base_title=="The KLF — What Time Is Love" &&
+            candidate.version.empty(), "original version suffix read-only hint");
+    require(klf==unchanged && djmeta::fingerprint(klf)==before,
+            "title/version inspection must not mutate originals");
+    const MetadataDocument same{{{"TITLE", {"Song [Extended Mix]"}},
+                                 {"VERSION", {"extended mix"}}}};
+    require(djmeta::review_title_version(same).state==
+            TitleVersionReviewState::Consistent,
+            "matching explicit VERSION does not propose a split");
+    const MetadataDocument conflict{{{"TITLE", {"Song (Extended Mix)"}},
+                                     {"VERSION", {"Radio Edit"}}}};
+    const auto disputed=djmeta::review_title_version(conflict);
+    require(disputed.state==TitleVersionReviewState::Conflict &&
+            disputed.version=="Radio Edit" && disputed.suffix=="Extended Mix",
+            "contradictory TITLE/VERSION retained for manual review");
+    for(const auto& source: {
+        MetadataDocument{{{"TITLE", {"Song (Live)"}}}},
+        MetadataDocument{{{"TITLE", {"Song (1992)"}}}},
+        MetadataDocument{{{"TITLE", {"Song(Extended Mix)"}}}},
+        MetadataDocument{{{"TITLE", {"Song"}}}}
+    }) require(djmeta::review_title_version(source).state==
+               TitleVersionReviewState::NoEvidence,
+               "unknown/unbalanced/undelimited suffix is not a version");
+    for(const auto& source: {
+        MetadataDocument{{{"TITLE", {"Song (Extended Mix) (Radio Edit)"}}}},
+        MetadataDocument{{{"TITLE", {"Song (Original Mix)"}},
+                          {"VERSION", {"Original Mix","Radio Edit"}}}},
+        MetadataDocument{{{"TITLE", {"Song (Original Mix)"}},
+                          {"TITLE", {"Other"}}}},
+        MetadataDocument{{{"TITLE", {"Song (Original Mix)"}},
+                          {"VERSION", {std::string("bad\0value",9)}}}},
+        MetadataDocument{{{"TITLE", {"Song\n(Original Mix)"}}}}
+    }) require(djmeta::review_title_version(source).state==
+               TitleVersionReviewState::Ambiguous,
+               "duplicate/multivalue/structural/unsafe mix identity fails closed");
+    require(djmeta::review_title_version({}).state==
+            TitleVersionReviewState::NoEvidence,
+            "missing TITLE never fabricates a mix");
+}
+
+// Independent reference of the former complete-ledger aggregation. Keep
+// exact order, net-noop suppression, structural identities and safety ranks.
+std::vector<djmeta::Proposal> reference_full_trace_proposals(
+    const djmeta::MetadataDocument& source,const djmeta::AnalysisResult& result) {
+    std::vector<djmeta::Proposal> proposals;
+    for(std::size_t f=0;f<source.fields.size();++f) {
+        const auto& before=source.fields[f];
+        const auto& after=result.canonical_preview.fields[f];
+        for(std::size_t v=0;v<before.values.size();++v) {
+            if(before.values[v]==after.values[v]) continue;
+            djmeta::Proposal p;
+            p.field_index=f;
+            p.value_index=v;
+            p.field=after.name;
+            p.original_value=before.values[v];
+            p.proposed_value=after.values[v];
+            p.safety=djmeta::SafetyClass::Safe;
+            for(const auto& change:result.changes) {
+                if(change.field_index!=f || change.value_index!=v) continue;
+                p.rule_ids.push_back(change.rule_id);
+                p.rationales.push_back(change.rationale);
+                if(change.safety==djmeta::SafetyClass::Review ||
+                   (change.safety==djmeta::SafetyClass::Confident &&
+                    p.safety==djmeta::SafetyClass::Safe))
+                    p.safety=change.safety;
+            }
+            proposals.push_back(std::move(p));
+        }
+    }
+    return proposals;
+}
+
+void test_contiguous_trace_aggregation() {
+    using namespace djmeta;
+    const auto exact=[](std::string id,int priority,std::string before,
+                        std::string after,SafetyClass safety) {
+        return Rule{std::move(id),true,priority,{"TITLE","ARTIST"},
+            MatchKind::Exact,std::move(before),true,TransformKind::ReplaceWith,
+            std::move(after),safety,"exact fixture rationale","fixture",""};
+    };
+    const std::vector<Rule> rules={
+        exact("return",40,"temporary","Return",SafetyClass::Review),
+        exact("alias",30,"Alias","Canonical",SafetyClass::Confident),
+        exact("leave",25,"Return","temporary",SafetyClass::Review),
+        collapse_rule(),trim_rule(),unicode_whitespace_rule(),
+        exact("review",50,"Canonical","Reviewed",SafetyClass::Review)
+    };
+    const MetadataDocument source{{
+        {"TITLE",{"  Alias  ","Return","unchanged","   "}},
+        {"ARTIST",{"  A   B  ","Alias","Return"}},
+        {"title",{"Alias","Reviewed"}},
+        {"CUESHEET",{"  Alias  "}},
+        {"LYRICS",{"line  one\nline two"}},
+        {"CUSTOM",{std::string("\x80",1)+"  "}}
+    }};
+    const auto saved=source;
+    const auto result=Engine{}.analyze(source,rules,"trace-fixture");
+    require(result.proposals==reference_full_trace_proposals(source,result),
+            "contiguous trace differs from complete-ledger aggregation");
+    require(source==saved && result.input_fingerprint==fingerprint(saved),
+            "trace optimization mutated source");
+    require(result.canonical_preview.fields[0].values[1]=="Return" &&
+            result.changes.size()>result.proposals.size(),
+            "net-noop must retain the intermediate trace");
+    for(const auto& proposal:result.proposals)
+        require(!(proposal.field_index==0 && proposal.value_index==1),
+                "net-noop produced a proposal");
+
+    MetadataDocument wide;
+    for(std::size_t f=0;f<32;++f) {
+        MetadataField field{"ARTIST",{}};
+        for(std::size_t v=0;v<64;++v)
+            field.values.push_back(v%4==0?"Return":v%4==1?"  Alias  ":
+                                   v%4==2?"  A   B  ":"unchanged");
+        wide.fields.push_back(std::move(field));
+    }
+    const auto batch=Engine{}.analyze(wide,rules,"trace-wide");
+    require(batch.proposals.size()==1024 && batch.changes.size()==3584,
+            "wide trace fixture counts changed");
+    require(batch.proposals==reference_full_trace_proposals(wide,batch),
+            "wide trace order or provenance differs from reference");
+    require(batch.canonical_preview==Engine{}.analyze(wide,rules,"trace-wide").canonical_preview,
+            "wide trace is not deterministic");
+}
+
 void test_fingerprint_contract() {
     const djmeta::MetadataDocument a{{{"ARTIST", {"A", "B"}}, {"TITLE", {"Track"}}}};
     const djmeta::MetadataDocument b = a;
@@ -493,6 +654,37 @@ void test_fingerprint_contract() {
     const std::string empty = djmeta::fingerprint({});
     require(empty == "bc90e3740621acaeaf320fd210e1e592dcdb12f0f3e7e67a89c0b5e92bb3c8ad",
             "empty document SHA-256 regression vector changed");
+    // Independent SHA-256 reference vectors for the unchanged length-prefixed
+    // byte grammar, including UTF-8 and leading hexadecimal zeroes.
+    require(fa=="399099fd30bd29849a57a236608247067b9fbf5600d41936282e0ee5d6c8f359",
+        "ordered multivalue fingerprint reference changed");
+    require(djmeta::fingerprint({{{"TITLE",{"Tiësto 東京"}}}})==
+        "9c00a1c19fff854e1a90100ede2419064ef4562c28d23eef51966ed188df1da6",
+        "Unicode fingerprint reference changed");
+    require(djmeta::fingerprint({{{"TITLE",{"Leading 256"}}}})==
+        "00bf54f2a25f9fffea45a85f73e5689536b8908d0db339d6201b481b75c0d0c1",
+        "leading-zero fingerprint reference changed");
+    struct GroupedFingerprint final : std::numpunct<char> {
+        std::string grouping;
+        explicit GroupedFingerprint(std::string value):grouping(std::move(value)) {}
+        char do_thousands_sep() const override { return '.'; }
+        std::string do_grouping() const override { return grouping; }
+    };
+    struct RestoreFingerprintLocale {
+        std::locale saved=std::locale();
+        ~RestoreFingerprintLocale() { std::locale::global(saved); }
+    } restore;
+    auto reordered=a;
+    std::swap(reordered.fields[0].values[0],reordered.fields[0].values[1]);
+    const auto reordered_hash=djmeta::fingerprint(reordered);
+    require(reordered_hash!=fa,"ordered multivalues change the fingerprint");
+    for(const auto* grouping:{"\3","\1"}) {
+        std::locale::global(std::locale(std::locale::classic(),new GroupedFingerprint(grouping)));
+        require(djmeta::fingerprint(a)==fa && djmeta::fingerprint(b)==fa &&
+            djmeta::fingerprint(c)!=fa && djmeta::fingerprint(reordered)==reordered_hash &&
+            djmeta::fingerprint({})==empty,
+            "host numeric locale must not alter exact SHA-256 or source-change detection");
+    }
 }
 
 } // namespace
@@ -514,6 +706,9 @@ int main() {
     test_bridge_metadata_vector_loader();
     test_persisted_ruleset_loader();
     test_fingerprint_contract();
+    test_ruleset_integer_grammar();
+    test_contiguous_trace_aggregation();
+    test_readonly_title_version_suffix_diagnostic();
     test_disabled_semantic_candidates_are_opt_in();
     std::cout << "PASS: djmeta core deterministic preview tests\n";
     return 0;

@@ -1,0 +1,7 @@
+# Qualified shared online field revision transfer
+
+PR65 parent 94424a73e33473df532fb0d5891db3411fe536be: exact 48185180791/48185180988 mandatory six PASS including original host/dispatch Win32/x64, zero artifacts. PR67 donor 59fb1cc54b5d2f0e7e975871e58a63043b100d8b: exact 48184978406/48184978403 same mandatory six PASS, original host/dispatch, zero artifacts. All three source/test original preimages match PR67 parent 3e8d3015297857c6a39307b1daa4408557b80a73. Transfer only exact postimages of qualified online field revision, not the newer provider completion candidate. Preserve prior Review/Undo, route, audit and CUE evidence. Original implementation binds Include/Ignore/Reset, explicit date target and field identity to current reviewed workflow; original source-check boundary rebuild regression. Separate OAuth status evidence on both baseline branches unavailable (actual job logs), not source CI; no protected action. Controller 1b1a5d2707d9510617d9ad3410b867a129e8c362, MANUAL_FULL_SCOPE, exact existing task paused/terminal, both unclaimed. Receiver exact CI pending. Independent second review OPEN; performance NOT_MEASURED. No productive writes, protected operation or release.
+
+- src/foobar/batch_preview_dialog.cpp: 8ade3397657acb9f7e0356508e739747b3e59647
+- tests/studio_original_dialog_qa.inl: ccbe007b181421799aa361da87ac22fe04bafff0
+- tests/static_foobar_audit.py: 92767d88e3de9caff1b662cb2892f86122306bc7

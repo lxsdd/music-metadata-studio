@@ -1,0 +1,5 @@
+# R2-008 H — qualified native mapping guidance transfer
+
+Donor CHAT 741777eac297160e54cdb6d4b9340adb0fbde198, tree dd469d06d3384e4a61fd7542e1572ae68968e7e7; base 5ba105ca95849c161178e9cea5c33aa50b359cf3, tree 755dc9b0b42c36349c24a2cca5fe4a327462e47f; receiver 741ac92ef2e0adec69af67bec3f879c61165d5e3, tree 2f7ab08b773782e0935d4b7bde14c70fec586c38. Controller c056d1816b40baf60b870b2b0ba1f4b7ce441ee6 MANUAL_FULL_SCOPE. Donor exact PR Core 48655829828 and native 48655830399 all six mandatory jobs PASS, original dialog dispatch Win32 149543421068 and x64 149543421192 success, zero artifacts. Previous receiver exact PR 48655333869/48655333452 all six PASS, zero artifacts.
+
+Three exact donor blobs, two receiver-preserving original hunks verified against full pinned trees and original bytes; unrelated receiver changes retained. Actual mapping progress, current guidance and native clear/assign/Undo/Redo regressions transferred. Receiving exact CI pending. No new approval, production writer, task or ownership change. Independent second review OPEN, performance NOT_MEASURED, owner DPI/accessibility separate.

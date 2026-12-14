@@ -1,0 +1,5 @@
+# R2-008 G — qualified native track continuity transfer
+
+Donor CHAT 5ba105ca95849c161178e9cea5c33aa50b359cf3, tree 755dc9b0b42c36349c24a2cca5fe4a327462e47f; base 728733116ce7f7c2042b3e422e8753b55f1010d8, tree bdc84d01023aa5f7e0551037d38729e3c1a22f88; receiver 0e80c8984ab878cc7cd818d6e069c0ffdb1e4982, tree 179c2a53c651d852ad087546f33b2fedf5782c0e. Controller c056d1816b40baf60b870b2b0ba1f4b7ce441ee6 MANUAL_FULL_SCOPE. Donor exact PR Core 48628370057 and native 48628370066 all six required jobs PASS, original dialog dispatch Win32 149445313629 and x64 149445313746 success, zero artifacts. Previous receiver exact PR 48627925030/48627924982 all six PASS, zero artifacts.
+
+Three exact donor blobs, three receiver-preserving original hunks verified against full pinned trees and original bytes; resource ID 375 unoccupied, unrelated receiver changes retained. Actual native selection continuity and filter count regression transferred with implementation. Receiving exact CI pending. No new approval, production writer, task or ownership change. Independent second review OPEN, performance NOT_MEASURED, owner DPI/accessibility separate.

@@ -4,8 +4,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <iomanip>
-#include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -207,10 +205,14 @@ public:
         }
         process_block(buffer_.data());
 
-        std::ostringstream out;
-        out << std::hex << std::setfill('0');
-        for (std::uint32_t word : state_) out << std::setw(8) << word;
-        return out.str();
+        // A digest is exactly 64 lowercase hex bytes, not localized numeric
+        // presentation. Emit into its one owned result allocation directly.
+        static constexpr char hex[]="0123456789abcdef";
+        std::string out(64,'0');
+        for(std::size_t word=0;word<state_.size();++word)
+            for(unsigned digit=0;digit<8;++digit)
+                out[word*8+digit]=hex[(state_[word]>>(28u-digit*4u))&15u];
+        return out;
     }
 
 private:
@@ -302,7 +304,8 @@ AnalysisResult Engine::analyze(
         if (is_protected_cue_metadata(field.name))
             continue; // preserve exact embedded CUE bytes and record boundaries
         for (std::size_t value_index = 0; value_index < field.values.size(); ++value_index) {
-            const std::string original = input.fields[field_index].values[value_index];
+            const std::string& original = input.fields[field_index].values[value_index];
+            const auto first_change = result.changes.size();
             // Re-encode or repair malformed bytes only in an explicit
             // semantic REVIEW operation, never through wildcard SAFE cleanup.
             const bool input_valid_utf8 = valid_utf8_metadata_text(original);
@@ -338,25 +341,24 @@ AnalysisResult Engine::analyze(
                 });
                 current = proposed;
             }
-        }
-    }
 
-    for (std::size_t field_index = 0; field_index < result.canonical_preview.fields.size(); ++field_index) {
-        const MetadataField& original_field = input.fields[field_index];
-        const MetadataField& preview_field = result.canonical_preview.fields[field_index];
-        for (std::size_t value_index = 0; value_index < preview_field.values.size(); ++value_index) {
-            if (preview_field.values[value_index] == original_field.values[value_index]) continue;
+            // Each value's trace is contiguous in the existing ordered ledger.
+            // Aggregate only that slice, without rescanning all earlier values.
+            // Keep intermediate changes even if the final value is unchanged.
+            if (field.values[value_index] == original) continue;
 
             Proposal proposal;
             proposal.field_index = field_index;
-            proposal.field = preview_field.name;
+            proposal.field = field.name;
             proposal.value_index = value_index;
-            proposal.original_value = original_field.values[value_index];
-            proposal.proposed_value = preview_field.values[value_index];
+            proposal.original_value = original;
+            proposal.proposed_value = field.values[value_index];
             proposal.safety = SafetyClass::Safe;
-
-            for (const Change& change : result.changes) {
-                if (change.field_index != field_index || change.value_index != value_index) continue;
+            const auto count = result.changes.size() - first_change;
+            proposal.rule_ids.reserve(count);
+            proposal.rationales.reserve(count);
+            for (auto i = first_change; i < result.changes.size(); ++i) {
+                const auto& change = result.changes[i];
                 proposal.rule_ids.push_back(change.rule_id);
                 proposal.rationales.push_back(change.rationale);
                 if (safety_rank(change.safety) > safety_rank(proposal.safety))

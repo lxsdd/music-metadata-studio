@@ -1,0 +1,6 @@
+# Qualified Precision CUE clipboard revision transfer
+
+PR65 parent 6cc21bedef026e711943645f4283a5c478f07446: exact 48176545432/48176545382 mandatory six PASS including original host/dispatch Win32/x64, zero artifacts. PR67 donor eaad399c1f9cc7e6c9ab3dcc7db74226484c47f1: exact 48176358655/48176358583 same mandatory six PASS, original host/dispatch, zero artifacts. Transfer only exact source/test postimages of clipboard revision; original preimages match PR67 parent 05f39845887bc70215f226ec59b2ee8807e79fed. Original callback review: scoped ownership, nested Copy suppression, current revision and exact reviewed bytes across previous-owner notification, deterministic allocation cleanup, no stale success. Previous clipboard contents can be cleared during consent revocation; no stale CUE publication or recovery of private contents. New unqualified shared workflow audit commit excluded. Controller 357736466dfab36e87791de65cca2f87cd5bbe8a, MANUAL_FULL_SCOPE, exact existing task paused/terminal, both unclaimed. Receiver exact CI pending. Independent second review OPEN; performance NOT_MEASURED. No productive writes, protected operation or release.
+
+- src/foobar/precision_cue_workspace.cpp: ab278708d0b0ac69de17087356b4ec3549e02f5d
+- tests/precision_original_dialog_qa.inl: 7aa52fe0d1e6b553de4b56134487c64e076407b5

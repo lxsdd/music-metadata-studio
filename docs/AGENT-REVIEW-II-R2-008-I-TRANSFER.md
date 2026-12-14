@@ -1,0 +1,5 @@
+# R2-008 I — qualified shared native alignment transfer
+
+Donor CHAT 1673955d8db8cf969b1aa5a0b31d83e562d269e3, tree 530f2ada21057ceecb7ed3b96001f2c2248b580d; base 741777eac297160e54cdb6d4b9340adb0fbde198, tree dd469d06d3384e4a61fd7542e1572ae68968e7e7; receiver ab09fbdd043f08f56843807a26c4858883cede90, tree 8c5cda96066bc1303bb19907644ffcbd510811c8. Controller 8bd528a953b5989f533221d1c961412d42488627 MANUAL_FULL_SCOPE. Donor exact PR Core 48657495225 and native 48657495329 all six mandatory jobs PASS, original dialog dispatch Win32 149549304017 and x64 149549304029 success, zero artifacts. Previous receiver exact PR 48657400816/48657400480 all six PASS, zero artifacts.
+
+Three exact donor blobs, three receiver-preserving original deltas verified against full pinned trees and original bytes; six label IDs unoccupied, unrelated receiver changes retained. Actual shared native control alignment and HWND resize/focus regressions transferred. Receiving exact CI pending. No new approval, production writer, task or ownership change. Independent second review OPEN, performance NOT_MEASURED, owner DPI/accessibility separate.
