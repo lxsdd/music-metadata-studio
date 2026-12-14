@@ -1,0 +1,15 @@
+# External CUE read handle binding (MMS-CUE-01/02, MMS-FILE-03, MMS-OPS-02/04)
+
+Baseline PR65 d31edc5a3f71e414d050ac92f48788f2c864ffe9; CHAT PR67 a0f91675a22481ee6d7a5cee7abf1720f3b57899 unchanged. No donor. Reuse prior source/scope/recovery/no-write evidence. Read original on-demand external/embedded reader, native host probe identity/version/reparse contract, Inspect CUE callers, public declarations and existing disposable original-dialog fixture. Broader product review and independent CHAT second review OPEN.
+
+## Confirmed source-contract gap and bounded correction
+
+`exact_external_cue_bytes` compared two pathname observations but did not check the identity of the handle actually supplying bytes. It also explicitly permitted concurrent write/delete sharing while streaming. Source inspection confirms these omissions; no demonstrated hostile replacement, owner-data corruption or productive writer bypass is asserted.
+
+The original external reader now opens a non-following final-component handle with read sharing only, checks its regular-file attributes and nonzero physical volume/file ID against the existing qualified source observation before allocating/reading, rechecks actual handle identity/size/timestamps/attributes after reading, and retains the independent pathname source_guard comparison. Existing 8 MiB bound, exact complete read, RAII close and read-only access remain. Busy writer/deleter access causes ordinary open failure instead of accepting concurrent mutation. No automatic retry, mutation, alternate parser, writer, API or encoding conversion. Ancestor changes, preexisting writable memory mappings, hostile timestamp restoration and every filesystem's atomic snapshot semantics are not claimed solved. Embedded decoder reads are a different host-owned path and remain unchanged; this block cannot attest their handle identity.
+
+## Qualification
+
+Original Windows QA is compiled only under MMS_DIALOG_DISPATCH_QA and called from the existing real Studio dialog test with its real disposable sibling CUE. It uses actual Win32 handles: correct source identity/stable version accepted; wrong expected identity and INVALID_HANDLE_VALUE refused; detached size/write-time changes rejected by the same production comparison. The existing actual Inspect button and external/embedded/multi-FILE/stale/source-bytes/time regressions remain. No competing write access or production file mutation is introduced. Actual targeted rename/mapping race execution NOT_RUN, not falsely equated with these witness tests.
+
+Static original no-write audit and whitespace checks PASS locally. Native Win32/x64 execution is required on the exact receiver SHA; local Windows runtime/toolchain unavailable. Before/after structural contract: actual read-handle identity checks 0 -> 2, actual handle version comparison 0 -> 1. This is coverage/contract evidence, not measured performance; CPU/wall/RSS/latency NOT_MEASURED. No new binary, package, installation, protected operation, claim/controller/task mutation, merge or release. Personal runtime/visual/accessibility and protected productive acceptance remain separate.

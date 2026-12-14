@@ -4276,6 +4276,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 carrier.input.raw_relative_path="Album/Reviewed.cue";
                 cue_model.entries.push_back(carrier);
                 cue_model.selected_track_index=1;
+                cue_read_handle_regression_qa(cue_fixture_url);
                 const auto raw=read_cue_raw_on_demand(cue_fixture_handle,cue_fixture_url);
                 const auto inv=djmeta::inspect_cue_metadata(raw.raw_text,raw.carrier);
                 require(raw.raw_text==cue_fixture_bytes && inv.status==djmeta::CueSyntaxStatus::Parsed);

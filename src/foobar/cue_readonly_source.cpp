@@ -44,6 +44,29 @@ std::wstring strict_native_path(std::string_view raw) {
     return out;
 }
 
+BY_HANDLE_FILE_INFORMATION inspect_cue_read_handle(
+    HANDLE file, const HostFileObservation& expected) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file,&info) ||
+        !valid_native_regular_file_attributes(info.dwFileAttributes))
+        throw std::runtime_error("External CUE read handle is not a regular file.");
+    const auto index=(static_cast<std::uint64_t>(info.nFileIndexHigh)<<32)|info.nFileIndexLow;
+    if (!valid_native_file_identity(info.dwVolumeSerialNumber,index) ||
+        expected.state!=HostFileState::ExistingFile || expected.source_guard.empty() ||
+        expected.host_physical_key!="win-file-v1:"+std::to_string(info.dwVolumeSerialNumber)+":"+std::to_string(index))
+        throw std::runtime_error("External CUE read handle does not match the observed source.");
+    return info;
+}
+bool same_cue_read_version(const BY_HANDLE_FILE_INFORMATION& a,
+                          const BY_HANDLE_FILE_INFORMATION& b) {
+    return a.dwVolumeSerialNumber==b.dwVolumeSerialNumber &&
+        a.nFileIndexHigh==b.nFileIndexHigh && a.nFileIndexLow==b.nFileIndexLow &&
+        a.nFileSizeHigh==b.nFileSizeHigh && a.nFileSizeLow==b.nFileSizeLow &&
+        a.dwFileAttributes==b.dwFileAttributes &&
+        CompareFileTime(&a.ftCreationTime,&b.ftCreationTime)==0 &&
+        CompareFileTime(&a.ftLastWriteTime,&b.ftLastWriteTime)==0;
+}
+
 std::string exact_external_cue_bytes(const std::string& source_path) {
     constexpr std::uint64_t maximum = 8u * 1024u * 1024u;
     const auto before = probe_host_file_readonly(source_path);
@@ -53,8 +76,10 @@ std::string exact_external_cue_bytes(const std::string& source_path) {
 
     const auto wide = resolve_native_external_cue_path(source_path);
     const HANDLE file = CreateFileW(wide.c_str(), GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        // Hold a short read-only snapshot: concurrent writers/deleters must
+        // finish first rather than changing the bytes during this read.
+        FILE_SHARE_READ,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file == INVALID_HANDLE_VALUE)
         throw std::runtime_error("Cannot open the external CUE for reading.");
     struct CloseHandleOnExit {
@@ -62,6 +87,7 @@ std::string exact_external_cue_bytes(const std::string& source_path) {
         ~CloseHandleOnExit() { if (file != INVALID_HANDLE_VALUE) CloseHandle(file); }
     } guard{file};
 
+    const auto opened=inspect_cue_read_handle(file,before);
     LARGE_INTEGER size{};
     if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 ||
         static_cast<std::uint64_t>(size.QuadPart) > maximum)
@@ -77,6 +103,9 @@ std::string exact_external_cue_bytes(const std::string& source_path) {
         cursor += read;
     }
 
+    const auto finished=inspect_cue_read_handle(file,before);
+    if(!same_cue_read_version(opened,finished))
+        throw std::runtime_error("External CUE read handle changed during inspection.");
     const auto after = probe_host_file_readonly(source_path);
     if (after.state != HostFileState::ExistingFile ||
         after.host_physical_key != before.host_physical_key ||
@@ -96,6 +125,32 @@ std::wstring resolve_native_external_cue_path(const std::string& source_path) {
         throw std::invalid_argument("External CUE has no native local file path.");
     return strict_native_path(native.get_ptr());
 }
+
+#ifdef MMS_DIALOG_DISPATCH_QA
+void cue_read_handle_regression_qa(const std::string& path) {
+    const auto expected=probe_host_file_readonly(path);
+    const auto native=resolve_native_external_cue_path(path);
+    const HANDLE file=CreateFileW(native.c_str(),GENERIC_READ,FILE_SHARE_READ,
+        nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if(file==INVALID_HANDLE_VALUE) throw std::runtime_error("CUE handle QA open failed.");
+    struct Close { HANDLE h; ~Close(){CloseHandle(h);} } close{file};
+    const auto original=inspect_cue_read_handle(file,expected);
+    auto foreign=expected; foreign.host_physical_key+="-different";
+    bool refused=false;
+    try {(void)inspect_cue_read_handle(file,foreign);} catch(const std::runtime_error&) {refused=true;}
+    if(!refused) throw std::runtime_error("CUE handle QA accepted wrong identity.");
+    refused=false;
+    try {(void)inspect_cue_read_handle(INVALID_HANDLE_VALUE,expected);}
+    catch(const std::runtime_error&) {refused=true;}
+    if(!refused) throw std::runtime_error("CUE handle QA accepted invalid handle.");
+    if(!same_cue_read_version(original,inspect_cue_read_handle(file,expected)))
+        throw std::runtime_error("CUE handle QA changed original.");
+    auto changed=original; changed.nFileSizeLow^=1u;
+    if(same_cue_read_version(original,changed)) throw std::runtime_error("CUE handle QA missed size change.");
+    changed=original; changed.ftLastWriteTime.dwLowDateTime^=1u;
+    if(same_cue_read_version(original,changed)) throw std::runtime_error("CUE handle QA missed version change.");
+}
+#endif
 
 CueReadOnlySource read_cue_raw_on_demand(
     const metadb_handle_ptr& handle, const std::string& source_path) {
