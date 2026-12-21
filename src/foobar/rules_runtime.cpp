@@ -3,6 +3,7 @@
 #include "rules_runtime.h"
 
 #include <limits>
+#include <new>
 
 namespace djmeta_foobar {
 namespace {
@@ -10,15 +11,30 @@ namespace {
 std::wstring roaming_rules_path() {
     PWSTR raw = nullptr;
     const HRESULT hr = SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr, &raw);
-    if (FAILED(hr) || raw == nullptr) return {};
+    struct ReleaseFolderString {
+        PWSTR value;
+        ~ReleaseFolderString() { if(value) CoTaskMemFree(value); }
+    } folder{raw};
+    if (FAILED(hr) || raw == nullptr) {
+        throw std::runtime_error("Could not resolve the shared ruleset location; defaults were not substituted.");
+    }
 
     std::wstring path(raw);
-    CoTaskMemFree(raw);
     path += L"\\DJMetadataNormalizer\\ruleset.json";
     return path;
 }
 
-bool read_file_utf8(const std::wstring& path, std::string& out) {
+} // namespace
+
+#ifdef MMS_DIALOG_DISPATCH_QA
+namespace {
+bool qa_fail_rules_read_allocation=false;
+bool qa_rules_expect_extra_byte=false;
+HANDLE qa_rules_read_handle=INVALID_HANDLE_VALUE;
+}
+#endif
+
+bool read_shared_rules_file(const std::wstring& path, std::string& out) {
     HANDLE handle = CreateFileW(
         path.c_str(),
         GENERIC_READ,
@@ -27,31 +43,51 @@ bool read_file_utf8(const std::wstring& path, std::string& out) {
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,
         nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return false;
+    if (handle == INVALID_HANDLE_VALUE) {
+        const auto error=GetLastError();
+        if(error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND) return false;
+        throw std::runtime_error("Could not open the shared ruleset (Windows error "+
+            std::to_string(error)+"); defaults were not substituted.");
+    }
 
+    struct CloseRulesFile {
+        HANDLE value;
+        ~CloseRulesFile() { CloseHandle(value); }
+    } close_file{handle};
+#ifdef MMS_DIALOG_DISPATCH_QA
+    qa_rules_read_handle=handle;
+#endif
     LARGE_INTEGER size{};
     if (!GetFileSizeEx(handle, &size) || size.QuadPart < 0 || size.QuadPart > 16 * 1024 * 1024) {
-        CloseHandle(handle);
         throw std::runtime_error("Shared ruleset exceeds the 16 MiB safety limit.");
     }
 
-    out.resize(static_cast<std::size_t>(size.QuadPart));
+#ifdef MMS_DIALOG_DISPATCH_QA
+    if(qa_rules_expect_extra_byte) ++size.QuadPart;
+    if(qa_fail_rules_read_allocation) throw std::bad_alloc{};
+#endif
+    std::string pending;
+    pending.resize(static_cast<std::size_t>(size.QuadPart));
     std::size_t total = 0;
-    while (total < out.size()) {
-        const std::size_t chunk = (std::min)(out.size() - total, static_cast<std::size_t>((std::numeric_limits<DWORD>::max)()));
+    while (total < pending.size()) {
+        const std::size_t chunk = (std::min)(pending.size() - total, static_cast<std::size_t>((std::numeric_limits<DWORD>::max)()));
         const DWORD remaining = static_cast<DWORD>(chunk);
         DWORD read = 0;
-        if (!ReadFile(handle, out.data() + total, remaining, &read, nullptr)) {
-            CloseHandle(handle);
+        if (!ReadFile(handle, pending.data() + total, remaining, &read, nullptr)) {
             throw std::runtime_error("Could not read the shared ruleset.");
         }
-        if (read == 0) break;
+        if (read == 0) throw std::runtime_error("Incomplete shared ruleset. Reload the file.");
         total += static_cast<std::size_t>(read);
     }
-    CloseHandle(handle);
-    out.resize(total);
+    out.swap(pending);
     return true;
 }
+
+#ifdef MMS_DIALOG_DISPATCH_QA
+#include "../../tests/rules_runtime_original_qa.inl"
+#endif
+
+namespace {
 
 std::string load_embedded_rules() {
     HMODULE module = nullptr;
@@ -92,11 +128,9 @@ std::string narrow_path_for_display(const std::wstring& path) {
 
 loaded_rules_text load_rules_text() {
     const std::wstring shared_path = roaming_rules_path();
-    if (!shared_path.empty()) {
-        std::string shared;
-        if (read_file_utf8(shared_path, shared)) {
-            return {std::move(shared), narrow_path_for_display(shared_path)};
-        }
+    std::string shared;
+    if (read_shared_rules_file(shared_path, shared)) {
+        return {std::move(shared), narrow_path_for_display(shared_path)};
     }
     return {load_embedded_rules(), "embedded default ruleset"};
 }

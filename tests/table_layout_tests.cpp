@@ -149,6 +149,26 @@ void test_review_grid_layouts() {
                detail_defaults.order,
            "four-column config cannot overwrite five-column detail layout");
 }
+void test_eight_column_precision_layout() {
+    const auto defaults=djmeta::default_review_grid_layout<8>({48,160,80,74,108,108,108,120});
+    auto custom=defaults;
+    custom.order={0,2,1,7,3,4,5,6};
+    custom.widths[1]=240;
+    custom.sort_column=5;
+    custom.sort_descending=true;
+    const auto encoded=djmeta::serialize_review_grid_layout(custom);
+    const auto restored=djmeta::parse_review_grid_layout(encoded,defaults);
+    expect(restored.order==custom.order && restored.widths==custom.widths &&
+        restored.visible_mask==255u && restored.sort_column==5 && restored.sort_descending,
+        "eight-column Precision display profile roundtrip");
+    custom.order[7]=7;
+    expect(djmeta::serialize_review_grid_layout(custom).empty(),
+        "duplicate eight-column identity rejected");
+    expect(djmeta::parse_review_grid_layout("v1|0,1,2,3,4,5,6,7|48,160,80,74,108,108,108,120|255|8|0",
+        defaults).order==defaults.order &&
+        djmeta::parse_review_grid_layout("v1|0,1,2,3,4,5,6,7|48,160,80,74,108,108,108,120|255|8|0",
+        defaults).sort_column==0,"invalid eighth-column sort returns default");
+}
 void test_large_virtual_mapping() {
     std::vector<djmeta::BatchPreviewInputRow> rows;
     for (int i=0;i<20000;i++)
@@ -172,6 +192,7 @@ void test_large_virtual_mapping() {
 int main() {
     test_layout_roundtrip_and_invalid();
     test_review_grid_layouts();
+    test_eight_column_precision_layout();
     test_sort_stable_and_inputs_immutable();
     test_large_virtual_mapping();
     std::cout << "PASS: layout roundtrip, strict validation, stable virtual sort of 20,000 rows\n";
