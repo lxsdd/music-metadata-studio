@@ -4082,6 +4082,28 @@ void run_studio_original_dialog_qa(HWND dialog) {
                 cue_model.entries.push_back(carrier);
                 cue_model.selected_track_index=1;
                 cue_read_handle_regression_qa(cue_fixture_url);
+                {
+                    const auto& selected_audio=cue_model.entries.at(0);
+                    require(selected_audio.handle.is_valid() &&
+                        selected_audio.input.source_path!=cue_fixture_url);
+                    const auto rejects_pair=[](const metadb_handle_ptr& h,const std::string& path) {
+                        try { (void)read_cue_raw_on_demand(h,path); }
+                        catch(const std::invalid_argument& error) {
+                            return std::string_view(error.what()).find("CUE source no longer matches")==0;
+                        }
+                        return false;
+                    };
+                    require(rejects_pair(selected_audio.handle,cue_fixture_url));
+                    require(rejects_pair(cue_fixture_handle,selected_audio.input.source_path));
+                    require(rejects_pair(cue_fixture_handle,std::string{}));
+                    // A C string conversion must never silently select the prefix.
+                    const auto truncated=cue_fixture_url+std::string(1,'\0')+"other.cue";
+                    require(rejects_pair(cue_fixture_handle,truncated));
+                    bool refused_path=false;
+                    try { (void)resolve_native_external_cue_path(truncated); }
+                    catch(const std::invalid_argument&) { refused_path=true; }
+                    require(refused_path);
+                }
                 const auto raw=read_cue_raw_on_demand(cue_fixture_handle,cue_fixture_url);
                 const auto inv=djmeta::inspect_cue_metadata(raw.raw_text,raw.carrier);
                 require(raw.raw_text==cue_fixture_bytes && inv.status==djmeta::CueSyntaxStatus::Parsed);

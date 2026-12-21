@@ -117,6 +117,8 @@ std::string exact_external_cue_bytes(const std::string& source_path) {
 } // namespace
 
 std::wstring resolve_native_external_cue_path(const std::string& source_path) {
+    if (source_path.find('\0') != std::string::npos)
+        throw std::invalid_argument("Invalid CUE path. Select the file again.");
     if (!external_cue_path(source_path))
         throw std::invalid_argument("Native CUE resolution requires a .cue source.");
     pfc::string8 canonical, native;
@@ -156,6 +158,11 @@ CueReadOnlySource read_cue_raw_on_demand(
     const metadb_handle_ptr& handle, const std::string& source_path) {
     if (!handle.is_valid())
         throw std::invalid_argument("No audio/CUE selection.");
+    // PreviewEntry captures the exact SDK path. Check it before choosing
+    // either carrier so a stale pair cannot read another entry's metadata.
+    const char* selected_path = handle->get_path();
+    if (!selected_path || source_path.empty() || source_path != selected_path)
+        throw std::invalid_argument("CUE source no longer matches the selection. Select the file again.");
     CueReadOnlySource result;
     if (external_cue_path(source_path)) {
         result.raw_text = exact_external_cue_bytes(source_path);
