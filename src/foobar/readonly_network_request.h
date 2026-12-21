@@ -35,7 +35,15 @@ private:
 struct ReadOnlyNetworkJob {
     // Join before response/error/atomic members are destroyed. Worker never
     // retains a self-owning shared_ptr that could cause a self-join.
-    ~ReadOnlyNetworkJob() { if(worker.joinable()) worker.join(); }
+    ~ReadOnlyNetworkJob() {
+        if(worker.joinable()) {
+            // Joining in this destructor precedes jthread's own destructor.
+            // Request its cooperative stop first, while all result members
+            // are still alive, even when the owner unwinds before dispatch.
+            worker.request_stop();
+            worker.join();
+        }
+    }
     ReadOnlyNetworkJob()=default;
     ReadOnlyNetworkJob(const ReadOnlyNetworkJob&)=delete;
     ReadOnlyNetworkJob& operator=(const ReadOnlyNetworkJob&)=delete;

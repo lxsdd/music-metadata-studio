@@ -149,6 +149,56 @@ void run_studio_original_dialog_qa(HWND dialog) {
             state->review_decisions==integer_decisions_before &&
             state->preview_history.events().size()==integer_history_before && !state->stale);
     }
+    // Actual production worker destruction must stop before joining. A
+    // bounded rescue prevents a regression from hanging the original host;
+    // using that rescue is a failure, never an accepted cancellation path.
+    {
+        std::atomic<int> calls{0};
+        std::atomic<bool> saw_stop{false},destroyed{false},rescued{false};
+        auto pending=start_readonly_network(dialog,[&](std::stop_token stop) {
+            ++calls;
+            while(!stop.stop_requested()) Sleep(1);
+            saw_stop.store(true,std::memory_order_release);
+            return std::string("cancelled synthetic response");
+        });
+        auto rescue_source=pending->worker.get_stop_source();
+        std::jthread rescue([&](std::stop_token stop) {
+            for(int n=0;n<1500;++n) {
+                if(stop.stop_requested()) return;
+                Sleep(2);
+            }
+            if(!destroyed.load(std::memory_order_acquire)) {
+                rescued.store(true,std::memory_order_release);
+                rescue_source.request_stop();
+            }
+        });
+        // No explicit cancel call: scope/exception cleanup itself owns stop.
+        pending.reset();
+        destroyed.store(true,std::memory_order_release);
+        rescue.request_stop();
+        rescue.join();
+        require(calls==1 && saw_stop.load(std::memory_order_acquire) &&
+            !rescued.load(std::memory_order_acquire));
+        // Empty and already-joined jobs must remain harmless as well.
+        auto empty=std::make_shared<ReadOnlyNetworkJob>();
+        empty.reset();
+        auto complete=start_readonly_network(dialog,[](std::stop_token) {
+            return std::string("synthetic completed response");
+        });
+        complete->worker.join();
+        require(readonly_network_finished(*complete) &&
+            complete->response=="synthetic completed response" && complete->error.empty());
+        complete.reset();
+        // A provider returning data after cancellation must not publish it.
+        auto late=start_readonly_network(dialog,[](std::stop_token stop) {
+            for(int n=0;n<1500 && !stop.stop_requested();++n) Sleep(2);
+            return std::string("obsolete synthetic match");
+        });
+        request_readonly_network_stop(*late);
+        late->worker.join();
+        require(readonly_network_finished(*late) && late->response.empty() &&
+            late->error=="Provider request cancelled.");
+    }
     // Actual Win32 clipboard memory must be unlocked on copy failure, not
     // only on success. Exercise the original reader and reopen the same
     // clipboard after every failure; no mock handle or production profile.
