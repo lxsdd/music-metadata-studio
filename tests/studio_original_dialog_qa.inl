@@ -1303,8 +1303,7 @@ void run_studio_original_dialog_qa(HWND dialog) {
         TabCtrl_SetCurSel(state->tabs,2);
         show_preview_page(dialog,*state,false,false);
         assert_display(ready);
-        require(read_control(dialog,IDC_BATCH_GUIDE)==
-            L"3. File plan: choose profile and action; preview selected, visible or all tracks.");
+        require(read_control(dialog,IDC_BATCH_GUIDE).find(L"3. File plan: ")==0);
         // Original owner-data File plan: show actual scope eligibility on
         // native controls, including mark loss after a real filter rebuild.
         // None of these gestures authorizes a file or metadata writer.
@@ -1321,6 +1320,19 @@ void run_studio_original_dialog_qa(HWND dialog) {
             require((IsWindowEnabled(GetDlgItem(dialog,IDC_BATCH_APPLY_SELECTED))!=FALSE)==selected);
             require((IsWindowEnabled(GetDlgItem(dialog,IDC_BATCH_APPLY_VISIBLE))!=FALSE)==visible);
             require((IsWindowEnabled(GetDlgItem(dialog,IDC_BATCH_APPLY_ALL))!=FALSE)==all);
+            const auto scope_text=read_control(dialog,IDC_BATCH_GUIDE);
+            if(!all) {
+                require(scope_text==L"3. File plan: preview unavailable. Check the status below.");
+            } else if(!visible) {
+                require(scope_text==L"3. File plan: no matches. Change the filter or preview all "+
+                    std::to_wstring(state->entries.size())+L" tracks.");
+            } else {
+                const auto count=ListView_GetSelectedCount(state->list);
+                require(scope_text==L"3. File plan: "+std::to_wstring(count)+L" selected, "+
+                    std::to_wstring(state->view_order.size())+L" visible, "+
+                    std::to_wstring(state->entries.size()-state->view_order.size())+
+                    L" hidden. All includes hidden tracks.");
+            }
         };
         state->location_queue=djmeta::BatchLocationQueue::All;
         update_table(*state);
@@ -1329,6 +1341,15 @@ void run_studio_original_dialog_qa(HWND dialog) {
         file_scope_buttons(false,true,true);
         const auto marked_source=state->view_order.front();
         ListView_SetItemState(state->list,0,LVIS_SELECTED,LVIS_SELECTED);
+        file_scope_buttons(true,true,true);
+        if(state->view_order.size()>1) {
+            ListView_SetItemState(state->list,-1,LVIS_SELECTED,LVIS_SELECTED);
+            require(ListView_GetSelectedCount(state->list)==state->view_order.size());
+            file_scope_buttons(true,true,true);
+            ListView_SetItemState(state->list,-1,0,LVIS_SELECTED);
+            file_scope_buttons(false,true,true);
+            ListView_SetItemState(state->list,0,LVIS_SELECTED,LVIS_SELECTED);
+        }
         file_scope_buttons(true,true,true);
         {
             const auto selected_button=GetDlgItem(dialog,IDC_BATCH_APPLY_SELECTED);

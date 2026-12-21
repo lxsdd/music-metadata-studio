@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include <cwchar>
 
 #include <SDK/coreDarkMode.h>
 #include <SDK/modeless_dialog.h>
@@ -1036,6 +1037,27 @@ void update_file_preview_scope_controls(PreviewState& state) {
     EnableWindow(GetDlgItem(fence.dialog,IDC_BATCH_APPLY_VISIBLE),visible ? TRUE : FALSE);
     if(!fence.current()) return;
     EnableWindow(GetDlgItem(fence.dialog,IDC_BATCH_APPLY_ALL),all ? TRUE : FALSE);
+    if(!fence.current() || tab!=2 || state.show_metadata) return;
+    // Keep the audit hint intact. Project only the counts used by the
+    // buttons, without walking the batch on every owner-data notification.
+    wchar_t guide[160]{};
+    const wchar_t* message=L"3. File plan: preview unavailable. Check the status below.";
+    if(all) {
+        if(visible && marked<=state.view_order.size()) {
+            swprintf_s(guide,160,
+                L"3. File plan: %zu selected, %zu visible, %zu hidden. All includes hidden tracks.",
+                marked,state.view_order.size(),state.entries.size()-state.view_order.size());
+            message=guide;
+        } else if(displayed==0 && state.view_order.empty()) {
+            swprintf_s(guide,160,
+                L"3. File plan: no matches. Change the filter or preview all %zu tracks.",
+                state.entries.size());
+            message=guide;
+        } else {
+            message=L"3. File plan: check the filtered list. Only the full batch can be previewed.";
+        }
+    }
+    if(fence.current()) SetDlgItemTextW(fence.dialog,IDC_BATCH_GUIDE,message);
 }
 
 void publish_file_preview_gate(PreviewState& state,bool allowed) {
