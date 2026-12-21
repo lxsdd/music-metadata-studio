@@ -3,6 +3,7 @@
 #include "rules_runtime.h"
 
 #include <limits>
+#include <new>
 
 namespace djmeta_foobar {
 namespace {
@@ -10,18 +11,28 @@ namespace {
 std::wstring roaming_rules_path() {
     PWSTR raw = nullptr;
     const HRESULT hr = SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr, &raw);
+    struct ReleaseFolderString {
+        PWSTR value;
+        ~ReleaseFolderString() { if(value) CoTaskMemFree(value); }
+    } folder{raw};
     if (FAILED(hr) || raw == nullptr) {
-        if(raw) CoTaskMemFree(raw);
         throw std::runtime_error("Could not resolve the shared ruleset location; defaults were not substituted.");
     }
 
     std::wstring path(raw);
-    CoTaskMemFree(raw);
     path += L"\\DJMetadataNormalizer\\ruleset.json";
     return path;
 }
 
 } // namespace
+
+#ifdef MMS_DIALOG_DISPATCH_QA
+namespace {
+bool qa_fail_rules_read_allocation=false;
+bool qa_rules_expect_extra_byte=false;
+HANDLE qa_rules_read_handle=INVALID_HANDLE_VALUE;
+}
+#endif
 
 bool read_shared_rules_file(const std::wstring& path, std::string& out) {
     HANDLE handle = CreateFileW(
@@ -39,29 +50,42 @@ bool read_shared_rules_file(const std::wstring& path, std::string& out) {
             std::to_string(error)+"); defaults were not substituted.");
     }
 
+    struct CloseRulesFile {
+        HANDLE value;
+        ~CloseRulesFile() { CloseHandle(value); }
+    } close_file{handle};
+#ifdef MMS_DIALOG_DISPATCH_QA
+    qa_rules_read_handle=handle;
+#endif
     LARGE_INTEGER size{};
     if (!GetFileSizeEx(handle, &size) || size.QuadPart < 0 || size.QuadPart > 16 * 1024 * 1024) {
-        CloseHandle(handle);
         throw std::runtime_error("Shared ruleset exceeds the 16 MiB safety limit.");
     }
 
-    out.resize(static_cast<std::size_t>(size.QuadPart));
+#ifdef MMS_DIALOG_DISPATCH_QA
+    if(qa_rules_expect_extra_byte) ++size.QuadPart;
+    if(qa_fail_rules_read_allocation) throw std::bad_alloc{};
+#endif
+    std::string pending;
+    pending.resize(static_cast<std::size_t>(size.QuadPart));
     std::size_t total = 0;
-    while (total < out.size()) {
-        const std::size_t chunk = (std::min)(out.size() - total, static_cast<std::size_t>((std::numeric_limits<DWORD>::max)()));
+    while (total < pending.size()) {
+        const std::size_t chunk = (std::min)(pending.size() - total, static_cast<std::size_t>((std::numeric_limits<DWORD>::max)()));
         const DWORD remaining = static_cast<DWORD>(chunk);
         DWORD read = 0;
-        if (!ReadFile(handle, out.data() + total, remaining, &read, nullptr)) {
-            CloseHandle(handle);
+        if (!ReadFile(handle, pending.data() + total, remaining, &read, nullptr)) {
             throw std::runtime_error("Could not read the shared ruleset.");
         }
-        if (read == 0) break;
+        if (read == 0) throw std::runtime_error("Incomplete shared ruleset. Reload the file.");
         total += static_cast<std::size_t>(read);
     }
-    CloseHandle(handle);
-    out.resize(total);
+    out.swap(pending);
     return true;
 }
+
+#ifdef MMS_DIALOG_DISPATCH_QA
+#include "../../tests/rules_runtime_original_qa.inl"
+#endif
 
 namespace {
 

@@ -85,6 +85,8 @@ public:
         const std::size_t digits = pos_;
         while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') ++pos_;
         if (digits == pos_) fail("expected integer digits");
+        if (pos_ - digits > 1 && text_[digits] == '0')
+            fail("leading zero in integer");
         if (pos_ < text_.size() && (text_[pos_] == '.' || text_[pos_] == 'e' || text_[pos_] == 'E'))
             fail("integer field must not be fractional");
         int result = 0;
