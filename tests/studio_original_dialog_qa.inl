@@ -114,6 +114,47 @@ void run_studio_original_dialog_qa(HWND dialog) {
     require(state && !state->entries.empty() && !state->stale);
     run_native_preferences_original_qa();
     run_native_review_grid_settings_original_qa();
+    // Actual Win32 clipboard memory must be unlocked on copy failure, not
+    // only on success. Exercise the original reader and reopen the same
+    // clipboard after every failure; no mock handle or production profile.
+    {
+        const auto lock_count=[&] {
+            require(native_open_clipboard_bounded(dialog));
+            const HANDLE value=GetClipboardData(CF_UNICODETEXT);
+            const UINT flags=value?GlobalFlags(value):GMEM_INVALID_HANDLE;
+            CloseClipboard();
+            require(value && flags!=GMEM_INVALID_HANDLE);
+            return flags & GMEM_LOCKCOUNT;
+        };
+        struct RestoreCaptureFailure {
+            bool saved=g_qa_fail_manual_clipboard_capture;
+            ~RestoreCaptureFailure() { g_qa_fail_manual_clipboard_capture=saved; }
+        } restore;
+        native_copy_audit_text_to_clipboard(dialog,L"Synthetic clipboard capture marker");
+        const auto initial_locks=lock_count();
+        require(read_manual_clipboard_text(dialog)=="Synthetic clipboard capture marker" &&
+            lock_count()==initial_locks);
+        for(int pass=0;pass<8;++pass) {
+            g_qa_fail_manual_clipboard_capture=true;
+            bool refused=false;
+            try { (void)read_manual_clipboard_text(dialog); }
+            catch(const std::bad_alloc&) { refused=true; }
+            g_qa_fail_manual_clipboard_capture=false;
+            require(refused && lock_count()==initial_locks);
+            require(read_manual_clipboard_text(dialog)=="Synthetic clipboard capture marker" &&
+                lock_count()==initial_locks);
+        }
+        // Invalid UTF-16 fails during conversion after storage was released.
+        const std::wstring invalid(1,static_cast<wchar_t>(0xD800));
+        native_copy_audit_text_to_clipboard(dialog,invalid);
+        const auto invalid_locks=lock_count();
+        bool invalid_refused=false;
+        try { (void)read_manual_clipboard_text(dialog); }
+        catch(const std::invalid_argument&) { invalid_refused=true; }
+        require(invalid_refused && lock_count()==invalid_locks);
+        native_copy_audit_text_to_clipboard(dialog,L"Synthetic clipboard capture marker");
+        require(read_manual_clipboard_text(dialog)=="Synthetic clipboard capture marker");
+    }
     // Exercise the actual comparison renderer with isolated real HWNDs,
     // independent of the installed profile and any provider credentials.
     {
